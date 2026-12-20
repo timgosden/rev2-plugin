@@ -28,7 +28,7 @@ public:
     void refreshAll();
     void paintSetup (juce::Graphics&, juce::Rectangle<int> box);
     void closeOverlays();
-    void showSetupForScreenshot() { setupOverlay->setVisible (true); setupOverlay->toFront (false); }
+    void showSetupForScreenshot() { refreshAudioChoices(); setupOverlay->setVisible (true); setupOverlay->toFront (false); }
 
 private:
     struct Section { juce::String title; juce::Rectangle<int> bounds; };
@@ -54,10 +54,14 @@ private:
     juce::uint32 touchedAt = 0;
 
     // Top row
-    juce::ComboBox outPort, inPort, channelBox;
+    juce::ComboBox outPort, inPort, channelBox, audioBox;
+    std::vector<Rev2AudioIn::Choice> audioChoices;
+    void refreshAudioChoices();
     juce::TextButton grabButton { "GRAB" }, sendButton { "SEND" }, measureButton { "MEASURE" };
     juce::TextButton presetsButton { "PRESETS" }, setupButton { "SETUP" }, prevButton { "<" }, nextButton { ">" };
-    std::unique_ptr<juce::Component> setupOverlay, presetOverlay;
+    std::unique_ptr<juce::Component> setupOverlay, presetOverlay, takeChip;
+    juce::TextButton printButton { "PRINT" };
+    void refreshPrint();
     juce::Rectangle<int> setupBox;
     juce::ToggleButton followLed { "FOLLOW" }, playLed { "PLAY" }, sendOnLoadLed { "AUTO SEND" };
     juce::ToggleButton layerA { "A" }, layerB { "B" };

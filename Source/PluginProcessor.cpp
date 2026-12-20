@@ -28,6 +28,8 @@ Rev2LinkProcessor::~Rev2LinkProcessor()
 {
     cancelPendingUpdate();
     stopTimer();
+    discardPrint();
+    printThread.stopThread (2000);
     link.onPatchReceived = nullptr;
     link.onStatus = nullptr;
 }
@@ -44,6 +46,11 @@ bool Rev2LinkProcessor::isBusesLayoutSupported (const BusesLayout& layouts) cons
 
 void Rev2LinkProcessor::prepareToPlay (double sr, int)
 {
+    if (audioDevice.isNotEmpty() && (std::abs (sr - sampleRate) > 1.0 || ! audioIn.isOpen()))
+    {
+        audioNeedsOpen = true;
+        triggerAsyncUpdate();
+    }
     sampleRate = sr;
     setLatencySamples (juce::roundToInt (latencyMs * sampleRate / 1000.0));
 }
@@ -57,7 +64,9 @@ void Rev2LinkProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
 
     // The input bus is Logic's side chain: the Rev2's audio coming back in.
     // In JUCE the input and output share channels, so stereo in passes straight through.
-    if (inChannels == 0)
+    if (audioIn.isOpen() && outChannels >= 2)
+        audioIn.read (buffer.getWritePointer (0), buffer.getWritePointer (1), n);
+    else if (inChannels == 0)
         buffer.clear();
     else if (inChannels == 1 && outChannels > 1)
         buffer.copyFrom (1, 0, buffer, 0, 0, n);
@@ -66,6 +75,59 @@ void Rev2LinkProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     for (int ch = 0; ch < outChannels; ++ch)
         peak = juce::jmax (peak, buffer.getMagnitude (ch, 0, n));
     inputLevel = juce::jmax (peak, inputLevel.load() * 0.9f);
+
+    // PRINT: start with the transport, stop with the transport.
+    if (const auto state = printState.load(); state == PrintState::armed || state == PrintState::recording)
+    {
+        bool playing = false;
+        juce::int64 timeInSamples = 0;
+        int bar = 0;
+        if (auto* ph = getPlayHead())
+            if (const auto pos = ph->getPosition())
+            {
+                playing = pos->getIsPlaying();
+                timeInSamples = pos->getTimeInSamples().orFallback (0);
+                if (const auto ppq = pos->getPpqPosition())
+                {
+                    const auto sig = pos->getTimeSignature().orFallback (juce::AudioPlayHead::TimeSignature { 4, 4 });
+                    const double beatsPerBar = 4.0 * sig.numerator / juce::jmax (1, sig.denominator);
+                    bar = (int) std::floor (*ppq / beatsPerBar + 1.0e-6) + 1;
+                }
+            }
+
+        if (state == PrintState::armed && playing)
+        {
+            printStartSample = timeInSamples;
+            printBar = bar;
+            printSkip = getLatencySamples(); // the Rev2's audio arrives this much late
+            printWritten = 0;
+            printState = PrintState::recording;
+        }
+
+        if (printState == PrintState::recording)
+        {
+            if (! playing)
+            {
+                printState = PrintState::finishing;
+                triggerAsyncUpdate();
+            }
+            else
+            {
+                const juce::SpinLock::ScopedTryLockType sl (printLock);
+                if (sl.isLocked() && printWriter != nullptr && outChannels >= 2)
+                {
+                    const int skip = juce::jmin (printSkip, n);
+                    printSkip -= skip;
+                    if (n > skip)
+                    {
+                        const float* channels[] = { buffer.getReadPointer (0, skip), buffer.getReadPointer (1, skip) };
+                        printWriter->write (channels, n - skip);
+                        printWritten += n - skip;
+                    }
+                }
+            }
+        }
+    }
 
     // Latency measuring: play a note, count samples until the Rev2's audio shows up.
     const int ch = juce::jlimit (1, 16, midiChannel.load());
@@ -136,6 +198,14 @@ void Rev2LinkProcessor::handleAsyncUpdate()
             link.openPorts (outId, inId);
             portsOpened = true;
         }
+        const auto newDevice = state->getStringAttribute ("audioDevice");
+        const auto newChannel = state->getIntAttribute ("audioChannel", 0);
+        if (newDevice != audioDevice || newChannel != audioChannel || (newDevice.isNotEmpty() && ! audioIn.isOpen()))
+        {
+            audioDevice = newDevice;
+            audioChannel = newChannel;
+            openAudioInput();
+        }
         if (sendOnLoad && hasPatch())
             sendPatch();
         sendChangeMessage();
@@ -146,11 +216,17 @@ void Rev2LinkProcessor::handleAsyncUpdate()
         portsOpened = true;
     }
 
+    if (printState == PrintState::finishing)
+        finishPrint();
+
+    if (audioNeedsOpen.exchange (false))
+        openAudioInput();
+
     if (measureFinished.exchange (false))
     {
         const int s = measuredSamples.exchange (-1);
         if (s < 0)
-            setStatus ("Measure failed: no sound came back. Check the side chain input and the patch.");
+            setStatus ("Measure failed: no sound came back. Check the audio input and the patch.");
         else
         {
             setLatencyMs (s * 1000.0 / sampleRate);
@@ -173,6 +249,146 @@ void Rev2LinkProcessor::setPorts (const juce::String& o, const juce::String& i)
     portsOpened = true;
 }
 
+void Rev2LinkProcessor::setAudioInput (const juce::String& deviceName, int firstChannel)
+{
+    audioDevice = deviceName;
+    audioChannel = firstChannel;
+    openAudioInput();
+}
+
+void Rev2LinkProcessor::openAudioInput()
+{
+    if (audioDevice.isEmpty())
+    {
+        audioIn.close();
+        setStatus ("Audio in: Logic side chain");
+        return;
+    }
+    const auto error = audioIn.open (audioDevice, audioChannel, sampleRate);
+    setStatus (error.isNotEmpty() ? error
+                                  : "Audio in: " + audioDevice + " " + juce::String (audioChannel + 1) + "-" + juce::String (audioChannel + 2));
+}
+
+//==============================================================================
+void Rev2LinkProcessor::togglePrint()
+{
+    const auto state = printState.load();
+    if (state == PrintState::recording)
+    {
+        printState = PrintState::finishing;
+        finishPrint();
+        return;
+    }
+    if (state == PrintState::armed)
+    {
+        discardPrint();
+        setStatus ("Print cancelled");
+        return;
+    }
+    if (state != PrintState::idle)
+        return;
+
+    const auto folder = juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Rev2 Link Prints");
+    if (! folder.createDirectory())
+    {
+        setStatus ("Couldn't create " + folder.getFullPathName());
+        return;
+    }
+
+    printTemp = folder.getNonexistentChildFile (".recording", ".wav", false);
+    auto stream = printTemp.createOutputStream();
+    if (stream == nullptr)
+    {
+        setStatus ("Couldn't write to " + folder.getFullPathName());
+        return;
+    }
+
+    printRate = sampleRate;
+    std::unique_ptr<juce::AudioFormatWriter> writer (juce::WavAudioFormat().createWriterFor (stream.get(), printRate, 2, 24, {}, 0));
+    if (writer == nullptr)
+    {
+        setStatus ("Couldn't start the recording.");
+        return;
+    }
+    stream.release(); // the writer owns it now
+
+    if (! printThread.isThreadRunning())
+        printThread.startThread();
+    {
+        const juce::SpinLock::ScopedLockType sl (printLock);
+        printWriter = std::make_unique<juce::AudioFormatWriter::ThreadedWriter> (writer.release(), printThread, 1 << 16);
+    }
+    printState = PrintState::armed;
+    setStatus ("Print armed. Press play in Logic, stop when done.");
+}
+
+void Rev2LinkProcessor::discardPrint()
+{
+    printState = PrintState::idle;
+    std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter> old;
+    {
+        const juce::SpinLock::ScopedLockType sl (printLock);
+        old = std::move (printWriter);
+    }
+    old.reset();
+    if (printTemp.existsAsFile())
+        printTemp.deleteFile();
+    printTemp = juce::File();
+}
+
+void Rev2LinkProcessor::finishPrint()
+{
+    std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter> old;
+    {
+        const juce::SpinLock::ScopedLockType sl (printLock);
+        old = std::move (printWriter);
+    }
+    old.reset(); // flushes to disk
+    printState = PrintState::idle;
+
+    const auto temp = printTemp;
+    printTemp = juce::File();
+    if (printWritten <= 0 || ! temp.existsAsFile())
+    {
+        temp.deleteFile();
+        setStatus ("Nothing was printed.");
+        return;
+    }
+
+    auto name = juce::File::createLegalFileName (getPatchName().isNotEmpty() ? getPatchName() : "Rev2");
+    if (printBar > 0)
+        name << " bar " << printBar;
+    const auto file = temp.getParentDirectory().getNonexistentChildFile (name, ".wav", false);
+
+    // Rewrite with a Broadcast Wave time stamp, so the DAW can also place it by its recorded position.
+    // Logic counts from 01:00:00:00 at the project start by default.
+    bool ok = false;
+    {
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatReader> reader (wav.createReaderFor (temp.createInputStream().release(), true));
+        auto out = file.createOutputStream();
+        if (reader != nullptr && out != nullptr)
+        {
+            const auto timeRef = printStartSample + (juce::int64) (3600.0 * printRate);
+            const auto meta = juce::WavAudioFormat::createBWAVMetadata ("Rev2 Link print", "Rev2 Link", {}, juce::Time::getCurrentTime(), timeRef, {});
+            std::unique_ptr<juce::AudioFormatWriter> writer (wav.createWriterFor (out.get(), printRate, 2, 24, meta, 0));
+            if (writer != nullptr)
+            {
+                out.release();
+                ok = writer->writeFromAudioReader (*reader, 0, reader->lengthInSamples);
+            }
+        }
+    }
+
+    if (ok)
+        temp.deleteFile();
+    else
+        temp.moveFileTo (file);
+
+    lastPrint = file;
+    setStatus ("Printed " + file.getFileName() + ". Drag TAKE onto a track" + (printBar > 0 ? " at bar " + juce::String (printBar) : juce::String()) + ".");
+}
+
 void Rev2LinkProcessor::setLatencyMs (double ms)
 {
     latencyMs = juce::jlimit (0.0, 200.0, ms);
@@ -182,9 +398,9 @@ void Rev2LinkProcessor::setLatencyMs (double ms)
 
 void Rev2LinkProcessor::startLatencyMeasure()
 {
-    if (getTotalNumInputChannels() == 0)
+    if (getTotalNumInputChannels() == 0 && ! audioIn.isOpen())
     {
-        setStatus ("Set the plugin's side chain to the Rev2's audio input first.");
+        setStatus ("Pick the Rev2's audio input in SETUP first.");
         return;
     }
     measuredSamples = -1;
@@ -461,6 +677,8 @@ void Rev2LinkProcessor::getStateInformation (juce::MemoryBlock& destData)
     xml.setAttribute ("follow", follow.load());
     xml.setAttribute ("sendOnLoad", sendOnLoad.load());
     xml.setAttribute ("latencyMs", latencyMs);
+    xml.setAttribute ("audioDevice", audioDevice);
+    xml.setAttribute ("audioChannel", audioChannel);
     copyXmlToBinary (xml, destData);
 }
 

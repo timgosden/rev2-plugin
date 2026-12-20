@@ -127,7 +127,7 @@ public:
     {
         using namespace Rev2Colours;
         const auto r = b.getLocalBounds().toFloat().reduced (0.5f);
-        g.setColour (down ? led.darker (0.4f) : (over ? juce::Colour (0xff333333) : juce::Colour (0xff262626)));
+        g.setColour (b.getToggleState() ? led : down ? led.darker (0.4f) : (over ? juce::Colour (0xff333333) : juce::Colour (0xff262626)));
         g.fillRoundedRectangle (r, 3.0f);
         g.setColour (frame.brighter (0.2f));
         g.drawRoundedRectangle (r, 3.0f, 1.0f);

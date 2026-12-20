@@ -1,8 +1,10 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "Rev2Link.h"
+#include "Rev2AudioIn.h"
 #include "Rev2Params.h"
 #include <juce_data_structures/juce_data_structures.h>
+#include <juce_audio_formats/juce_audio_formats.h>
 
 class Rev2LinkProcessor : public juce::AudioProcessor,
                           public juce::ChangeBroadcaster,
@@ -78,6 +80,19 @@ public:
     bool getFollowHardware() const   { return follow; }
     void setEditorOpen (bool b)      { editorOpen = b; updateFollow(); }
 
+    // Audio from the Rev2: Logic's side chain (empty device name) or a stereo pair read
+    // straight from the audio interface.
+    Rev2AudioIn& getAudioIn() { return audioIn; }
+    void setAudioInput (const juce::String& deviceName, int firstChannel);
+    juce::String getAudioDevice() const { return audioDevice; }
+    int getAudioChannel() const { return audioChannel; }
+
+    // PRINT: records what the Rev2 plays while the host transport runs, as a WAV to drag onto a track.
+    enum class PrintState { idle, armed, recording, finishing };
+    PrintState getPrintState() const { return printState; }
+    void togglePrint();                      // arm, or cancel/stop
+    juce::File getLastPrint() const { return lastPrint; }
+
     // Instrument mode: latency in ms, and the measure helper.
     void setLatencyMs (double ms);
     double getLatencyMs() const { return latencyMs; }
@@ -93,6 +108,11 @@ private:
     void setStatus (const juce::String& s);
 
     Rev2Link link;
+    Rev2AudioIn audioIn;
+    juce::String audioDevice;
+    int audioChannel = 0;
+    std::atomic<bool> audioNeedsOpen { false };
+    void openAudioInput();
 
     mutable juce::CriticalSection stateLock;
     juce::MemoryBlock program;           // unpacked program data
@@ -103,6 +123,17 @@ private:
     std::vector<Preset> presets;
     int currentPreset = -1;
     std::unique_ptr<juce::PropertiesFile> settings;
+
+    void finishPrint();
+    void discardPrint();
+    std::atomic<PrintState> printState { PrintState::idle };
+    juce::TimeSliceThread printThread { "Rev2 Link print" };
+    juce::SpinLock printLock;
+    std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter> printWriter;
+    juce::File printTemp, lastPrint;
+    juce::int64 printStartSample = 0, printWritten = 0;
+    int printSkip = 0, printBar = 0;
+    double printRate = 44100.0;
 
     juce::String status;
     double latencyMs = 0.0;
