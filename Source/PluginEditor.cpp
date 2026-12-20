@@ -959,6 +959,17 @@ void Rev2Panel::paint (juce::Graphics& g)
         g.drawText (s.title, s.bounds.withHeight (titleHeight + 4).withTrimmedTop (3), juce::Justification::centred);
     }
 
+    // Name strip along the bottom edge
+    {
+        auto strip = juce::Rectangle<int> (cheek + margin + 6, panelHeight - 30, panelWidth - 2 * (cheek + margin + 6), 24);
+        g.setColour (legend);
+        g.setFont (Rev2Look::legendFont (17.0f).withExtraKerningFactor (0.22f));
+        g.drawText ("PROPHET REV2", strip, juce::Justification::centredLeft);
+        g.setColour (dimLegend);
+        g.setFont (Rev2Look::legendFont (10.5f).withExtraKerningFactor (0.18f));
+        g.drawText ("REV2 LINK   /   NORCOAST AUDIO", strip, juce::Justification::centredRight);
+    }
+
     // Display
     {
         const auto r = displayArea.toFloat();

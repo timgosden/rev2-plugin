@@ -15,7 +15,7 @@ public:
     explicit Rev2Panel (Rev2LinkProcessor&);
     ~Rev2Panel() override;
 
-    static constexpr int panelWidth = 1180, panelHeight = 680;
+    static constexpr int panelWidth = 1180, panelHeight = 706;
 
     void paint (juce::Graphics&) override;
     void resized() override;
