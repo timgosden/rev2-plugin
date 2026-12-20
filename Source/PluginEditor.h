@@ -19,6 +19,8 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    void mouseUp (const juce::MouseEvent&) override;   // clicking the patch name opens the preset browser
+    void mouseMove (const juce::MouseEvent&) override;
 
     // Used by the controls
     Rev2LinkProcessor& processor;

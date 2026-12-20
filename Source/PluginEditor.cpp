@@ -1014,6 +1014,17 @@ void Rev2Panel::paint (juce::Graphics& g)
 
 void Rev2Panel::resized() {}
 
+void Rev2Panel::mouseUp (const juce::MouseEvent& e)
+{
+    if (displayArea.contains (e.getPosition()) && displayArea.contains (e.getMouseDownPosition()))
+        presetsButton.triggerClick();
+}
+
+void Rev2Panel::mouseMove (const juce::MouseEvent& e)
+{
+    setMouseCursor (displayArea.contains (e.getPosition()) ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+}
+
 //==============================================================================
 Rev2LinkEditor::Rev2LinkEditor (Rev2LinkProcessor& p)
     : AudioProcessorEditor (p), proc (p), panel (p)
