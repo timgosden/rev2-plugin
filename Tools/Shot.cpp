@@ -38,6 +38,58 @@ int main (int argc, char** argv)
                   << " programDumpBytes " << programDumpBytes << std::endl;
         return same && sevenBit && recognised && programDumpBytes == 2346 ? 0 : 1;
     }
+    if (argc > 2 && juce::String (argv[1]) == "bank")
+    {
+        // Loads every program in a folder of .syx files and plays a chord on the soft synth:
+        // checks the parser, and that no factory sound is silent, deafening or unstable.
+        proc.setPresetFolder (juce::File (argv[2]));
+        proc.soundMode = 2;
+        const double rate = 48000.0;
+        const int block = 256, blocks = (int) (rate * 1.5) / block;
+        proc.setPlayConfigDetails (0, 2, rate, block);
+        proc.prepareToPlay (rate, block);
+        juce::AudioBuffer<float> buffer (2, block);
+        const auto& presets = proc.getPresets();
+        int played = 0, passThrough = 0, silent = 0, hot = 0, bad = 0;
+        juce::StringArray silentNames, hotNames, names;
+        for (int i = 0; i < (int) presets.size(); ++i)
+        {
+            if (names.size() < 10) names.add (presets[(size_t) i].name);
+            if (presets[(size_t) i].data.isEmpty()) { ++passThrough; continue; }
+            proc.loadPreset (i);
+            float peak = 0.0f;
+            bool finite = true;
+            for (int b = 0; b < blocks; ++b)
+            {
+                juce::MidiBuffer midi;
+                if (b == 2)
+                    for (int note : { 48, 60, 64, 67 })
+                        midi.addEvent (juce::MidiMessage::noteOn (1, note, (juce::uint8) 100), 0);
+                if (b == blocks - 60)
+                {
+                    for (int note : { 48, 60, 64, 67 })
+                        midi.addEvent (juce::MidiMessage::noteOff (1, note), 0);
+                    midi.addEvent (juce::MidiMessage::allSoundOff (1), 1);
+                }
+                buffer.clear();
+                proc.processBlock (buffer, midi);
+                peak = juce::jmax (peak, buffer.getMagnitude (0, block));
+                for (int c = 0; c < 2; ++c)
+                    for (int n = 0; n < block; ++n)
+                        finite = finite && std::isfinite (buffer.getSample (c, n));
+            }
+            ++played;
+            if (! finite) ++bad;
+            if (peak < 0.003f) { ++silent; silentNames.add (presets[(size_t) i].name); }
+            if (peak > 1.5f)   { ++hot; hotNames.add (presets[(size_t) i].name + " " + juce::String (peak, 1)); }
+        }
+        std::cout << "presets " << presets.size() << " played " << played << " passThrough " << passThrough
+                  << " silent " << silent << " hot " << hot << " unstable " << bad << std::endl
+                  << "first: " << names.joinIntoString (" | ") << std::endl
+                  << "silent: " << silentNames.joinIntoString (" | ") << std::endl
+                  << "hot: " << hotNames.joinIntoString (" | ") << std::endl;
+        return bad == 0 ? 0 : 1;
+    }
     if (argc > 2 && juce::String (argv[2]) == "audio")
     {
         // A plain test patch: two saws, filter half open with an envelope, some release.

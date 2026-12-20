@@ -658,7 +658,12 @@ static void parseSyxFile (const juce::File& file, std::vector<Rev2LinkProcessor:
 juce::File Rev2LinkProcessor::getPresetFolder() const
 {
     const auto path = settings->getValue ("presetFolder");
-    return path.isNotEmpty() ? juce::File (path) : juce::File();
+    if (path.isNotEmpty())
+        return juce::File (path);
+    // Until a folder is chosen, presets live in Music > Rev2 Link Presets.
+    const auto folder = juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Rev2 Link Presets");
+    folder.createDirectory();
+    return folder;
 }
 
 void Rev2LinkProcessor::setPresetFolder (const juce::File& folder)

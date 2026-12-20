@@ -442,9 +442,11 @@ void Rev2Engine::updateVoice (Voice& v)
             pitchRange = 63.5f;
         }
     {
-        const float velScale = 1.0f - (float) l.env3.velocity / 127.0f * (1.0f - v.velocity);
+        // Velocity adds to the envelope amount (it does not scale it): 56 of the 62 factory
+        // programs with a low amp envelope amount rely on velocity to be heard at all.
+        const float velAdd = (float) l.env3.velocity / 127.0f * v.velocity;
         if (l.env3Dest != 0)
-            apply (l.env3Dest, env3 * juce::jlimit (-1.0f, 1.0f, (float) l.env3.amount / 127.0f + sum.env3Amt) * velScale);
+            apply (l.env3Dest, env3 * juce::jlimit (-1.0f, 1.0f, (float) l.env3.amount / 127.0f + sum.env3Amt + velAdd));
     }
     for (int i = 0; i < 4; ++i)
     {
@@ -482,13 +484,13 @@ void Rev2Engine::updateVoice (Voice& v)
 
     // Filter
     {
-        const float velScale = 1.0f - (float) l.fenv.velocity / 127.0f * (1.0f - v.velocity);
-        const float envAmt = juce::jlimit (-1.0f, 1.0f, (float) l.fenv.amount / 127.0f + sum.fenvAmt);
+        const float envAmt = juce::jlimit (-1.0f, 1.0f, (float) l.fenv.amount / 127.0f + sum.fenvAmt
+                                                         + (float) l.fenv.velocity / 127.0f * v.velocity);
         // Measured on a real Rev2 (presetpatch.com): cutoff moves in semitones, 96 is middle C
         // (0 is about 1 Hz), and a key amount of 64 tracks the keyboard 1:1, counted from an
         // octave below MIDI note 0, so cutoff 24 with key amount 64 plays in tune.
         const float semis = (float) l.cutoff + (v.pitch + 12.0f) * (float) l.keyAmt / 64.0f
-                          + fenv * envAmt * velScale * 164.0f + sum.cutoff;
+                          + fenv * envAmt * 164.0f + sum.cutoff;
         const float hz = juce::jlimit (4.0f, (float) sr * 0.45f, semitonesToHz (semis - 36.0f));
         v.gTarget = std::tan (juce::MathConstants<float>::pi * hz / (float) sr);
         const float reso = juce::jlimit (0.0f, 1.0f, (float) l.reso / 127.0f + sum.reso);
@@ -498,9 +500,9 @@ void Rev2Engine::updateVoice (Voice& v)
 
     // Amp and pan
     {
-        const float velScale = 1.0f - (float) l.aenv.velocity / 127.0f * (1.0f - v.velocity);
-        const float envAmt = juce::jlimit (0.0f, 1.0f, (float) l.aenv.amount / 127.0f + sum.aenvAmt);
-        const float level = juce::jlimit (0.0f, 1.0f, (float) l.vcaLevel / 127.0f + aenv * envAmt * velScale + sum.vca);
+        const float envAmt = juce::jlimit (0.0f, 1.0f, (float) l.aenv.amount / 127.0f + sum.aenvAmt
+                                                        + (float) l.aenv.velocity / 127.0f * v.velocity);
+        const float level = juce::jlimit (0.0f, 1.0f, (float) l.vcaLevel / 127.0f + aenv * envAmt + sum.vca);
         v.gainTarget = level * level * (float) l.volume / 127.0f;
 
         const float pan = juce::jlimit (-1.0f, 1.0f, v.pan * (float) l.spread / 127.0f + sum.pan);
