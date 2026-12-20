@@ -55,7 +55,7 @@ private:
     juce::uint32 touchedAt = 0;
 
     // Top row
-    juce::ComboBox outPort, inPort, channelBox, audioBox;
+    juce::ComboBox outPort, inPort, channelBox, audioBox, soundBox;
     std::vector<Rev2AudioIn::Choice> audioChoices;
     void refreshAudioChoices();
     juce::TextButton grabButton { "GRAB" }, sendButton { "SEND" }, measureButton { "MEASURE" };

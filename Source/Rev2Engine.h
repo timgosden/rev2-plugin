@@ -1,0 +1,91 @@
+#pragma once
+#include <juce_audio_basics/juce_audio_basics.h>
+
+// A software stand-in for the Rev2, played from the same program data, for when the
+// hardware isn't connected or the host is rendering offline. It follows the Rev2's
+// signal path (two DCOs, sub, noise, low-pass filter, three envelopes, four LFOs and
+// the mod matrix) but it is an approximation, not a circuit model. No arp or sequencer.
+class Rev2Engine
+{
+public:
+    Rev2Engine();
+
+    void prepare (double sampleRate);
+    void setProgram (const juce::uint8* data, int size);   // audio thread
+    void setTempo (double bpm) { hostBpm = bpm; }
+    void render (juce::AudioBuffer<float>& buffer, const juce::MidiBuffer& midi, int numSamples); // overwrites L/R
+    void reset();
+
+private:
+    static constexpr int maxVoices = 16, tick = 16;
+
+    struct Lfo  { int rate, shape, amount, dest; bool sync, keySync; };
+    struct Slot { int source, amount, dest; };
+    struct Env  { int amount, velocity, delay, attack, decay, sustain, release; };
+
+    struct Layer
+    {
+        int oscFreq[2], oscFine[2], oscShape[2], oscShapeMod[2], oscGlide[2];
+        bool oscKey[2], oscReset[2];
+        bool sync, glideOn;
+        int slop, mix, noise, sub;
+        int cutoff, reso, keyAmt, audioMod; bool fourPole;
+        Env fenv, aenv, env3; int env3Dest; bool env3Repeat;
+        int spread, volume, vcaLevel; bool panFixed;
+        bool unison; int unisonDetune, unisonVoices;
+        int bendRange, bpm;
+        Lfo lfo[4];
+        Slot mod[8];
+        Slot wheel, pressure, velocity;
+    };
+
+    struct EnvState
+    {
+        enum Stage { off, delay, attack, decay, sustain, release };
+        Stage stage = off;
+        float level = 0.0f, time = 0.0f;
+        void noteOn()  { stage = delay; time = 0.0f; }
+        void noteOff() { if (stage != off) stage = release; }
+        float advance (const Env&, float dt, bool repeat);
+    };
+
+    struct Voice
+    {
+        bool active = false, held = false, sustained = false;
+        int layer = 0, note = 60, index = 0;
+        float velocity = 1.0f, detuneCents = 0.0f, pan = 0.0f;
+        juce::uint32 age = 0;
+        float pitch = 60.0f, glideFrom = 60.0f;        // in semitones
+        float phase[2] = {}, subPhase = 0.0f;
+        float drift[2] = {}, driftTarget[2] = {};
+        float inc[2] = {}, pw[2] = { 0.5f, 0.5f };
+        float mixA = 0.5f, mixB = 0.5f, subLevel = 0.0f, noiseLevel = 0.0f;
+        float g = 0.1f, gTarget = 0.1f, k = 0.0f, audioMod = 0.0f, s[4] = {};
+        float gain = 0.0f, gainTarget = 0.0f, panL = 0.7f, panR = 0.7f;
+        EnvState fenv, aenv, env3;
+        float lfoPhase[4] = {}, lfoValue[4] = {}, lfoHold[4] = {};
+        float lfoFreqMul[4] = { 1, 1, 1, 1 }, lfoAmtAdd[4] = {};
+    };
+
+    void decodeLayer (Layer&, const juce::uint8* data, int base) const;
+    void handleMidi (const juce::MidiMessage&);
+    void noteOn (int note, float velocity);
+    void noteOff (int note);
+    void startVoice (Voice&, int layer, int note, float velocity, float detune, int index);
+    Voice* findVoice (int layer);
+    void updateVoice (Voice&);                     // control rate
+    void renderVoice (Voice&, float* left, float* right, int n);
+
+    double sr = 44100.0, hostBpm = 0.0;
+    Layer layers[2] {};
+    int layerMode = 0, splitPoint = 60;
+    bool hasProgram = false;
+    Voice voices[maxVoices];
+    juce::uint32 clock = 0;
+    float bend = 0.0f, modWheel = 0.0f, pressure = 0.0f;
+    bool sustainPedal = false;
+    float lastPitch[2] = { 60.0f, 60.0f };
+    int roundRobin = 0;
+    juce::Random random;
+    std::vector<int> offsets;
+};

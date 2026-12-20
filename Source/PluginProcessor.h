@@ -2,6 +2,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "Rev2Link.h"
 #include "Rev2AudioIn.h"
+#include "Rev2Engine.h"
 #include "Rev2Params.h"
 #include <juce_data_structures/juce_data_structures.h>
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -95,6 +96,11 @@ public:
     void togglePrint();                      // arm, or cancel/stop
     juce::File getLastPrint() const { return lastPrint; }
 
+    // Where the sound comes from: 0 = automatic (the built-in soft synth when the Rev2
+    // isn't connected or the host renders offline), 1 = Rev2 only, 2 = soft synth only.
+    std::atomic<int> soundMode { 0 };
+    std::atomic<bool> softSynthActive { false };
+
     // Instrument mode: latency in ms, and the measure helper.
     void setLatencyMs (double ms);
     double getLatencyMs() const { return latencyMs; }
@@ -111,6 +117,10 @@ private:
 
     Rev2Link link;
     Rev2AudioIn audioIn;
+    Rev2Engine engine;
+    juce::HeapBlock<juce::uint8> engineProgram { 2048, true };
+    juce::AudioBuffer<float> engineDelay;
+    int engineDelayPos = 0;
     juce::String audioDevice;
     int audioChannel = 0;
     std::atomic<bool> audioNeedsOpen { false };

@@ -50,6 +50,7 @@ void Rev2Link::openPorts (const juce::String& wantedOut, const juce::String& wan
         outputId = output != nullptr ? outId : wantedOut;
         inputId = input != nullptr ? inId : wantedIn;
         outputName = output != nullptr ? output->getName() : juce::String();
+        online = output != nullptr;
     }
 
     if (output == nullptr)
@@ -68,6 +69,7 @@ void Rev2Link::closePorts()
         const juce::SpinLock::ScopedLockType sl (portLock);
         oldOut = std::move (output);
         oldIn = std::move (input);
+        online = false;
     }
     if (oldIn != nullptr)
         oldIn->stop();

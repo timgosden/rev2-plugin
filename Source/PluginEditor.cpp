@@ -531,6 +531,8 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
 
         auto rowAudio = inner.removeFromTop (60);
         audioBox.setBounds (rowAudio.removeFromLeft (412).withTrimmedTop (18).withHeight (22));
+        rowAudio.removeFromLeft (12);
+        soundBox.setBounds (rowAudio.withTrimmedTop (18).withHeight (22));
 
         inner.removeFromTop (10);
         auto row2 = inner.removeFromTop (110);
@@ -542,7 +544,7 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
         measureButton.setBounds (row2.removeFromLeft (w).withSizeKeepingCentre (w - 8, 24));
         meterArea = row2.withSizeKeepingCentre (10, 46);
 
-        for (juce::Component* c : std::initializer_list<juce::Component*> { &outPort, &inPort, &channelBox, &audioBox, &playLed, &followLed,
+        for (juce::Component* c : std::initializer_list<juce::Component*> { &outPort, &inPort, &channelBox, &audioBox, &soundBox, &playLed, &followLed,
                                                                             &sendOnLoadLed, &latencyKnob, &measureButton })
             o->addAndMakeVisible (c);
     }
@@ -567,6 +569,8 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
         else if (i < (int) audioChoices.size())
             processor.setAudioInput (audioChoices[(size_t) i].device, audioChoices[(size_t) i].firstChannel);
     };
+    soundBox.addItemList ({ "AUTO", "REV2", "SOFT SYNTH" }, 1);
+    soundBox.onChange = [this] { processor.soundMode = soundBox.getSelectedItemIndex(); };
     for (int i = 1; i <= 16; ++i)
         channelBox.addItem ("CH " + juce::String (i), i);
     channelBox.onChange = [this] { processor.midiChannel = channelBox.getSelectedId(); };
@@ -803,6 +807,7 @@ void Rev2Panel::refreshPrint()
 void Rev2Panel::refreshOptions()
 {
     channelBox.setSelectedId (processor.midiChannel, juce::dontSendNotification);
+    soundBox.setSelectedItemIndex (processor.soundMode, juce::dontSendNotification);
     followLed.setToggleState (processor.getFollowHardware(), juce::dontSendNotification);
     playLed.setToggleState (processor.playFromLogic, juce::dontSendNotification);
     sendOnLoadLed.setToggleState (processor.sendOnLoad, juce::dontSendNotification);
@@ -895,6 +900,7 @@ void Rev2Panel::paintSetup (juce::Graphics& g, juce::Rectangle<int>)
     caption ("MIDI IN (FROM REV2)", inPort.getBounds());
     caption ("CHANNEL", channelBox.getBounds());
     caption ("AUDIO IN (FROM REV2)", audioBox.getBounds());
+    caption ("SOUND", soundBox.getBounds());
 
     auto below = [&g] (const juce::String& text, juce::Rectangle<int> r, int y)
     {
@@ -967,8 +973,9 @@ void Rev2Panel::paint (juce::Graphics& g)
         g.setColour (dimLegend);
         g.drawText (juce::String ("LAYER ") + (layer == 0 ? "A" : "B"), top, juce::Justification::left);
         const bool online = processor.getLink().isOutputOpen();
-        g.setColour (online ? lcdText : led);
-        g.drawText (online ? "ON-LINE" : "OFF-LINE", top, juce::Justification::right);
+        const bool soft = processor.softSynthActive;
+        g.setColour (soft || online ? lcdText : led);
+        g.drawText (soft ? "SOFT SYNTH" : online ? "ON-LINE" : "OFF-LINE", top, juce::Justification::right);
 
         const auto name = processor.getPatchName();
         g.setColour (lcdText);

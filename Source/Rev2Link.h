@@ -19,6 +19,7 @@ public:
     juce::String getInputId() const    { return inputId; }
     juce::String getOutputName() const { return outputName; }
     bool isOutputOpen() const;
+    std::atomic<bool> online { false };   // safe to read from the audio thread
     bool isInputOpen() const;
 
     static juce::String findRev2 (const juce::Array<juce::MidiDeviceInfo>& devices);

@@ -52,6 +52,10 @@ void Rev2LinkProcessor::prepareToPlay (double sr, int)
         triggerAsyncUpdate();
     }
     sampleRate = sr;
+    engine.prepare (sr);
+    engineDelay.setSize (2, (int) (sr * 0.25) + 1);
+    engineDelay.clear();
+    engineDelayPos = 0;
     setLatencySamples (juce::roundToInt (latencyMs * sampleRate / 1000.0));
 }
 
@@ -64,7 +68,46 @@ void Rev2LinkProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
 
     // The input bus is Logic's side chain: the Rev2's audio coming back in.
     // In JUCE the input and output share channels, so stereo in passes straight through.
-    if (audioIn.isOpen() && outChannels >= 2)
+    const int mode = soundMode.load();
+    const bool useEngine = outChannels >= 2 && (mode == 2 || (mode == 0 && (! link.online || isNonRealtime())));
+    if (useEngine != softSynthActive.load())
+    {
+        softSynthActive = useEngine;
+        engine.reset();
+        triggerAsyncUpdate();
+    }
+
+    if (useEngine)
+    {
+        {
+            const juce::ScopedTryLock sl (stateLock);
+            if (sl.isLocked() && program.getSize() >= (size_t) Rev2Params::dataSize)
+                std::memcpy (engineProgram, program.getData(), (size_t) Rev2Params::dataSize);
+        }
+        engine.setProgram (engineProgram, Rev2Params::dataSize);
+        if (auto* ph = getPlayHead())
+            if (const auto pos = ph->getPosition())
+                engine.setTempo (pos->getBpm().orFallback (0.0));
+        engine.render (buffer, midi, n);
+
+        // The host expects this plugin's audio to arrive late by the reported latency.
+        const int delay = juce::jmin (getLatencySamples(), engineDelay.getNumSamples() - 1);
+        if (delay > 0)
+        {
+            const int size = engineDelay.getNumSamples();
+            for (int i = 0; i < n; ++i)
+            {
+                const int readPos = (engineDelayPos + size - delay) % size;
+                for (int c = 0; c < 2; ++c)
+                {
+                    engineDelay.setSample (c, engineDelayPos, buffer.getSample (c, i));
+                    buffer.setSample (c, i, engineDelay.getSample (c, readPos));
+                }
+                engineDelayPos = (engineDelayPos + 1) % size;
+            }
+        }
+    }
+    else if (audioIn.isOpen() && outChannels >= 2)
         audioIn.read (buffer.getWritePointer (0), buffer.getWritePointer (1), n);
     else if (inChannels == 0)
         buffer.clear();
@@ -131,6 +174,8 @@ void Rev2LinkProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
 
     // Latency measuring: play a note, count samples until the Rev2's audio shows up.
     const int ch = juce::jlimit (1, 16, midiChannel.load());
+    if (useEngine && measure != Measure::idle)
+        measure = Measure::idle;
     if (measure == Measure::armed)
     {
         link.sendNow (juce::MidiMessage::noteOn (ch, 60, (juce::uint8) 110));
@@ -161,7 +206,7 @@ void Rev2LinkProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     }
 
     // Play the Rev2 from the Logic track.
-    if (playFromLogic && measure == Measure::idle && ! midi.isEmpty())
+    if (playFromLogic && ! useEngine && measure == Measure::idle && ! midi.isEmpty())
     {
         juce::MidiBuffer out;
         for (const auto meta : midi)
@@ -218,6 +263,7 @@ void Rev2LinkProcessor::handleAsyncUpdate()
 
     if (printState == PrintState::finishing)
         finishPrint();
+    sendChangeMessage(); // the display shows whether the soft synth is playing
 
     if (audioNeedsOpen.exchange (false))
         openAudioInput();
@@ -695,6 +741,7 @@ void Rev2LinkProcessor::getStateInformation (juce::MemoryBlock& destData)
     xml.setAttribute ("follow", follow.load());
     xml.setAttribute ("sendOnLoad", sendOnLoad.load());
     xml.setAttribute ("latencyMs", latencyMs);
+    xml.setAttribute ("sound", soundMode.load());
     xml.setAttribute ("audioDevice", audioDevice);
     xml.setAttribute ("audioChannel", audioChannel);
     copyXmlToBinary (xml, destData);
@@ -711,6 +758,7 @@ void Rev2LinkProcessor::setStateInformation (const void* data, int sizeInBytes)
     setFollowHardware (xml->getBoolAttribute ("follow", true));
     sendOnLoad = xml->getBoolAttribute ("sendOnLoad", true);
     latencyMs = xml->getDoubleAttribute ("latencyMs", 0.0);
+    soundMode = juce::jlimit (0, 2, xml->getIntAttribute ("sound", 0));
     setLatencySamples (juce::roundToInt (latencyMs * sampleRate / 1000.0));
 
     juce::MemoryBlock prog;

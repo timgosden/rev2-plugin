@@ -43,6 +43,7 @@ target_sources(Rev2Link PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
     Source/Rev2AudioIn.cpp
+    Source/Rev2Engine.cpp
     Source/Rev2Link.cpp
     Source/Rev2Params.cpp
     Source/Rev2Patch.cpp
@@ -67,7 +68,7 @@ option(REV2_BUILD_SHOT "Build the panel screenshot tool" OFF)
 if(REV2_BUILD_SHOT)
     juce_add_console_app(Rev2Shot PRODUCT_NAME "Rev2Shot")
     target_sources(Rev2Shot PRIVATE Tools/Shot.cpp
-        Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/Rev2Link.cpp Source/Rev2AudioIn.cpp
+        Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/Rev2Link.cpp Source/Rev2AudioIn.cpp Source/Rev2Engine.cpp
         Source/Rev2Patch.cpp Source/Rev2Params.cpp Source/Rev2Variations.cpp)
     target_compile_definitions(Rev2Shot PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
     target_link_libraries(Rev2Shot PRIVATE juce::juce_audio_utils juce::juce_audio_devices
