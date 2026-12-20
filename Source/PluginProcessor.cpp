@@ -13,6 +13,8 @@ Rev2LinkProcessor::Rev2LinkProcessor()
         setStatus ("Grabbed: " + getPatchName());
     };
     link.onStatus = [this] (const juce::String& s) { setStatus (s); };
+    calibrator.onStatus = [this] (const juce::String& s) { setStatus (s); };
+    calibrator.onFinished = [this] { calibrating = false; setFollowHardware (getFollowHardware()); };
 
     juce::PropertiesFile::Options o;
     o.applicationName = "Rev2 Link";
@@ -28,6 +30,9 @@ Rev2LinkProcessor::~Rev2LinkProcessor()
 {
     cancelPendingUpdate();
     stopTimer();
+    calibrator.onStatus = nullptr;
+    calibrator.onFinished = nullptr;
+    calibrator.stop();
     discardPrint();
     printThread.stopThread (2000);
     link.onPatchReceived = nullptr;
@@ -69,7 +74,7 @@ void Rev2LinkProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     // The input bus is Logic's side chain: the Rev2's audio coming back in.
     // In JUCE the input and output share channels, so stereo in passes straight through.
     const int mode = soundMode.load();
-    const bool useEngine = outChannels >= 2 && (mode == 2 || (mode == 0 && (! link.online || isNonRealtime())));
+    const bool useEngine = outChannels >= 2 && ! calibrating && (mode == 2 || (mode == 0 && (! link.online || isNonRealtime())));
     if (useEngine != softSynthActive.load())
     {
         softSynthActive = useEngine;
@@ -113,6 +118,9 @@ void Rev2LinkProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         buffer.clear();
     else if (inChannels == 1 && outChannels > 1)
         buffer.copyFrom (1, 0, buffer, 0, 0, n);
+
+    if (calibrating && outChannels >= 2)
+        calibrator.process (buffer.getReadPointer (0), buffer.getReadPointer (1), n);
 
     float peak = 0.0f;
     for (int ch = 0; ch < outChannels; ++ch)
@@ -206,7 +214,7 @@ void Rev2LinkProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     }
 
     // Play the Rev2 from the Logic track.
-    if (playFromLogic && ! useEngine && measure == Measure::idle && ! midi.isEmpty())
+    if (playFromLogic && ! useEngine && ! calibrating && measure == Measure::idle && ! midi.isEmpty())
     {
         juce::MidiBuffer out;
         for (const auto meta : midi)
@@ -313,6 +321,30 @@ void Rev2LinkProcessor::openAudioInput()
     const auto error = audioIn.open (audioDevice, audioChannel, sampleRate);
     setStatus (error.isNotEmpty() ? error
                                   : "Audio in: " + audioDevice + " " + juce::String (audioChannel + 1) + "-" + juce::String (audioChannel + 2));
+}
+
+//==============================================================================
+void Rev2LinkProcessor::toggleCalibration()
+{
+    if (calibrator.isRunning())
+    {
+        calibrator.stop();
+        return;
+    }
+    if (getTotalNumInputChannels() == 0 && ! audioIn.isOpen())
+    {
+        setStatus ("Pick the Rev2's audio input in SETUP first.");
+        return;
+    }
+    link.followHardware = false; // the test patches shouldn't be grabbed back
+    calibrating = true;
+    const auto error = calibrator.start (getProgram(), sampleRate, juce::jlimit (1, 16, midiChannel.load()));
+    if (error.isNotEmpty())
+    {
+        calibrating = false;
+        setFollowHardware (getFollowHardware());
+        setStatus (error);
+    }
 }
 
 //==============================================================================

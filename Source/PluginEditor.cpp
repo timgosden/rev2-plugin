@@ -514,7 +514,7 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
     buildLayout();
 
     // Setup box: connection and instrument settings, tucked away so the panel stays clear.
-    setupBox = juce::Rectangle<int> (560, 310).withCentre ({ panelWidth / 2, panelHeight / 2 });
+    setupBox = juce::Rectangle<int> (560, 350).withCentre ({ panelWidth / 2, panelHeight / 2 });
     {
         auto* o = new Overlay (*this, "SETUP", setupBox);
         o->onPaint = [this] (juce::Graphics& g, juce::Rectangle<int> box) { paintSetup (g, box); };
@@ -543,9 +543,10 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
         latencyKnob.setBounds (row2.removeFromLeft (w).withSizeKeepingCentre (48, 48));
         measureButton.setBounds (row2.removeFromLeft (w).withSizeKeepingCentre (w - 8, 24));
         meterArea = row2.withSizeKeepingCentre (10, 46);
+        calibrateButton.setBounds (inner.removeFromBottom (30).removeFromLeft (150).reduced (0, 2));
 
         for (juce::Component* c : std::initializer_list<juce::Component*> { &outPort, &inPort, &channelBox, &audioBox, &soundBox, &playLed, &followLed,
-                                                                            &sendOnLoadLed, &latencyKnob, &measureButton })
+                                                                            &sendOnLoadLed, &latencyKnob, &measureButton, &calibrateButton })
             o->addAndMakeVisible (c);
     }
 
@@ -581,6 +582,7 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
     nextButton.onClick = [this] { processor.stepPreset (1); };
     measureButton.onClick = [this] { processor.startLatencyMeasure(); };
     printButton.onClick = [this] { processor.togglePrint(); };
+    calibrateButton.onClick = [this] { processor.toggleCalibration(); };
     varyButton.onClick = [this]
     {
         if (! processor.hasPatch())
@@ -807,6 +809,8 @@ void Rev2Panel::refreshPrint()
 void Rev2Panel::refreshOptions()
 {
     channelBox.setSelectedId (processor.midiChannel, juce::dontSendNotification);
+    calibrateButton.setButtonText (processor.isCalibrating() ? "STOP CALIBRATING" : "CALIBRATE");
+    calibrateButton.setToggleState (processor.isCalibrating(), juce::dontSendNotification);
     soundBox.setSelectedItemIndex (processor.soundMode, juce::dontSendNotification);
     followLed.setToggleState (processor.getFollowHardware(), juce::dontSendNotification);
     playLed.setToggleState (processor.playFromLogic, juce::dontSendNotification);
@@ -910,6 +914,11 @@ void Rev2Panel::paintSetup (juce::Graphics& g, juce::Rectangle<int>)
     below ("LATENCY " + juce::String (processor.getLatencyMs(), 1) + " MS", latencyKnob.getBounds(), y);
     below ("AUTO SET", measureButton.getBounds(), y);
     below ("INPUT", meterArea, y);
+    g.setColour (dimLegend.brighter (0.2f));
+    g.drawFittedText ("Plays about " + juce::String (juce::roundToInt (Rev2Calibrator::estimateMinutes()))
+                          + " minutes of test sounds on the Rev2 and records them, to tune the soft synth.",
+                      calibrateButton.getBounds().translated (calibrateButton.getWidth() + 12, 0).withWidth (350),
+                      juce::Justification::centredLeft, 2);
 
     const auto r = meterArea.toFloat();
     g.setColour (juce::Colours::black);

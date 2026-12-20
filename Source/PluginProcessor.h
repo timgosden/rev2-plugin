@@ -3,6 +3,7 @@
 #include "Rev2Link.h"
 #include "Rev2AudioIn.h"
 #include "Rev2Engine.h"
+#include "Rev2Calibrator.h"
 #include "Rev2Params.h"
 #include <juce_data_structures/juce_data_structures.h>
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -96,6 +97,10 @@ public:
     void togglePrint();                      // arm, or cancel/stop
     juce::File getLastPrint() const { return lastPrint; }
 
+    // CALIBRATE: records the real Rev2 playing a long set of test patches.
+    void toggleCalibration();
+    bool isCalibrating() const { return calibrator.isRunning(); }
+
     // Where the sound comes from: 0 = automatic (the built-in soft synth when the Rev2
     // isn't connected or the host renders offline), 1 = Rev2 only, 2 = soft synth only.
     std::atomic<int> soundMode { 0 };
@@ -118,6 +123,8 @@ private:
     Rev2Link link;
     Rev2AudioIn audioIn;
     Rev2Engine engine;
+    Rev2Calibrator calibrator { link };
+    std::atomic<bool> calibrating { false };
     juce::HeapBlock<juce::uint8> engineProgram { 2048, true };
     juce::AudioBuffer<float> engineDelay;
     int engineDelayPos = 0;
