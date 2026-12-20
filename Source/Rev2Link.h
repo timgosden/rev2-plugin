@@ -1,0 +1,61 @@
+#pragma once
+#include <juce_audio_devices/juce_audio_devices.h>
+#include <juce_events/juce_events.h>
+
+// Talks to the Rev2 directly through macOS CoreMIDI, because Logic doesn't let
+// plugins send MIDI out to hardware. Port changes happen on the message thread;
+// the audio thread only ever try-locks, so it never waits.
+class Rev2Link : private juce::MidiInputCallback,
+                 private juce::Timer
+{
+public:
+    Rev2Link();
+    ~Rev2Link() override;
+
+    // Ports, by device identifier. Empty = pick the first port whose name looks like a Rev2.
+    void openPorts (const juce::String& outputId, const juce::String& inputId);
+    void closePorts();
+    juce::String getOutputId() const   { return outputId; }
+    juce::String getInputId() const    { return inputId; }
+    juce::String getOutputName() const { return outputName; }
+    bool isOutputOpen() const;
+    bool isInputOpen() const;
+
+    static juce::String findRev2 (const juce::Array<juce::MidiDeviceInfo>& devices);
+
+    // Patch handling (message thread).
+    void requestEditBuffer();
+    void sendEditBuffer (const juce::MemoryBlock& dumpNoFraming);
+    void sendSysEx (const juce::MemoryBlock& bytesNoFraming);
+
+    // While true, knob moves or program changes on the synth trigger a fresh grab.
+    std::atomic<bool> followHardware { true };
+
+    // Called on the message thread with a new edit buffer dump (no F0/F7).
+    std::function<void (const juce::MemoryBlock&)> onPatchReceived;
+    // Called on the message thread when something worth showing happens.
+    std::function<void (const juce::String&)> onStatus;
+
+    // Audio thread: send these messages out, starting now, spread across the block.
+    void sendBlock (const juce::MidiBuffer& buffer, double sampleRate);
+    // Audio thread: send one message straight away.
+    void sendNow (const juce::MidiMessage& m);
+
+private:
+    void handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage&) override;
+    void timerCallback() override;
+    void status (const juce::String& s);
+
+    juce::SpinLock portLock;
+    std::unique_ptr<juce::MidiOutput> output;
+    std::unique_ptr<juce::MidiInput> input;
+    juce::String outputId, inputId, outputName;
+
+    std::atomic<bool> awaitingDump { false };
+    std::atomic<juce::uint32> lastRequestMs { 0 };
+    std::atomic<bool> hardwareChanged { false };
+    juce::uint32 lastHardwareMs = 0;
+
+    JUCE_DECLARE_WEAK_REFERENCEABLE (Rev2Link)
+    JUCE_DECLARE_NON_COPYABLE (Rev2Link)
+};

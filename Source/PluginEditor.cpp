@@ -1,0 +1,817 @@
+#include "PluginEditor.h"
+
+using namespace Rev2Colours;
+
+//==============================================================================
+// One knob, LED switch or selector, bound to a Rev2 parameter. The id can hold
+// {l} (selected LFO) or {m} (selected mod slot), so one set of controls edits
+// whichever slot is picked, as on the synth.
+class PanelControl : public juce::Component
+{
+public:
+    PanelControl (Rev2Panel& p, const juce::String& idToUse)
+        : panel (p), idTemplate (idToUse)
+    {
+        auto* d = def();
+        jassert (d != nullptr);
+        label = d->label;
+
+        if (d->display == Rev2Params::Display::OnOff)
+        {
+            kind = Kind::led;
+            led.setButtonText (juce::String (label).toUpperCase());
+            led.onClick = [this] { changed (led.getToggleState() ? 1 : 0); };
+            addAndMakeVisible (led);
+        }
+        else if (d->display == Rev2Params::Display::Choice)
+        {
+            kind = Kind::choice;
+            combo.onChange = [this] { if (! updating) changed (combo.getSelectedItemIndex()); };
+            addAndMakeVisible (combo);
+        }
+        else
+        {
+            kind = Kind::knob;
+            slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+            slider.setTextBoxStyle (juce::Slider::NoTextBox, true, 0, 0);
+            slider.setRotaryParameters (juce::degreesToRadians (225.0f), juce::degreesToRadians (495.0f), true);
+            slider.setMouseDragSensitivity (220);
+            slider.setVelocityBasedMode (false);
+            slider.onValueChange = [this] { if (! updating) changed ((int) slider.getValue()); };
+            addAndMakeVisible (slider);
+        }
+        refresh();
+    }
+
+    const Rev2Params::Def* def() const { return Rev2Params::find (panel.resolve (idTemplate)); }
+
+    void refresh()
+    {
+        auto* d = def();
+        if (d == nullptr)
+            return;
+
+        const juce::ScopedValueSetter<bool> svs (updating, true);
+        const auto v = panel.processor.getValue (*d, panel.layer);
+
+        if (kind == Kind::knob)
+        {
+            slider.setRange (d->min, d->max, 1.0);
+            slider.setDoubleClickReturnValue (true, d->display == Rev2Params::Display::Signed127 ? 127.0
+                                                  : d->display == Rev2Params::Display::Centre50 ? 50.0 : d->min);
+            slider.setValue (v, juce::dontSendNotification);
+        }
+        else if (kind == Kind::choice)
+        {
+            if (combo.getNumItems() != (d->choices != nullptr ? d->choices->size() : 0))
+            {
+                combo.clear (juce::dontSendNotification);
+                if (d->choices != nullptr)
+                    combo.addItemList (*d->choices, 1);
+            }
+            combo.setSelectedItemIndex (v, juce::dontSendNotification);
+        }
+        else
+        {
+            led.setToggleState (v != 0, juce::dontSendNotification);
+        }
+        valueText = Rev2Params::format (*d, v);
+        repaint();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        auto r = getLocalBounds();
+        if (kind != Kind::led)
+        {
+            g.setColour (legend);
+            g.setFont (Rev2Look::legendFont());
+            g.drawFittedText (juce::String (label).toUpperCase(), r.removeFromBottom (24), juce::Justification::centredTop, 2);
+        }
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds();
+        if (kind == Kind::knob)
+        {
+            r.removeFromBottom (24);
+            const int d = juce::jmin (r.getWidth(), r.getHeight(), 52);
+            slider.setBounds (r.withSizeKeepingCentre (d, d));
+        }
+        else if (kind == Kind::choice)
+        {
+            r.removeFromBottom (24);
+            combo.setBounds (r.withSizeKeepingCentre (r.getWidth() - 6, 20));
+        }
+        else
+        {
+            led.setBounds (r.withTrimmedTop (juce::jmax (0, (r.getHeight() - 44) / 2)).withHeight (44));
+        }
+    }
+
+private:
+    enum class Kind { knob, led, choice };
+
+    void changed (int v)
+    {
+        if (auto* d = def())
+        {
+            panel.processor.setValue (*d, panel.layer, v);
+            valueText = Rev2Params::format (*d, v);
+            panel.showValue (label, valueText);
+            repaint();
+        }
+    }
+
+    Rev2Panel& panel;
+    juce::String idTemplate;
+    const char* label = "";
+    Kind kind = Kind::knob;
+    juce::Slider slider;
+    juce::ComboBox combo;
+    juce::ToggleButton led;
+    juce::String valueText;
+    bool updating = false;
+};
+
+//==============================================================================
+// Envelope shape in a little display, redrawn as the knobs move.
+class EnvGraph : public juce::Component
+{
+public:
+    EnvGraph (Rev2Panel& p, juce::String idPrefix) : panel (p), prefix (std::move (idPrefix)) {}
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto r = getLocalBounds().toFloat().reduced (2.0f, 6.0f);
+        g.setColour (lcdBack.darker (0.4f));
+        g.fillRoundedRectangle (r, 3.0f);
+        g.setColour (lcdText.withAlpha (0.08f));
+        for (int i = 1; i < 4; ++i)
+            g.drawHorizontalLine ((int) (r.getY() + r.getHeight() * (float) i / 4.0f), r.getX(), r.getRight());
+
+        auto get = [this] (const char* name)
+        {
+            auto* d = Rev2Params::find (prefix + name);
+            return d != nullptr ? (float) panel.processor.getValue (*d, panel.layer) / 127.0f : 0.0f;
+        };
+        const auto dl = get ("delay"), a = get ("attack"), dc = get ("decay"), s = get ("sustain"), rl = get ("release");
+
+        const auto inner = r.reduced (6.0f, 6.0f);
+        const auto unit = inner.getWidth() / 4.4f; // each stage up to one unit, plus a sustain plateau
+        float x = inner.getX();
+        const auto bottom = inner.getBottom(), top = inner.getY();
+        const auto sy = bottom - s * inner.getHeight();
+
+        juce::Path p;
+        p.startNewSubPath (x, bottom);
+        x += dl * unit * 0.6f;       p.lineTo (x, bottom);
+        x += a * unit + 1.0f;        p.lineTo (x, top);
+        x += dc * unit + 1.0f;       p.lineTo (x, sy);
+        x += unit * 0.6f;            p.lineTo (x, sy);
+        x += rl * unit + 1.0f;       p.lineTo (x, bottom);
+
+        auto fill = p;
+        fill.closeSubPath();
+        g.setColour (lcdText.withAlpha (0.18f));
+        g.fillPath (fill);
+        g.setColour (lcdText);
+        g.strokePath (p, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+
+private:
+    Rev2Panel& panel;
+    juce::String prefix;
+};
+
+//==============================================================================
+// A dimmed layer over the panel holding one box. Click outside the box to close.
+class Overlay : public juce::Component
+{
+public:
+    Overlay (Rev2Panel& p, juce::String titleText, juce::Rectangle<int> boxBounds)
+        : panel (p), title (std::move (titleText)), box (boxBounds)
+    {
+        setBounds (0, 0, Rev2Panel::panelWidth, Rev2Panel::panelHeight);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (juce::Colours::black.withAlpha (0.6f));
+        const auto r = box.toFloat();
+        g.setColour (section);
+        g.fillRoundedRectangle (r, 8.0f);
+        g.setColour (legend.withAlpha (0.7f));
+        g.drawRoundedRectangle (r.reduced (0.5f), 8.0f, 1.0f);
+        g.setColour (legend);
+        g.setFont (Rev2Look::legendFont (12.0f));
+        g.drawText (title, box.withHeight (30), juce::Justification::centred);
+        if (onPaint)
+            onPaint (g, box);
+    }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (! box.contains (e.getPosition()))
+            panel.closeOverlays();
+    }
+
+    std::function<void (juce::Graphics&, juce::Rectangle<int>)> onPaint;
+
+protected:
+    Rev2Panel& panel;
+    juce::String title;
+
+public:
+    juce::Rectangle<int> box;
+};
+
+//==============================================================================
+// Preset list: every program found in the chosen folder. Click or arrow keys to audition.
+class PresetBrowser : public Overlay,
+                      private juce::ListBoxModel
+{
+public:
+    explicit PresetBrowser (Rev2Panel& p)
+        : Overlay (p, "PRESETS", juce::Rectangle<int> (620, 560).withCentre ({ Rev2Panel::panelWidth / 2, Rev2Panel::panelHeight / 2 }))
+    {
+        auto inner = box.reduced (16).withTrimmedTop (22);
+        auto top = inner.removeFromTop (26);
+        folderButton.setBounds (top.removeFromLeft (120));
+        top.removeFromLeft (8);
+        saveButton.setBounds (top.removeFromRight (120));
+        top.removeFromRight (8);
+        search.setBounds (top);
+        inner.removeFromTop (6);
+        folderLabel.setBounds (inner.removeFromTop (18));
+        inner.removeFromTop (6);
+        list.setBounds (inner);
+
+        search.setTextToShowWhenEmpty ("Search", dimLegend);
+        search.setFont (Rev2Look::legendFont (12.0f));
+        search.setColour (juce::TextEditor::backgroundColourId, lcdBack);
+        search.setColour (juce::TextEditor::textColourId, lcdText);
+        search.setColour (juce::TextEditor::outlineColourId, frame);
+        search.setColour (juce::TextEditor::focusedOutlineColourId, legend.withAlpha (0.6f));
+        search.onTextChange = [this] { rebuild(); };
+
+        folderLabel.setFont (Rev2Look::legendFont (10.0f));
+        folderLabel.setColour (juce::Label::textColourId, dimLegend);
+
+        list.setModel (this);
+        list.setRowHeight (24);
+        list.setColour (juce::ListBox::backgroundColourId, lcdBack);
+        list.setColour (juce::ListBox::outlineColourId, frame);
+        list.setOutlineThickness (1);
+
+        folderButton.onClick = [this] { chooseFolder(); };
+        saveButton.onClick = [this]
+        {
+            const auto result = panel.processor.saveCurrentToFolder();
+            if (result.failed())
+                panel.showValue ("Save", result.getErrorMessage());
+        };
+
+        for (juce::Component* c : std::initializer_list<juce::Component*> { &folderButton, &saveButton, &search, &folderLabel, &list })
+            addAndMakeVisible (c);
+
+        if (panel.processor.getPresets().empty())
+            panel.processor.rescanPresets();
+        rebuild();
+    }
+
+    void rebuild()
+    {
+        const auto folder = panel.processor.getPresetFolder();
+        folderLabel.setText (folder.isDirectory() ? folder.getFullPathName()
+                                                  : "Choose a folder containing .syx preset files", juce::dontSendNotification);
+        rows.clear();
+        const auto& presets = panel.processor.getPresets();
+        const auto filter = search.getText().trim();
+        for (int i = 0; i < (int) presets.size(); ++i)
+            if (filter.isEmpty() || presets[(size_t) i].name.containsIgnoreCase (filter) || presets[(size_t) i].source.containsIgnoreCase (filter))
+                rows.add (i);
+        list.updateContent();
+        list.selectRow (rows.indexOf (panel.processor.getCurrentPreset()), true, false);
+        list.repaint();
+    }
+
+private:
+    int getNumRows() override { return rows.size(); }
+
+    void paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected) override
+    {
+        if (! juce::isPositiveAndBelow (row, rows.size()))
+            return;
+        const auto& p = panel.processor.getPresets()[(size_t) rows[row]];
+        if (selected)
+        {
+            g.setColour (led.withAlpha (0.85f));
+            g.fillRect (0, 0, w, h);
+        }
+        g.setColour (selected ? juce::Colours::white : lcdText);
+        g.setFont (Rev2Look::legendFont (12.0f));
+        g.drawText (p.name, 10, 0, w / 2, h, juce::Justification::centredLeft);
+        g.setColour (selected ? juce::Colours::white.withAlpha (0.8f) : dimLegend);
+        g.setFont (Rev2Look::legendFont (10.0f));
+        g.drawText (p.source, w / 2, 0, w / 2 - 10, h, juce::Justification::centredRight);
+    }
+
+    void selectedRowsChanged (int row) override
+    {
+        if (juce::isPositiveAndBelow (row, rows.size()) && rows[row] != panel.processor.getCurrentPreset())
+            panel.processor.loadPreset (rows[row]);
+    }
+
+    void chooseFolder()
+    {
+        auto start = panel.processor.getPresetFolder();
+        if (! start.isDirectory())
+            start = juce::File::getSpecialLocation (juce::File::userHomeDirectory);
+        chooser = std::make_unique<juce::FileChooser> ("Choose your Rev2 preset folder", start);
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                              [safe = juce::Component::SafePointer<PresetBrowser> (this)] (const juce::FileChooser& fc)
+                              {
+                                  if (safe != nullptr && fc.getResult().isDirectory())
+                                      safe->panel.processor.setPresetFolder (fc.getResult());
+                              });
+    }
+
+    juce::TextButton folderButton { "CHOOSE FOLDER" }, saveButton { "SAVE CURRENT" };
+    juce::TextEditor search;
+    juce::Label folderLabel;
+    juce::ListBox list;
+    juce::Array<int> rows;
+    std::unique_ptr<juce::FileChooser> chooser;
+};
+
+//==============================================================================
+namespace
+{
+    struct SectionSpec { const char* title; std::vector<juce::String> items; };
+
+    // Each item is a parameter id, or a #special. "*2" makes it two cells wide.
+    const std::vector<std::vector<SectionSpec>> layoutRows {
+        { { "",               { "#display*7" } },
+          { "PATCH",          { "#presets*2", "#grab*2", "#send*2" } },
+          { "LAYER",          { "#layerA", "#layerB", "layermode*2", "splitpoint" } },
+          { "CLOCK",          { "bpm", "clockdiv*2" } },
+          { " ",              { "#setup*2" } } },
+
+        { { "OSCILLATOR 1",   { "osc1freq", "osc1fine", "osc1shape", "osc1shapemod", "osc1glide", "osc1key", "osc1reset" } },
+          { "OSCILLATOR 2",   { "osc2freq", "osc2fine", "osc2shape", "osc2shapemod", "osc2glide", "osc2key", "osc2reset" } },
+          { "MIXER",          { "mix", "sub", "noise", "slop", "sync" } } },
+
+        { { "LOW-PASS FILTER",{ "cutoff", "reso", "keyamt", "audiomod", "poles", "fenvamt", "fenvvel" } },
+          { "FILTER ENVELOPE",{ "fenvdelay", "fenvattack", "fenvdecay", "fenvsustain", "fenvrelease", "#graph:fenv*2" } },
+          { "UNISON",         { "unison", "unisondetune", "unisonmode*2", "keymode*2" } } },
+
+        { { "AMPLIFIER",      { "vcalevel", "aenvamt", "aenvvel", "volume", "spread", "panmode*2" } },
+          { "AMP ENVELOPE",   { "aenvdelay", "aenvattack", "aenvdecay", "aenvsustain", "aenvrelease", "#graph:aenv*2" } },
+          { "GLIDE",          { "glide", "glidemode*2", "bendrange" } } },
+
+        { { "LFO",            { "#lfosel", "lfo{l}rate", "lfo{l}shape*2", "lfo{l}amt", "lfo{l}dest*2", "lfo{l}sync", "lfo{l}keysync" } },
+          { "ENVELOPE 3",     { "env3dest*2", "env3amt", "env3vel", "env3delay", "env3attack", "env3decay", "env3sustain", "env3release", "env3repeat", "#graph:env3*2" } } },
+
+        { { "MODULATION",     { "#modsel*2", "mod{m}src*2", "mod{m}amt", "mod{m}dest*2" } },
+          { "MOD WHEEL",      { "wheelamt", "wheeldest*2" } },
+          { "PRESSURE",       { "pressamt", "pressdest*2" } },
+          { "VELOCITY",       { "velamt", "veldest*2" } },
+          { "ARPEGGIATOR",    { "arp", "arpmode*2", "arprange", "arprepeats", "arprelatch" } } },
+    };
+
+    constexpr int cheek = 24, margin = 8, gap = 7, topRowHeight = 92, rowHeight = 106, titleHeight = 18;
+
+    int cellsOf (const juce::String& item)
+    {
+        const auto n = item.fromLastOccurrenceOf ("*", false, false);
+        return item.contains ("*") ? n.getIntValue() : 1;
+    }
+}
+
+Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
+{
+    setLookAndFeel (&look);
+    setSize (panelWidth, panelHeight);
+    buildLayout();
+
+    // Setup box: connection and instrument settings, tucked away so the panel stays clear.
+    setupBox = juce::Rectangle<int> (560, 250).withCentre ({ panelWidth / 2, panelHeight / 2 });
+    {
+        auto* o = new Overlay (*this, "SETUP", setupBox);
+        o->onPaint = [this] (juce::Graphics& g, juce::Rectangle<int> box) { paintSetup (g, box); };
+        setupOverlay.reset (o);
+        addChildComponent (o);
+
+        auto inner = setupBox.reduced (20).withTrimmedTop (22);
+        auto row1 = inner.removeFromTop (60);
+        outPort.setBounds (row1.removeFromLeft (200).withTrimmedTop (18).withHeight (22));
+        row1.removeFromLeft (12);
+        inPort.setBounds (row1.removeFromLeft (200).withTrimmedTop (18).withHeight (22));
+        row1.removeFromLeft (12);
+        channelBox.setBounds (row1.withTrimmedTop (18).withHeight (22));
+
+        inner.removeFromTop (10);
+        auto row2 = inner.removeFromTop (110);
+        const int w = row2.getWidth() / 6;
+        playLed.setBounds (row2.removeFromLeft (w).withSizeKeepingCentre (w, 44));
+        followLed.setBounds (row2.removeFromLeft (w).withSizeKeepingCentre (w, 44));
+        sendOnLoadLed.setBounds (row2.removeFromLeft (w).withSizeKeepingCentre (w, 44));
+        latencyKnob.setBounds (row2.removeFromLeft (w).withSizeKeepingCentre (48, 48));
+        measureButton.setBounds (row2.removeFromLeft (w).withSizeKeepingCentre (w - 8, 24));
+        meterArea = row2.withSizeKeepingCentre (10, 70);
+
+        for (juce::Component* c : std::initializer_list<juce::Component*> { &outPort, &inPort, &channelBox, &playLed, &followLed,
+                                                                            &sendOnLoadLed, &latencyKnob, &measureButton })
+            o->addAndMakeVisible (c);
+    }
+
+    outPort.onChange = [this]
+    {
+        const auto i = outPort.getSelectedItemIndex();
+        if (juce::isPositiveAndBelow (i, outIds.size()))
+            processor.setPorts (outIds[i], processor.getLink().getInputId());
+    };
+    inPort.onChange = [this]
+    {
+        const auto i = inPort.getSelectedItemIndex();
+        if (juce::isPositiveAndBelow (i, inIds.size()))
+            processor.setPorts (processor.getLink().getOutputId(), inIds[i]);
+    };
+    for (int i = 1; i <= 16; ++i)
+        channelBox.addItem ("CH " + juce::String (i), i);
+    channelBox.onChange = [this] { processor.midiChannel = channelBox.getSelectedId(); };
+
+    grabButton.onClick = [this] { processor.grab(); };
+    sendButton.onClick = [this] { processor.sendPatch(); };
+    prevButton.onClick = [this] { processor.stepPreset (-1); };
+    nextButton.onClick = [this] { processor.stepPreset (1); };
+    measureButton.onClick = [this] { processor.startLatencyMeasure(); };
+    followLed.onClick = [this] { processor.setFollowHardware (followLed.getToggleState()); };
+    playLed.onClick = [this] { processor.playFromLogic = playLed.getToggleState(); };
+    sendOnLoadLed.onClick = [this] { processor.sendOnLoad = sendOnLoadLed.getToggleState(); };
+
+    setupButton.onClick = [this]
+    {
+        refreshPorts();
+        setupOverlay->setVisible (true);
+        setupOverlay->toFront (false);
+    };
+    presetsButton.onClick = [this]
+    {
+        presetOverlay = std::make_unique<PresetBrowser> (*this);
+        addAndMakeVisible (*presetOverlay);
+    };
+
+    layerA.onClick = [this] { selectLayer (0); };
+    layerB.onClick = [this] { selectLayer (1); };
+
+    latencyKnob.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+    latencyKnob.setTextBoxStyle (juce::Slider::NoTextBox, true, 0, 0);
+    latencyKnob.setRotaryParameters (juce::degreesToRadians (225.0f), juce::degreesToRadians (495.0f), true);
+    latencyKnob.setRange (0.0, 100.0, 0.1);
+    latencyKnob.onValueChange = [this] { processor.setLatencyMs (latencyKnob.getValue()); };
+
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &grabButton, &sendButton, &presetsButton, &setupButton,
+                                                                        &prevButton, &nextButton, &layerA, &layerB })
+        addAndMakeVisible (c);
+
+    refreshPorts();
+    refreshOptions();
+    selectLayer (0);
+    selectLfo (0);
+    selectMod (0);
+
+    processor.addChangeListener (this);
+    processor.setEditorOpen (true);
+    startTimerHz (30);
+
+    if (! processor.hasPatch())
+        processor.grab();
+}
+
+Rev2Panel::~Rev2Panel()
+{
+    processor.setEditorOpen (false);
+    processor.removeChangeListener (this);
+    presetOverlay.reset();
+    setupOverlay.reset();
+    setLookAndFeel (nullptr);
+}
+
+void Rev2Panel::closeOverlays()
+{
+    setupOverlay->setVisible (false);
+    presetOverlay.reset();
+}
+
+juce::String Rev2Panel::resolve (const juce::String& t) const
+{
+    return t.replace ("{l}", juce::String (lfoSlot + 1)).replace ("{m}", juce::String (modSlot + 1));
+}
+
+void Rev2Panel::buildLayout()
+{
+    int y = margin;
+    const int x0 = cheek + margin, width = panelWidth - 2 * (cheek + margin);
+
+    for (size_t row = 0; row < layoutRows.size(); ++row)
+    {
+        const int h = row == 0 ? topRowHeight : rowHeight;
+        const auto& specs = layoutRows[row];
+
+        int totalCells = 0;
+        for (auto& s : specs)
+            for (auto& item : s.items)
+                totalCells += cellsOf (item);
+
+        const int pad = 8;
+        const float cellW = (float) (width - gap * ((int) specs.size() - 1) - 2 * pad * (int) specs.size()) / (float) totalCells;
+
+        float x = (float) x0;
+        for (auto& s : specs)
+        {
+            int cells = 0;
+            for (auto& item : s.items)
+                cells += cellsOf (item);
+
+            const auto secW = cellW * (float) cells + 2.0f * pad;
+            const auto secBounds = juce::Rectangle<float> (x, (float) y, secW, (float) h).toNearestInt();
+            sections.add ({ juce::String (s.title).trim(), secBounds });
+
+            auto content = secBounds.reduced (pad, 0).withTrimmedTop (titleHeight + 2).withTrimmedBottom (4);
+            float cx = (float) content.getX();
+            for (auto& rawItem : s.items)
+            {
+                const auto n = cellsOf (rawItem);
+                const auto item = rawItem.upToFirstOccurrenceOf ("*", false, false);
+                const auto cell = juce::Rectangle<float> (cx, (float) content.getY(), cellW * (float) n, (float) content.getHeight()).toNearestInt();
+                cx += cellW * (float) n;
+
+                if (! item.startsWith ("#"))
+                {
+                    auto* c = controls.add (new PanelControl (*this, item));
+                    c->setBounds (cell);
+                    addAndMakeVisible (c);
+                    continue;
+                }
+
+                const auto button = cell.withSizeKeepingCentre (cell.getWidth() - 8, 28);
+
+                if (item == "#display")
+                {
+                    displayArea = secBounds;
+                    auto arrows = displayArea.reduced (10).removeFromRight (30);
+                    prevButton.setBounds (arrows.removeFromTop (arrows.getHeight() / 2).reduced (0, 3));
+                    nextButton.setBounds (arrows.reduced (0, 3));
+                }
+                else if (item.startsWith ("#graph:"))
+                {
+                    auto* gph = graphs.add (new EnvGraph (*this, item.fromFirstOccurrenceOf (":", false, false)));
+                    gph->setBounds (cell.reduced (4, 0));
+                    addAndMakeVisible (gph);
+                }
+                else if (item == "#presets") presetsButton.setBounds (button);
+                else if (item == "#grab")    grabButton.setBounds (button);
+                else if (item == "#send")    sendButton.setBounds (button);
+                else if (item == "#setup")   setupButton.setBounds (secBounds.withSizeKeepingCentre (secBounds.getWidth() - 16, 28));
+                else if (item == "#layerA")  layerA.setBounds (cell.withSizeKeepingCentre (cell.getWidth(), 44));
+                else if (item == "#layerB")  layerB.setBounds (cell.withSizeKeepingCentre (cell.getWidth(), 44));
+                else if (item == "#lfosel" || item == "#modsel")
+                {
+                    const bool lfo = item == "#lfosel";
+                    const int count = lfo ? 4 : 8, perRow = lfo ? 2 : 4;
+                    auto& list = lfo ? lfoButtons : modButtons;
+                    const int rows = count / perRow;
+                    const int bw = cell.getWidth() / perRow, bh = cell.getHeight() / rows;
+                    for (int i = 0; i < count; ++i)
+                    {
+                        auto* b = list.add (new juce::ToggleButton (juce::String (i + 1)));
+                        b->setBounds (cell.getX() + (i % perRow) * bw, cell.getY() + (i / perRow) * bh, bw, bh);
+                        b->onClick = [this, lfo, i] { lfo ? selectLfo (i) : selectMod (i); };
+                        addAndMakeVisible (b);
+                    }
+                }
+            }
+            x += secW + (float) gap;
+        }
+        y += h + gap;
+    }
+}
+
+void Rev2Panel::refreshPorts()
+{
+    auto fill = [] (juce::ComboBox& box, juce::StringArray& ids, const juce::Array<juce::MidiDeviceInfo>& devices, const juce::String& current)
+    {
+        box.clear (juce::dontSendNotification);
+        ids.clear();
+        for (auto& d : devices)
+        {
+            ids.add (d.identifier);
+            box.addItem (d.name, ids.size());
+        }
+        const auto idx = ids.indexOf (current);
+        if (idx >= 0)
+            box.setSelectedItemIndex (idx, juce::dontSendNotification);
+        else
+            box.setText ("NOT FOUND", juce::dontSendNotification);
+    };
+    fill (outPort, outIds, juce::MidiOutput::getAvailableDevices(), processor.getLink().getOutputId());
+    fill (inPort, inIds, juce::MidiInput::getAvailableDevices(), processor.getLink().getInputId());
+}
+
+void Rev2Panel::refreshOptions()
+{
+    channelBox.setSelectedId (processor.midiChannel, juce::dontSendNotification);
+    followLed.setToggleState (processor.getFollowHardware(), juce::dontSendNotification);
+    playLed.setToggleState (processor.playFromLogic, juce::dontSendNotification);
+    sendOnLoadLed.setToggleState (processor.sendOnLoad, juce::dontSendNotification);
+    latencyKnob.setValue (processor.getLatencyMs(), juce::dontSendNotification);
+}
+
+void Rev2Panel::selectLayer (int l)
+{
+    layer = l;
+    layerA.setToggleState (l == 0, juce::dontSendNotification);
+    layerB.setToggleState (l == 1, juce::dontSendNotification);
+    refreshAll();
+}
+
+void Rev2Panel::selectLfo (int i)
+{
+    lfoSlot = i;
+    for (int k = 0; k < lfoButtons.size(); ++k)
+        lfoButtons[k]->setToggleState (k == i, juce::dontSendNotification);
+    refreshAll();
+}
+
+void Rev2Panel::selectMod (int i)
+{
+    modSlot = i;
+    for (int k = 0; k < modButtons.size(); ++k)
+        modButtons[k]->setToggleState (k == i, juce::dontSendNotification);
+    refreshAll();
+}
+
+void Rev2Panel::refreshAll()
+{
+    for (auto* c : controls)
+        c->refresh();
+    for (auto* gph : graphs)
+        gph->repaint();
+    repaint (displayArea);
+}
+
+void Rev2Panel::showValue (const juce::String& label, const juce::String& value)
+{
+    touchedLabel = label;
+    touchedValue = value;
+    touchedAt = juce::Time::getMillisecondCounter();
+    for (auto* gph : graphs)
+        gph->repaint();
+    repaint (displayArea);
+}
+
+void Rev2Panel::changeListenerCallback (juce::ChangeBroadcaster*)
+{
+    if (setupOverlay->isVisible())
+        setupOverlay->repaint();
+    else
+        refreshPorts();
+    refreshOptions();
+    refreshAll();
+    if (auto* browser = dynamic_cast<PresetBrowser*> (presetOverlay.get()))
+        browser->rebuild();
+}
+
+void Rev2Panel::timerCallback()
+{
+    if (setupOverlay->isVisible())
+        setupOverlay->repaint (meterArea.expanded (2));
+    if (touchedAt != 0 && juce::Time::getMillisecondCounter() - touchedAt > 2500)
+    {
+        touchedAt = 0;
+        repaint (displayArea);
+    }
+}
+
+void Rev2Panel::paintSetup (juce::Graphics& g, juce::Rectangle<int>)
+{
+    g.setColour (legend);
+    g.setFont (Rev2Look::legendFont());
+    auto caption = [&g] (const juce::String& text, juce::Rectangle<int> above)
+    {
+        g.drawText (text, above.translated (0, -18).withHeight (16), juce::Justification::centredLeft);
+    };
+    caption ("MIDI OUT (TO REV2)", outPort.getBounds());
+    caption ("MIDI IN (FROM REV2)", inPort.getBounds());
+    caption ("CHANNEL", channelBox.getBounds());
+
+    auto below = [&g] (const juce::String& text, juce::Rectangle<int> r, int y)
+    {
+        g.drawFittedText (text, r.withY (y).withHeight (26).expanded (24, 0), juce::Justification::centredTop, 2);
+    };
+    const int y = latencyKnob.getBottom() + 4;
+    below ("LATENCY " + juce::String (processor.getLatencyMs(), 1) + " MS", latencyKnob.getBounds(), y);
+    below ("AUTO SET", measureButton.getBounds(), y);
+    below ("INPUT", meterArea, y);
+
+    const auto r = meterArea.toFloat();
+    g.setColour (juce::Colours::black);
+    g.fillRoundedRectangle (r, 2.0f);
+    const auto level = juce::jlimit (0.0f, 1.0f, juce::Decibels::gainToDecibels (processor.inputLevel.load(), -60.0f) / 60.0f + 1.0f);
+    g.setColour (level > 0.95f ? led : lcdText.withAlpha (0.85f));
+    g.fillRoundedRectangle (r.withTrimmedTop (r.getHeight() * (1.0f - level)), 2.0f);
+}
+
+void Rev2Panel::paint (juce::Graphics& g)
+{
+    g.fillAll (panel);
+
+    // Wooden end cheeks
+    for (auto side : { 0, panelWidth - cheek })
+    {
+        const auto r = juce::Rectangle<float> ((float) side, 0.0f, (float) cheek, (float) panelHeight);
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff5a3420), r.getX(), 0, juce::Colour (0xff3e2214), r.getRight(), 0, false));
+        g.fillRect (r);
+        juce::Random rng (side + 7);
+        for (int i = 0; i < 26; ++i)
+        {
+            const auto gx = r.getX() + rng.nextFloat() * r.getWidth();
+            juce::Path grain;
+            grain.startNewSubPath (gx, 0);
+            for (int yy = 0; yy <= panelHeight; yy += 40)
+                grain.lineTo (gx + std::sin ((float) yy * 0.01f + (float) i) * 1.5f, (float) yy);
+            g.setColour (juce::Colour (0xff2a160c).withAlpha (0.15f + rng.nextFloat() * 0.25f));
+            g.strokePath (grain, juce::PathStrokeType (0.6f + rng.nextFloat()));
+        }
+        g.setColour (juce::Colours::black.withAlpha (0.5f));
+        g.drawVerticalLine (side == 0 ? cheek - 1 : side, 0.0f, (float) panelHeight);
+    }
+
+    // Sections: thin outline and a caption, as printed on the Rev2
+    for (auto& s : sections)
+    {
+        if (s.title.isEmpty())
+            continue;
+        const auto r = s.bounds.toFloat();
+        g.setColour (section);
+        g.fillRoundedRectangle (r, 6.0f);
+        g.setColour (frame);
+        g.drawRoundedRectangle (r.reduced (0.5f), 6.0f, 1.0f);
+        g.setColour (legend);
+        g.setFont (Rev2Look::legendFont (11.5f));
+        g.drawText (s.title, s.bounds.withHeight (titleHeight + 4).withTrimmedTop (3), juce::Justification::centred);
+    }
+
+    // Display
+    {
+        const auto r = displayArea.toFloat();
+        g.setColour (lcdBack);
+        g.fillRoundedRectangle (r, 5.0f);
+        g.setColour (frame);
+        g.drawRoundedRectangle (r.reduced (0.5f), 5.0f, 1.0f);
+
+        auto inner = displayArea.reduced (14, 9).withTrimmedRight (36);
+        auto top = inner.removeFromTop (14);
+        g.setFont (Rev2Look::legendFont (10.0f));
+        g.setColour (dimLegend);
+        g.drawText (juce::String ("LAYER ") + (layer == 0 ? "A" : "B"), top, juce::Justification::left);
+        const bool online = processor.getLink().isOutputOpen();
+        g.setColour (online ? lcdText : led);
+        g.drawText (online ? "ON-LINE" : "OFF-LINE", top, juce::Justification::right);
+
+        const auto name = processor.getPatchName();
+        g.setColour (lcdText);
+        g.setFont (Rev2Look::legendFont (24.0f));
+        g.drawFittedText (name.isNotEmpty() ? name : "No patch", inner.removeFromTop (34), juce::Justification::centredLeft, 1);
+
+        g.setFont (Rev2Look::legendFont (11.0f));
+        g.setColour (dimLegend.brighter (0.3f));
+        const auto line = touchedAt != 0 ? (touchedLabel.toUpperCase() + "   " + touchedValue) : processor.getStatus();
+        g.drawFittedText (line, inner, juce::Justification::centredLeft, 1);
+    }
+}
+
+void Rev2Panel::resized() {}
+
+//==============================================================================
+Rev2LinkEditor::Rev2LinkEditor (Rev2LinkProcessor& p)
+    : AudioProcessorEditor (p), proc (p), panel (p)
+{
+    addAndMakeVisible (panel);
+    setResizable (true, true);
+    setResizeLimits (Rev2Panel::panelWidth / 2, Rev2Panel::panelHeight / 2,
+                     Rev2Panel::panelWidth * 2, Rev2Panel::panelHeight * 2);
+    getConstrainer()->setFixedAspectRatio ((double) Rev2Panel::panelWidth / Rev2Panel::panelHeight);
+    setSize (Rev2Panel::panelWidth * 9 / 10, Rev2Panel::panelHeight * 9 / 10);
+}
+
+Rev2LinkEditor::~Rev2LinkEditor() = default;
+
+void Rev2LinkEditor::resized()
+{
+    const auto scale = (float) getWidth() / (float) Rev2Panel::panelWidth;
+    panel.setTransform (juce::AffineTransform::scale (scale));
+}

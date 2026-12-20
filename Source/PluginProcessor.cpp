@@ -1,0 +1,494 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+#include "Rev2Patch.h"
+
+Rev2LinkProcessor::Rev2LinkProcessor()
+    : AudioProcessor (BusesProperties()
+                        .withInput ("Rev2 Audio In", juce::AudioChannelSet::stereo(), true)
+                        .withOutput ("Output", juce::AudioChannelSet::stereo(), true))
+{
+    link.onPatchReceived = [this] (const juce::MemoryBlock& dump)
+    {
+        loadEditBufferDump (dump);
+        setStatus ("Grabbed: " + getPatchName());
+    };
+    link.onStatus = [this] (const juce::String& s) { setStatus (s); };
+
+    juce::PropertiesFile::Options o;
+    o.applicationName = "Rev2 Link";
+    o.filenameSuffix = ".settings";
+    o.folderName = "Rev2 Link";
+    o.osxLibrarySubFolder = "Application Support";
+    settings = std::make_unique<juce::PropertiesFile> (o);
+
+    triggerAsyncUpdate(); // open the ports on the message thread
+}
+
+Rev2LinkProcessor::~Rev2LinkProcessor()
+{
+    cancelPendingUpdate();
+    stopTimer();
+    link.onPatchReceived = nullptr;
+    link.onStatus = nullptr;
+}
+
+//==============================================================================
+bool Rev2LinkProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
+{
+    if (layouts.getMainOutputChannelSet() != juce::AudioChannelSet::stereo())
+        return false;
+
+    const auto in = layouts.getMainInputChannelSet();
+    return in.isDisabled() || in == juce::AudioChannelSet::mono() || in == juce::AudioChannelSet::stereo();
+}
+
+void Rev2LinkProcessor::prepareToPlay (double sr, int)
+{
+    sampleRate = sr;
+    setLatencySamples (juce::roundToInt (latencyMs * sampleRate / 1000.0));
+}
+
+void Rev2LinkProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
+{
+    juce::ScopedNoDenormals noDenormals;
+    const int n = buffer.getNumSamples();
+    const int inChannels = getTotalNumInputChannels();
+    const int outChannels = getTotalNumOutputChannels();
+
+    // The input bus is Logic's side chain: the Rev2's audio coming back in.
+    // In JUCE the input and output share channels, so stereo in passes straight through.
+    if (inChannels == 0)
+        buffer.clear();
+    else if (inChannels == 1 && outChannels > 1)
+        buffer.copyFrom (1, 0, buffer, 0, 0, n);
+
+    float peak = 0.0f;
+    for (int ch = 0; ch < outChannels; ++ch)
+        peak = juce::jmax (peak, buffer.getMagnitude (ch, 0, n));
+    inputLevel = juce::jmax (peak, inputLevel.load() * 0.9f);
+
+    // Latency measuring: play a note, count samples until the Rev2's audio shows up.
+    const int ch = juce::jlimit (1, 16, midiChannel.load());
+    if (measure == Measure::armed)
+    {
+        link.sendNow (juce::MidiMessage::noteOn (ch, 60, (juce::uint8) 110));
+        measureCount = 0;
+        measure = Measure::waiting;
+    }
+    else if (measure == Measure::waiting)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            float s = 0.0f;
+            for (int c = 0; c < outChannels; ++c)
+                s = juce::jmax (s, std::abs (buffer.getSample (c, i)));
+            if (s > 0.01f)
+            {
+                measuredSamples = (int) (measureCount + i);
+                break;
+            }
+        }
+        measureCount += n;
+        if (measuredSamples >= 0 || measureCount > (juce::int64) sampleRate)
+        {
+            link.sendNow (juce::MidiMessage::noteOff (ch, 60));
+            measure = Measure::idle;
+            measureFinished = true;
+            triggerAsyncUpdate();
+        }
+    }
+
+    // Play the Rev2 from the Logic track.
+    if (playFromLogic && measure == Measure::idle && ! midi.isEmpty())
+    {
+        juce::MidiBuffer out;
+        for (const auto meta : midi)
+        {
+            auto m = meta.getMessage();
+            if (m.isSysEx())
+                continue;
+            if (m.getChannel() > 0)
+                m.setChannel (ch);
+            out.addEvent (m, meta.samplePosition);
+        }
+        link.sendBlock (out, sampleRate);
+    }
+    midi.clear();
+}
+
+//==============================================================================
+void Rev2LinkProcessor::handleAsyncUpdate()
+{
+    std::unique_ptr<juce::XmlElement> state;
+    {
+        const juce::ScopedLock sl (stateLock);
+        state = std::move (pendingState);
+    }
+
+    if (state != nullptr)
+    {
+        const auto newOut = state->getStringAttribute ("out");
+        const auto newIn = state->getStringAttribute ("in");
+        if (! portsOpened || newOut != outId || newIn != inId)
+        {
+            outId = newOut;
+            inId = newIn;
+            link.openPorts (outId, inId);
+            portsOpened = true;
+        }
+        if (sendOnLoad && hasPatch())
+            sendPatch();
+        sendChangeMessage();
+    }
+    else if (! portsOpened)
+    {
+        link.openPorts (outId, inId);
+        portsOpened = true;
+    }
+
+    if (measureFinished.exchange (false))
+    {
+        const int s = measuredSamples.exchange (-1);
+        if (s < 0)
+            setStatus ("Measure failed: no sound came back. Check the side chain input and the patch.");
+        else
+        {
+            setLatencyMs (s * 1000.0 / sampleRate);
+            setStatus ("Measured latency: " + juce::String (latencyMs, 1) + " ms");
+        }
+    }
+}
+
+void Rev2LinkProcessor::setStatus (const juce::String& s)
+{
+    status = s;
+    sendChangeMessage();
+}
+
+void Rev2LinkProcessor::setPorts (const juce::String& o, const juce::String& i)
+{
+    outId = o;
+    inId = i;
+    link.openPorts (outId, inId);
+    portsOpened = true;
+}
+
+void Rev2LinkProcessor::setLatencyMs (double ms)
+{
+    latencyMs = juce::jlimit (0.0, 200.0, ms);
+    setLatencySamples (juce::roundToInt (latencyMs * sampleRate / 1000.0));
+    sendChangeMessage();
+}
+
+void Rev2LinkProcessor::startLatencyMeasure()
+{
+    if (getTotalNumInputChannels() == 0)
+    {
+        setStatus ("Set the plugin's side chain to the Rev2's audio input first.");
+        return;
+    }
+    measuredSamples = -1;
+    measure = Measure::armed;
+    setStatus ("Measuring... (play nothing for a second)");
+}
+
+//==============================================================================
+void Rev2LinkProcessor::loadEditBufferDump (const juce::MemoryBlock& dump)
+{
+    auto* d = static_cast<const juce::uint8*> (dump.getData());
+    const int size = (int) dump.getSize();
+    if (! Rev2Patch::isEditBufferDump (d, size))
+        return;
+
+    auto data = Rev2Patch::unpack (d + 3, size - 3);
+    if ((int) data.getSize() < Rev2Params::dataSize)
+        return;
+
+    {
+        const juce::ScopedLock sl (stateLock);
+        program = std::move (data);
+    }
+    sendChangeMessage();
+}
+
+bool Rev2LinkProcessor::hasPatch() const
+{
+    const juce::ScopedLock sl (stateLock);
+    return program.getSize() >= (size_t) Rev2Params::dataSize;
+}
+
+juce::String Rev2LinkProcessor::getPatchName() const
+{
+    const juce::ScopedLock sl (stateLock);
+    if (program.getSize() < (size_t) Rev2Params::dataSize)
+        return {};
+    juce::String name;
+    for (int i = 0; i < Rev2Params::nameLength; ++i)
+    {
+        const auto c = (juce::juce_wchar) (juce::uint8) program[Rev2Params::nameOffset + i];
+        name += (c >= 32 && c < 127) ? c : (juce::juce_wchar) ' ';
+    }
+    return name.trim();
+}
+
+int Rev2LinkProcessor::getValue (const Rev2Params::Def& def, int layer) const
+{
+    const juce::ScopedLock sl (stateLock);
+    const int off = def.offset + (layer == 1 && ! def.global ? Rev2Params::layerBOffset : 0);
+    if (program.getSize() < (size_t) Rev2Params::dataSize)
+        return def.min;
+    return juce::jlimit (def.min, def.max, (int) (juce::uint8) program[off]);
+}
+
+void Rev2LinkProcessor::setValue (const Rev2Params::Def& def, int layer, int value)
+{
+    value = juce::jlimit (def.min, def.max, value);
+    const bool b = layer == 1 && ! def.global;
+    {
+        const juce::ScopedLock sl (stateLock);
+        if (program.getSize() >= (size_t) Rev2Params::dataSize)
+            program[def.offset + (b ? Rev2Params::layerBOffset : 0)] = (char) value;
+    }
+
+    // NRPN: 99/98 select the parameter, 6/38 carry the 14-bit value.
+    const int nrpn = def.nrpn + (b ? Rev2Params::layerBNrpn : 0);
+    const int ch = juce::jlimit (1, 16, midiChannel.load());
+    link.sendNow (juce::MidiMessage::controllerEvent (ch, 99, (nrpn >> 7) & 0x7F));
+    link.sendNow (juce::MidiMessage::controllerEvent (ch, 98, nrpn & 0x7F));
+    link.sendNow (juce::MidiMessage::controllerEvent (ch, 6, (value >> 7) & 0x7F));
+    link.sendNow (juce::MidiMessage::controllerEvent (ch, 38, value & 0x7F));
+}
+
+void Rev2LinkProcessor::sendPatch()
+{
+    juce::MemoryBlock dump;
+    {
+        const juce::ScopedLock sl (stateLock);
+        if (program.getSize() >= (size_t) Rev2Params::dataSize)
+            dump = Rev2Patch::makeEditBufferDump (static_cast<const juce::uint8*> (program.getData()), (int) program.getSize());
+    }
+    link.sendEditBuffer (dump);
+}
+
+//==============================================================================
+static juce::String readName (const juce::MemoryBlock& data, int offset, int length)
+{
+    juce::String name;
+    for (int i = 0; i < length && offset + i < (int) data.getSize(); ++i)
+    {
+        const auto c = (juce::juce_wchar) (juce::uint8) data[offset + i];
+        name += (c >= 32 && c < 127) ? c : (juce::juce_wchar) ' ';
+    }
+    return name.trim();
+}
+
+static void parseSyxFile (const juce::File& file, std::vector<Rev2LinkProcessor::Preset>& out)
+{
+    if (file.getSize() > 16 * 1024 * 1024)
+        return;
+
+    juce::MemoryBlock mb;
+    if (! file.loadFileAsData (mb))
+        return;
+
+    constexpr juce::uint8 prophet08 = 0x23;
+    auto* bytes = static_cast<const juce::uint8*> (mb.getData());
+    const int size = (int) mb.getSize();
+    const auto source = file.getFileNameWithoutExtension();
+
+    for (int i = 0; i < size; ++i)
+    {
+        if (bytes[i] != 0xF0)
+            continue;
+        int end = i + 1;
+        while (end < size && bytes[end] != 0xF7)
+            ++end;
+        if (end >= size)
+            break;
+
+        auto* d = bytes + i + 1;      // without F0
+        const int n = end - i - 1;    // without F7
+        i = end;
+
+        if (n < 100 || d[0] != Rev2Patch::manufacturerId)
+            continue;
+        const int header = d[2] == Rev2Patch::programDump ? 5 : d[2] == Rev2Patch::editBufferDump ? 3 : 0;
+        if (header == 0)
+            continue;
+
+        Rev2LinkProcessor::Preset p;
+        p.source = source;
+        const auto data = Rev2Patch::unpack (d + header, n - header);
+
+        if (d[1] == Rev2Patch::deviceId && (int) data.getSize() >= Rev2Params::dataSize)
+        {
+            p.data = data;
+            p.name = readName (data, Rev2Params::nameOffset, Rev2Params::nameLength);
+        }
+        else if (d[1] == prophet08 && data.getSize() >= 200)
+        {
+            // The Rev2 reads Prophet '08 programs itself. Pass it through as an edit buffer dump.
+            const juce::uint8 head[] = { Rev2Patch::manufacturerId, prophet08, Rev2Patch::editBufferDump };
+            p.raw.append (head, sizeof (head));
+            p.raw.append (d + header, (size_t) (n - header));
+            p.name = readName (data, 184, 16);
+            p.source = source + " (P08)";
+        }
+        else
+            continue;
+
+        if (p.name.isEmpty())
+            p.name = "(no name)";
+        out.push_back (std::move (p));
+    }
+}
+
+juce::File Rev2LinkProcessor::getPresetFolder() const
+{
+    const auto path = settings->getValue ("presetFolder");
+    return path.isNotEmpty() ? juce::File (path) : juce::File();
+}
+
+void Rev2LinkProcessor::setPresetFolder (const juce::File& folder)
+{
+    settings->setValue ("presetFolder", folder.getFullPathName());
+    settings->saveIfNeeded();
+    rescanPresets();
+}
+
+void Rev2LinkProcessor::rescanPresets()
+{
+    presets.clear();
+    currentPreset = -1;
+    const auto folder = getPresetFolder();
+    if (folder.isDirectory())
+    {
+        auto files = folder.findChildFiles (juce::File::findFiles, true, "*.syx");
+        files.sort();
+        for (auto& f : files)
+            parseSyxFile (f, presets);
+    }
+    sendChangeMessage();
+}
+
+void Rev2LinkProcessor::loadPreset (int index)
+{
+    if (! juce::isPositiveAndBelow (index, (int) presets.size()))
+        return;
+
+    currentPreset = index;
+    const auto& p = presets[(size_t) index];
+    if (p.raw.isEmpty())
+    {
+        {
+            const juce::ScopedLock sl (stateLock);
+            program = p.data;
+        }
+        sendPatch();
+        setStatus ("Auditioning: " + p.name);
+    }
+    else
+    {
+        link.sendSysEx (p.raw);
+        startTimer (350); // then read back what the Rev2 made of it
+        setStatus ("Auditioning Prophet '08 patch: " + p.name);
+    }
+}
+
+void Rev2LinkProcessor::timerCallback()
+{
+    stopTimer();
+    link.requestEditBuffer();
+}
+
+void Rev2LinkProcessor::stepPreset (int delta)
+{
+    if (presets.empty())
+    {
+        setStatus ("No presets yet. Open PRESETS and choose a folder of .syx files.");
+        return;
+    }
+    const int n = (int) presets.size();
+    loadPreset (((currentPreset < 0 ? (delta > 0 ? -1 : 0) : currentPreset) + delta + n) % n);
+}
+
+juce::Result Rev2LinkProcessor::saveCurrentToFolder()
+{
+    const auto folder = getPresetFolder();
+    if (! folder.isDirectory())
+        return juce::Result::fail ("Choose a preset folder first.");
+    if (! hasPatch())
+        return juce::Result::fail ("No patch to save. Press GRAB first.");
+
+    juce::MemoryBlock dump;
+    {
+        const juce::ScopedLock sl (stateLock);
+        dump = Rev2Patch::makeEditBufferDump (static_cast<const juce::uint8*> (program.getData()), (int) program.getSize());
+    }
+
+    const auto name = juce::File::createLegalFileName (getPatchName().isNotEmpty() ? getPatchName() : "Rev2 patch");
+    const auto file = folder.getChildFile ("Saved").getNonexistentChildFile (name, ".syx", false);
+    if (! file.getParentDirectory().createDirectory())
+        return juce::Result::fail ("Couldn't create the Saved folder.");
+
+    juce::MemoryBlock out;
+    const juce::uint8 f0 = 0xF0, f7 = 0xF7;
+    out.append (&f0, 1);
+    out.append (dump.getData(), dump.getSize());
+    out.append (&f7, 1);
+    if (! file.replaceWithData (out.getData(), out.getSize()))
+        return juce::Result::fail ("Couldn't write " + file.getFileName());
+
+    rescanPresets();
+    setStatus ("Saved " + file.getFileName());
+    return juce::Result::ok();
+}
+
+//==============================================================================
+void Rev2LinkProcessor::getStateInformation (juce::MemoryBlock& destData)
+{
+    juce::XmlElement xml ("Rev2Link");
+    xml.setAttribute ("version", 1);
+    {
+        const juce::ScopedLock sl (stateLock);
+        xml.setAttribute ("out", outId);
+        xml.setAttribute ("in", inId);
+        if (program.getSize() > 0)
+            xml.setAttribute ("program", program.toBase64Encoding());
+    }
+    xml.setAttribute ("channel", midiChannel.load());
+    xml.setAttribute ("play", playFromLogic.load());
+    xml.setAttribute ("follow", follow.load());
+    xml.setAttribute ("sendOnLoad", sendOnLoad.load());
+    xml.setAttribute ("latencyMs", latencyMs);
+    copyXmlToBinary (xml, destData);
+}
+
+void Rev2LinkProcessor::setStateInformation (const void* data, int sizeInBytes)
+{
+    auto xml = getXmlFromBinary (data, sizeInBytes);
+    if (xml == nullptr || ! xml->hasTagName ("Rev2Link"))
+        return;
+
+    midiChannel = juce::jlimit (1, 16, xml->getIntAttribute ("channel", 1));
+    playFromLogic = xml->getBoolAttribute ("play", true);
+    setFollowHardware (xml->getBoolAttribute ("follow", true));
+    sendOnLoad = xml->getBoolAttribute ("sendOnLoad", true);
+    latencyMs = xml->getDoubleAttribute ("latencyMs", 0.0);
+    setLatencySamples (juce::roundToInt (latencyMs * sampleRate / 1000.0));
+
+    juce::MemoryBlock prog;
+    if (xml->hasAttribute ("program"))
+        prog.fromBase64Encoding (xml->getStringAttribute ("program"));
+
+    {
+        const juce::ScopedLock sl (stateLock);
+        program = prog;
+        pendingState = std::move (xml);
+    }
+    triggerAsyncUpdate();
+}
+
+juce::AudioProcessorEditor* Rev2LinkProcessor::createEditor() { return new Rev2LinkEditor (*this); }
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new Rev2LinkProcessor(); }

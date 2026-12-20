@@ -1,0 +1,185 @@
+#include "Rev2Link.h"
+#include "Rev2Patch.h"
+
+Rev2Link::Rev2Link()  { startTimer (100); }
+Rev2Link::~Rev2Link() { stopTimer(); closePorts(); }
+
+juce::String Rev2Link::findRev2 (const juce::Array<juce::MidiDeviceInfo>& devices)
+{
+    for (auto& d : devices)
+        if (d.name.containsIgnoreCase ("rev2") || d.name.containsIgnoreCase ("prophet"))
+            return d.identifier;
+    return {};
+}
+
+void Rev2Link::openPorts (const juce::String& wantedOut, const juce::String& wantedIn)
+{
+    closePorts();
+
+    const auto outs = juce::MidiOutput::getAvailableDevices();
+    const auto ins  = juce::MidiInput::getAvailableDevices();
+
+    auto pick = [] (const juce::Array<juce::MidiDeviceInfo>& list, const juce::String& wanted)
+    {
+        for (auto& d : list)
+            if (d.identifier == wanted)
+                return d.identifier;
+        return findRev2 (list);
+    };
+
+    const auto outId = pick (outs, wantedOut);
+    const auto inId  = pick (ins, wantedIn);
+
+    std::unique_ptr<juce::MidiOutput> newOut;
+    std::unique_ptr<juce::MidiInput> newIn;
+
+    if (outId.isNotEmpty())
+        newOut = juce::MidiOutput::openDevice (outId);
+    if (inId.isNotEmpty())
+        newIn = juce::MidiInput::openDevice (inId, this);
+
+    if (newOut != nullptr)
+        newOut->startBackgroundThread(); // needed for timed sendBlockOfMessages
+    if (newIn != nullptr)
+        newIn->start();
+
+    {
+        const juce::SpinLock::ScopedLockType sl (portLock);
+        output = std::move (newOut);
+        input = std::move (newIn);
+        outputId = output != nullptr ? outId : wantedOut;
+        inputId = input != nullptr ? inId : wantedIn;
+        outputName = output != nullptr ? output->getName() : juce::String();
+    }
+
+    if (output == nullptr)
+        status ("Rev2 not found. Check the USB cable and pick the port.");
+    else if (input == nullptr)
+        status ("Connected to " + outputName + " (send only, no MIDI in)");
+    else
+        status ("Connected to " + outputName);
+}
+
+void Rev2Link::closePorts()
+{
+    std::unique_ptr<juce::MidiOutput> oldOut;
+    std::unique_ptr<juce::MidiInput> oldIn;
+    {
+        const juce::SpinLock::ScopedLockType sl (portLock);
+        oldOut = std::move (output);
+        oldIn = std::move (input);
+    }
+    if (oldIn != nullptr)
+        oldIn->stop();
+    if (oldOut != nullptr)
+        oldOut->stopBackgroundThread();
+}
+
+bool Rev2Link::isOutputOpen() const { return output != nullptr; }
+bool Rev2Link::isInputOpen() const  { return input != nullptr; }
+
+void Rev2Link::requestEditBuffer()
+{
+    if (output == nullptr) { status ("Can't grab: Rev2 isn't connected."); return; }
+    if (input == nullptr)  { status ("Can't grab: no MIDI coming back from the Rev2."); return; }
+
+    awaitingDump = true;
+    lastRequestMs = juce::Time::getMillisecondCounter();
+    const auto req = Rev2Patch::editBufferRequest();
+    output->sendMessageNow (juce::MidiMessage::createSysExMessage (req.getData(), (int) req.getSize()));
+}
+
+void Rev2Link::sendEditBuffer (const juce::MemoryBlock& dump)
+{
+    if (output == nullptr) { status ("Can't send: Rev2 isn't connected."); return; }
+    if (dump.isEmpty())    { status ("No patch stored yet. Press Grab first."); return; }
+
+    output->sendMessageNow (juce::MidiMessage::createSysExMessage (dump.getData(), (int) dump.getSize()));
+    status ("Patch sent to the Rev2");
+}
+
+void Rev2Link::sendSysEx (const juce::MemoryBlock& bytes)
+{
+    if (output != nullptr && ! bytes.isEmpty())
+        output->sendMessageNow (juce::MidiMessage::createSysExMessage (bytes.getData(), (int) bytes.getSize()));
+}
+
+void Rev2Link::sendBlock (const juce::MidiBuffer& buffer, double sampleRate)
+{
+    if (buffer.isEmpty())
+        return;
+
+    const juce::SpinLock::ScopedTryLockType sl (portLock);
+    if (sl.isLocked() && output != nullptr)
+        output->sendBlockOfMessages (buffer, juce::Time::getMillisecondCounterHiRes(), sampleRate);
+}
+
+void Rev2Link::sendNow (const juce::MidiMessage& m)
+{
+    const juce::SpinLock::ScopedTryLockType sl (portLock);
+    if (sl.isLocked() && output != nullptr)
+        output->sendMessageNow (m);
+}
+
+// MIDI input thread.
+void Rev2Link::handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& m)
+{
+    if (m.isSysEx())
+    {
+        auto* d = m.getSysExData();
+        const int n = m.getSysExDataSize();
+
+        juce::MemoryBlock dump;
+        if (Rev2Patch::isEditBufferDump (d, n))
+            dump.append (d, (size_t) n);
+        else if (Rev2Patch::isProgramDump (d, n))
+            dump = Rev2Patch::programDumpToEditBuffer (d, n);
+
+        // Only take dumps this instance asked for, so two plugins on two tracks don't swap patches.
+        if (dump.isEmpty() || ! awaitingDump.exchange (false))
+            return;
+
+        juce::MessageManager::callAsync ([weak = juce::WeakReference<Rev2Link> (this), dump]
+        {
+            if (auto* self = weak.get())
+                if (self->onPatchReceived)
+                    self->onPatchReceived (dump);
+        });
+        return;
+    }
+
+    // Knob turns arrive as NRPN (CC 99/98/6/38) or CCs; program changes when a new sound is picked.
+    if (followHardware && (m.isController() || m.isProgramChange()))
+        hardwareChanged = true;
+}
+
+void Rev2Link::timerCallback()
+{
+    const auto now = juce::Time::getMillisecondCounter();
+
+    // Grab again once the knobs have been still for 400 ms.
+    if (hardwareChanged.exchange (false))
+        lastHardwareMs = now;
+    else if (lastHardwareMs != 0 && now - lastHardwareMs > 400)
+    {
+        lastHardwareMs = 0;
+        if (followHardware && output != nullptr && input != nullptr && ! awaitingDump)
+            requestEditBuffer();
+    }
+
+    if (awaitingDump && now - lastRequestMs.load() > 2000)
+    {
+        awaitingDump = false;
+        status ("No reply from the Rev2. On the synth, set Globals > MIDI SysEx to USB.");
+    }
+}
+
+void Rev2Link::status (const juce::String& s)
+{
+    juce::MessageManager::callAsync ([weak = juce::WeakReference<Rev2Link> (this), s]
+    {
+        if (auto* self = weak.get())
+            if (self->onStatus)
+                self->onStatus (s);
+    });
+}

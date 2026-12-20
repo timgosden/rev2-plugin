@@ -1,0 +1,56 @@
+name: Build Mac plugin
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Xcode
+          -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+          -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+
+      - name: Build
+        run: cmake --build build --config Release --target Rev2Link_AU Rev2Link_VST3
+
+      - name: Sign (ad hoc) and package
+        run: |
+          mkdir dist
+          cp -R "build/Rev2Link_artefacts/Release/AU/Rev2 Link.component" dist/
+          cp -R "build/Rev2Link_artefacts/Release/VST3/Rev2 Link.vst3" dist/
+          codesign --force --deep -s - "dist/Rev2 Link.component"
+          codesign --force --deep -s - "dist/Rev2 Link.vst3"
+          cp Tools/install.command dist/
+          chmod +x dist/install.command
+          cd dist && zip -r -y ../Rev2Link-mac.zip .
+
+      - name: Check the Audio Unit loads
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R "dist/Rev2 Link.component" ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          auval -v aumu Rv2L Tgsd
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Rev2Link-mac
+          path: Rev2Link-mac.zip
+
+      - name: Publish latest build
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest Rev2Link-mac.zip --title "Latest build" --notes "Built from ${GITHUB_SHA::7}" --prerelease --target "$GITHUB_SHA"

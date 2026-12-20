@@ -1,0 +1,118 @@
+#pragma once
+#include <juce_audio_processors/juce_audio_processors.h>
+#include "Rev2Link.h"
+#include "Rev2Params.h"
+#include <juce_data_structures/juce_data_structures.h>
+
+class Rev2LinkProcessor : public juce::AudioProcessor,
+                          public juce::ChangeBroadcaster,
+                          private juce::AsyncUpdater,
+                          private juce::Timer
+{
+public:
+    Rev2LinkProcessor();
+    ~Rev2LinkProcessor() override;
+
+    // AudioProcessor
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override {}
+    bool isBusesLayoutSupported (const BusesLayout&) const override;
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    using AudioProcessor::processBlock;
+
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+
+    const juce::String getName() const override { return "Rev2 Link"; }
+    bool acceptsMidi() const override { return true; }
+    bool producesMidi() const override { return false; }
+    bool isMidiEffect() const override { return false; }
+    double getTailLengthSeconds() const override { return 0.0; }
+
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+
+    void getStateInformation (juce::MemoryBlock&) override;
+    void setStateInformation (const void*, int) override;
+
+    // Patch (message thread)
+    bool hasPatch() const;
+    juce::String getPatchName() const;
+    int getValue (const Rev2Params::Def&, int layer) const;
+    void setValue (const Rev2Params::Def&, int layer, int value); // also sends the NRPN
+    void grab()            { link.requestEditBuffer(); }
+    void sendPatch();
+
+    void loadEditBufferDump (const juce::MemoryBlock& dumpNoFraming);
+
+    // Preset library: every program found in the .syx files of one folder.
+    // Auditioning only ever writes the Rev2's edit buffer, never a saved program.
+    struct Preset
+    {
+        juce::String name, source;
+        juce::MemoryBlock data;   // unpacked Rev2 program, or
+        juce::MemoryBlock raw;    // a Prophet '08 edit buffer dump to pass through
+    };
+    const std::vector<Preset>& getPresets() const { return presets; }
+    int getCurrentPreset() const { return currentPreset; }
+    juce::File getPresetFolder() const;
+    void setPresetFolder (const juce::File&);
+    void rescanPresets();
+    void loadPreset (int index);
+    void stepPreset (int delta);
+    juce::Result saveCurrentToFolder();
+
+    // Ports and options (message thread)
+    void setPorts (const juce::String& outId, const juce::String& inId);
+    Rev2Link& getLink() { return link; }
+    juce::String getStatus() const { return status; }
+
+    std::atomic<bool> playFromLogic { true };
+    std::atomic<bool> sendOnLoad { true };
+    std::atomic<int> midiChannel { 1 };   // Rev2's receive channel, 1-16
+    // Knob moves on the synth are picked up while the plugin window is open.
+    void setFollowHardware (bool b) { follow = b; updateFollow(); }
+    bool getFollowHardware() const   { return follow; }
+    void setEditorOpen (bool b)      { editorOpen = b; updateFollow(); }
+
+    // Instrument mode: latency in ms, and the measure helper.
+    void setLatencyMs (double ms);
+    double getLatencyMs() const { return latencyMs; }
+    void startLatencyMeasure();
+    std::atomic<float> inputLevel { 0.0f };
+
+
+private:
+    void updateFollow() { link.followHardware = follow && editorOpen; }
+    std::atomic<bool> follow { true }, editorOpen { false };
+    void handleAsyncUpdate() override;
+    void timerCallback() override;
+    void setStatus (const juce::String& s);
+
+    Rev2Link link;
+
+    mutable juce::CriticalSection stateLock;
+    juce::MemoryBlock program;           // unpacked program data
+    juce::String outId, inId;
+    std::unique_ptr<juce::XmlElement> pendingState;
+    bool portsOpened = false;
+
+    std::vector<Preset> presets;
+    int currentPreset = -1;
+    std::unique_ptr<juce::PropertiesFile> settings;
+
+    juce::String status;
+    double latencyMs = 0.0;
+    double sampleRate = 44100.0;
+
+    enum class Measure { idle, armed, waiting };
+    std::atomic<Measure> measure { Measure::idle };
+    std::atomic<int> measuredSamples { -1 };
+    juce::int64 measureCount = 0;
+    std::atomic<bool> measureFinished { false };
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Rev2LinkProcessor)
+};
