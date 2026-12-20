@@ -40,6 +40,8 @@ public:
     std::function<void (const juce::MemoryBlock&)> onPatchReceived;
     // Called on the message thread when something worth showing happens.
     std::function<void (const juce::String&)> onStatus;
+    // Called on the message thread when the Rev2 is found after having been missing (switched on, plugged in).
+    std::function<void()> onConnected;
 
     // Audio thread: send these messages out, starting now, spread across the block.
     void sendBlock (const juce::MidiBuffer& buffer, double sampleRate);
@@ -60,6 +62,9 @@ private:
     std::atomic<juce::uint32> lastRequestMs { 0 };
     std::atomic<bool> hardwareChanged { false };
     juce::uint32 lastHardwareMs = 0;
+    int ticksSinceScan = 0;
+    bool everOpened = false;
+    void watchForDevice();
 
     JUCE_DECLARE_WEAK_REFERENCEABLE (Rev2Link)
     JUCE_DECLARE_NON_COPYABLE (Rev2Link)

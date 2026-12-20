@@ -13,6 +13,14 @@ Rev2LinkProcessor::Rev2LinkProcessor()
         setStatus ("Grabbed: " + getPatchName());
     };
     link.onStatus = [this] (const juce::String& s) { setStatus (s); };
+    link.onConnected = [this]
+    {
+        // The Rev2 is back: give it the sound this project holds.
+        outId = link.getOutputId();
+        inId = link.getInputId();
+        if (sendOnLoad && hasPatch())
+            sendPatch();
+    };
     calibrator.onStatus = [this] (const juce::String& s) { setStatus (s); };
     calibrator.onFinished = [this] { calibrating = false; setFollowHardware (getFollowHardware()); };
 
@@ -37,6 +45,7 @@ Rev2LinkProcessor::~Rev2LinkProcessor()
     printThread.stopThread (2000);
     link.onPatchReceived = nullptr;
     link.onStatus = nullptr;
+    link.onConnected = nullptr;
 }
 
 //==============================================================================
@@ -226,6 +235,23 @@ void Rev2LinkProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             if (m.getChannel() > 0)
                 m.setChannel (ch);
             out.addEvent (m, meta.samplePosition);
+        }
+        link.sendBlock (out, sampleRate);
+    }
+    else if (! useEngine && ! midi.isEmpty())
+    {
+        // Not passing notes on right now (measuring, calibrating or PLAY off), but a note
+        // that is already sounding on the Rev2 must still be allowed to end.
+        juce::MidiBuffer out;
+        for (const auto meta : midi)
+        {
+            auto m = meta.getMessage();
+            if (m.isNoteOff() || m.isAllNotesOff() || m.isAllSoundOff() || (m.isController() && m.getControllerNumber() == 64 && m.getControllerValue() < 64))
+            {
+                if (m.getChannel() > 0)
+                    m.setChannel (ch);
+                out.addEvent (m, meta.samplePosition);
+            }
         }
         link.sendBlock (out, sampleRate);
     }

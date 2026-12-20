@@ -50,7 +50,12 @@ juce::String Rev2AudioIn::open (const juce::String& name, int first, double samp
     juce::BigInteger ins;
     ins.setRange (juce::jlimit (0, juce::jmax (0, available - 1), first), juce::jmin (2, juce::jmax (1, available - first)), true);
 
-    const auto error = device->open (ins, {}, sampleRate, 128);
+    // Keep the interface's own buffer size. Asking for another could change it for the
+    // host as well when the plugin runs inside the host's process.
+    int bufferSize = device->getCurrentBufferSizeSamples();
+    if (bufferSize <= 0)
+        bufferSize = device->getDefaultBufferSize();
+    const auto error = device->open (ins, {}, sampleRate, bufferSize);
     if (error.isNotEmpty())
     {
         device.reset();
