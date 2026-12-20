@@ -498,7 +498,7 @@ namespace
           { "MOD WHEEL",      { "wheelamt", "wheeldest*2" } },
           { "PRESSURE",       { "pressamt", "pressdest*2" } },
           { "VELOCITY",       { "velamt", "veldest*2" } },
-          { "ARPEGGIATOR",    { "arp", "arpmode*2", "arprange", "arprepeats", "arprelatch" } } },
+          { "ARP / SEQUENCER",{ "arp", "arpmode*2", "arprange", "arprepeats", "arprelatch", "#seq", "seqtype", "seqmode*2" } } },
     };
 
     constexpr int cheek = 24, margin = 8, gap = 7, topRowHeight = 92, rowHeight = 106, titleHeight = 18;
@@ -599,6 +599,8 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
     followLed.onClick = [this] { processor.setFollowHardware (followLed.getToggleState()); };
     playLed.onClick = [this] { processor.playFromLogic = playLed.getToggleState(); };
     sendOnLoadLed.onClick = [this] { processor.sendOnLoad = sendOnLoadLed.getToggleState(); };
+    seqLed.onClick = [this] { processor.seqPlay = seqLed.getToggleState(); };
+    addAndMakeVisible (seqLed);
 
     setupButton.onClick = [this]
     {
@@ -736,6 +738,7 @@ void Rev2Panel::buildLayout()
                     addAndMakeVisible (*takeChip);
                 }
                 else if (item == "#setup")   setupButton.setBounds (secBounds.withSizeKeepingCentre (secBounds.getWidth() - 16, 28));
+                else if (item == "#seq")     seqLed.setBounds (cell.withSizeKeepingCentre (cell.getWidth(), 44));
                 else if (item == "#layerA")  layerA.setBounds (cell.withSizeKeepingCentre (cell.getWidth(), 44));
                 else if (item == "#layerB")  layerB.setBounds (cell.withSizeKeepingCentre (cell.getWidth(), 44));
                 else if (item == "#lfosel" || item == "#modsel")
@@ -818,6 +821,7 @@ void Rev2Panel::refreshOptions()
     followLed.setToggleState (processor.getFollowHardware(), juce::dontSendNotification);
     playLed.setToggleState (processor.playFromLogic, juce::dontSendNotification);
     sendOnLoadLed.setToggleState (processor.sendOnLoad, juce::dontSendNotification);
+    seqLed.setToggleState (processor.seqPlay, juce::dontSendNotification);
     latencyKnob.setValue (processor.getLatencyMs(), juce::dontSendNotification);
 }
 

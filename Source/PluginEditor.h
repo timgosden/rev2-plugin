@@ -67,7 +67,7 @@ private:
     juce::TextButton printButton { "PRINT" };
     void refreshPrint();
     juce::Rectangle<int> setupBox;
-    juce::ToggleButton followLed { "FOLLOW" }, playLed { "PLAY" }, sendOnLoadLed { "AUTO SEND" };
+    juce::ToggleButton followLed { "FOLLOW" }, playLed { "PLAY" }, sendOnLoadLed { "AUTO SEND" }, seqLed { "SEQ" };
     juce::ToggleButton layerA { "A" }, layerB { "B" };
     juce::Slider latencyKnob;
     juce::Rectangle<int> meterArea;

@@ -96,8 +96,11 @@ void Rev2Engine::reset()
 {
     for (auto& v : voices)
         v = Voice();
+    for (auto& p : players)
+        p = Player();
     bend = modWheel = pressure = 0.0f;
     sustainPedal = false;
+    tickPos = 0;
 }
 
 void Rev2Engine::decodeLayer (Layer& l, const juce::uint8* data, int base) const
@@ -142,6 +145,21 @@ void Rev2Engine::decodeLayer (Layer& l, const juce::uint8* data, int base) const
         m.amount = (int) data[base + offsets[(size_t) i + 1]] - 127;
         m.dest = data[base + offsets[(size_t) i + 2]];
         i += 3;
+    }
+
+    // Arpeggiator and sequencers. Offsets into the program data, from the Rev2's parameter list.
+    l.clockDiv = data[base + 131];    l.arpMode = data[base + 132];   l.arpRange = data[base + 133];
+    l.arpRepeats = data[base + 134];  l.arpOn = data[base + 136] != 0;
+    l.seqMode = data[base + 138];     l.seqType = data[base + 139];
+    for (int t = 0; t < 4; ++t)
+    {
+        l.gatedDest[t] = data[base + 111 + t];
+        std::memcpy (l.gated[t], data + base + 140 + 16 * t, 16);
+    }
+    for (int t = 0; t < 6; ++t)
+    {
+        std::memcpy (l.polyNote[t], data + base + 256 + 128 * t, 64);
+        std::memcpy (l.polyVel[t], data + base + 320 + 128 * t, 64);
     }
 }
 
@@ -247,44 +265,43 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
     v.g = v.gTarget;
 }
 
-void Rev2Engine::noteOn (int note, float velocity)
+bool Rev2Engine::layerPlays (int layer, int note) const
 {
-    if (! hasProgram)
-        return;
-
-    for (int layer = 0; layer < 2; ++layer)
-    {
-        const bool plays = layerMode == 0 ? layer == 0
-                         : layerMode == 1 ? true
-                         : (layer == 0 ? note < splitPoint : note >= splitPoint);
-        if (! plays)
-            continue;
-
-        const auto& l = layers[layer];
-        if (l.unison)
-        {
-            // Mono: every unison voice moves to the new note.
-            const int n = juce::jmin (l.unisonVoices, layerMode == 0 ? maxVoices : maxVoices / 2);
-            const int first = layerMode == 0 ? 0 : layer * (maxVoices / 2);
-            for (int i = 0; i < (layerMode == 0 ? maxVoices : maxVoices / 2); ++i)
-                if (i >= n && voices[first + i].layer == layer)
-                    voices[first + i].active = false;
-            for (int i = 0; i < n; ++i)
-                startVoice (voices[first + i], layer, note, velocity,
-                            ((float) i - (float) (n - 1) * 0.5f) * (float) l.unisonDetune * 1.6f, i);
-        }
-        else if (auto* v = findVoice (layer))
-        {
-            startVoice (*v, layer, note, velocity, 0.0f, (int) (clock & 0xffff));
-        }
-        lastPitch[layer] = (float) note;
-    }
+    return layerMode == 0 ? layer == 0
+         : layerMode == 1 ? true
+         : (layer == 0 ? note < splitPoint : note >= splitPoint);
 }
 
-void Rev2Engine::noteOff (int note)
+void Rev2Engine::voiceOn (int layer, int note, float velocity)
 {
+    note = juce::jlimit (0, 127, note);
+    if (noteLog) noteLog (sampleTime, layer, note, true);
+    const auto& l = layers[layer];
+    if (l.unison)
+    {
+        // Mono: every unison voice moves to the new note.
+        const int n = juce::jmin (l.unisonVoices, layerMode == 0 ? maxVoices : maxVoices / 2);
+        const int first = layerMode == 0 ? 0 : layer * (maxVoices / 2);
+        for (int i = 0; i < (layerMode == 0 ? maxVoices : maxVoices / 2); ++i)
+            if (i >= n && voices[first + i].layer == layer)
+                voices[first + i].active = false;
+        for (int i = 0; i < n; ++i)
+            startVoice (voices[first + i], layer, note, velocity,
+                        ((float) i - (float) (n - 1) * 0.5f) * (float) l.unisonDetune * 1.6f, i);
+    }
+    else if (auto* v = findVoice (layer))
+    {
+        startVoice (*v, layer, note, velocity, 0.0f, (int) (clock & 0xffff));
+    }
+    lastPitch[layer] = (float) note;
+}
+
+void Rev2Engine::voiceOff (int layer, int note)
+{
+    note = juce::jlimit (0, 127, note);
+    if (noteLog) noteLog (sampleTime, layer, note, false);
     for (auto& v : voices)
-        if (v.active && v.held && v.note == note)
+        if (v.active && v.held && v.layer == layer && v.note == note)
         {
             v.held = false;
             if (sustainPedal)
@@ -296,16 +313,319 @@ void Rev2Engine::noteOff (int note)
         }
 }
 
+//==============================================================================
+// Arpeggiator and sequencers
+Rev2Engine::Player::Mode Rev2Engine::modeFor (int layer) const
+{
+    const auto& l = layers[layer];
+    if (l.arpOn)       return Player::arp;       // on the Rev2 the arpeggiator and the sequencer exclude each other
+    if (seqPlaying)    return l.seqType == 0 ? Player::gatedSeq : Player::polySeq;
+    return Player::direct;
+}
+
+// Length of one step. Divide: 0 half, 1 quarter, 2 eighth, 3 eighth half swing, 4 eighth full swing,
+// 5 eighth triplet, 6 sixteenth, 7 sixteenth half swing, 8 sixteenth full swing, 9 sixteenth triplet,
+// 10 thirty-second, 11 thirty-second triplet, 12 sixty-fourth triplet.
+double Rev2Engine::stepSamples (int layer, int stepIndex) const
+{
+    static const double beats[] = { 2.0, 1.0, 0.5, 0.5, 0.5, 1.0 / 3.0, 0.25, 0.25, 0.25, 1.0 / 6.0, 0.125, 1.0 / 12.0, 1.0 / 24.0 };
+    static const double swing[] = { 0, 0, 0, 0.167, 0.333, 0, 0, 0.167, 0.333, 0, 0, 0, 0 };
+    const auto& l = layers[layer];
+    const int div = juce::jlimit (0, 12, l.clockDiv);
+    const double bpm = hostBpm > 1.0 ? hostBpm : (double) juce::jlimit (30, 250, l.bpm);
+    const double sw = swing[div];   // the first step of each pair is longer, the second shorter
+    return 60.0 / bpm * beats[div] * (stepIndex % 2 == 0 ? 1.0 + sw : 1.0 - sw) * sr;
+}
+
+void Rev2Engine::releaseSounding (int layer, bool all)
+{
+    auto& p = players[layer];
+    for (int i = 0; i < p.numSounding; ++i)
+        voiceOff (layer, p.sounding[i]);
+    p.numSounding = 0;
+    for (int t = 0; t < 6; ++t)                 // poly sequencer notes; a tied note carries on
+        if (p.polySounding[t] >= 0 && (all || ! p.polyHold[t]))
+        {
+            voiceOff (layer, p.polySounding[t]);
+            p.polySounding[t] = -1;
+        }
+    p.gateOpen = false;
+}
+
+void Rev2Engine::stopPlayer (int layer)
+{
+    auto& p = players[layer];
+    releaseSounding (layer, true);
+    p.running = false;
+}
+
+void Rev2Engine::fireGatedValues (int layer)
+{
+    const auto& l = layers[layer];
+    auto& p = players[layer];
+    for (int t = 0; t < 4; ++t)
+    {
+        int value = l.gated[t][p.gatedStep[t] & 15];
+        if (value == 126)                       // reset: this track starts again from its first step
+        {
+            p.gatedStep[t] = 0;
+            value = l.gated[t][0];
+        }
+        if (t == 0)
+            p.rest = value == 127;              // only track 1 can rest
+        if (value <= 125)
+            p.seqValue[t] = (float) value;
+        p.gatedStep[t] = (p.gatedStep[t] + 1) & 15;
+    }
+}
+
+void Rev2Engine::fireStep (int layer)
+{
+    const auto& l = layers[layer];
+    auto& p = players[layer];
+    releaseSounding (layer, false);
+
+    p.gateOpen = true;
+
+    auto play = [&] (int note, float velocity)
+    {
+        if (p.numSounding >= 16)
+            return;
+        voiceOn (layer, note, velocity);
+        p.sounding[p.numSounding++] = juce::jlimit (0, 127, note);
+    };
+
+    if (p.mode == Player::arp)
+    {
+        if (p.numKeys == 0)
+            return;
+        // The notes of one pass, in playing order.
+        int order[16];
+        for (int i = 0; i < p.numKeys; ++i)
+            order[i] = i;
+        if (l.arpMode != 4)                     // everything but Assign plays by pitch
+            std::sort (order, order + p.numKeys, [&p] (int a, int b) { return p.keyNote[a] < p.keyNote[b]; });
+
+        const int octaves = juce::jlimit (0, 2, l.arpRange) + 1;
+        const int up = p.numKeys * octaves;
+        const int length = l.arpMode == 2 ? juce::jmax (1, up * 2 - 2) : up;   // up+down doesn't repeat the ends
+        int pos = l.arpMode == 3 ? random.nextInt (up) : p.arpPos % length;
+        if (l.arpMode == 1)       pos = up - 1 - pos;
+        else if (pos >= up)       pos = 2 * up - 2 - pos;
+        const int key = order[pos % p.numKeys];
+        play (p.keyNote[key] + 12 * (pos / p.numKeys), p.keyVel[key]);
+
+        if (++p.arpRepeat > juce::jlimit (0, 3, l.arpRepeats))
+        {
+            p.arpRepeat = 0;
+            p.arpPos = (p.arpPos + 1) % length;
+        }
+    }
+    else if (p.mode == Player::gatedSeq)
+    {
+        fireGatedValues (layer);
+        if (! p.rest)
+            for (int i = 0; i < p.numKeys; ++i)
+                play (p.keyNote[i], p.keyVel[i]);
+    }
+    else if (p.mode == Player::polySeq)
+    {
+        // Velocity byte: 0 = nothing here (on track 1, the end of the sequence), 128 = rest,
+        // above 128 = a note with velocity (value - 128). Note byte: bit 7 = tie to the previous step.
+        if (p.polyStep >= 64 || l.polyVel[0][p.polyStep] == 0)
+            p.polyStep = 0;
+        const int s = p.polyStep;
+        const int next = (s + 1 >= 64 || l.polyVel[0][s + 1] == 0) ? 0 : s + 1;
+        for (int t = 0; t < 6; ++t)
+        {
+            const int note = l.polyNote[t][s], vel = l.polyVel[t][s];
+            const bool tieNext = next != 0 && (l.polyNote[t][next] & 0x80) != 0;
+            if ((note & 0x80) != 0)
+            {
+                // A tie: the note from the step before keeps sounding through this one.
+                if (p.polySounding[t] >= 0)
+                    p.polyHold[t] = tieNext;
+                continue;
+            }
+            if (p.polySounding[t] >= 0)
+            {
+                voiceOff (layer, p.polySounding[t]);
+                p.polySounding[t] = -1;
+            }
+            if (vel > 128)
+            {
+                const int n = juce::jlimit (0, 127, (note & 0x7f) + p.transpose);
+                voiceOn (layer, n, (float) (vel - 128) / 127.0f);
+                p.polySounding[t] = n;
+                p.polyHold[t] = tieNext;
+            }
+        }
+        p.polyStep = next;
+    }
+}
+
+void Rev2Engine::advancePlayers (int samples)
+{
+    for (int layer = 0; layer < 2; ++layer)
+    {
+        auto& p = players[layer];
+        const auto& l = layers[layer];
+        const auto mode = modeFor (layer);
+        if (mode != p.mode)
+        {
+            // The arpeggiator or sequencer was switched while keys are down: hand the keys over.
+            stopPlayer (layer);
+            if (p.mode == Player::direct || (p.mode == Player::gatedSeq && layers[layer].seqMode >= 2))
+                for (int i = 0; i < p.numKeys; ++i)
+                    voiceOff (layer, p.keyNote[i]);
+            p.mode = mode;
+            p.numKeys = 0;
+            for (auto& value : p.seqValue)
+                value = 0.0f;
+            continue;
+        }
+
+        // In the two "no gate" modes the gated sequencer runs free and the keys play normally.
+        const bool freeRun = mode == Player::gatedSeq && (l.seqMode == 2 || l.seqMode == 3);
+        const bool keyStep = mode == Player::gatedSeq && l.seqMode == 4;
+        if (mode == Player::direct || keyStep)
+            continue;
+        if (! p.running)
+        {
+            if (! freeRun)
+                continue;
+            p.running = true;
+            p.untilStep = 0.0;
+            p.stepCount = 0;
+        }
+
+        if (p.gateOpen && ! freeRun)
+        {
+            p.untilGateOff -= samples;
+            if (p.untilGateOff <= 0.0)
+                releaseSounding (layer, false);
+        }
+        p.untilStep -= samples;
+        if (p.untilStep <= 0.0)
+        {
+            const double length = stepSamples (layer, p.stepCount++);
+            if (freeRun)
+                fireGatedValues (layer);
+            else
+                fireStep (layer);
+            p.untilStep += length;
+            p.untilGateOff = length * 0.5;
+        }
+    }
+}
+
+void Rev2Engine::keyDown (int note, float velocity)
+{
+    if (! hasProgram)
+        return;
+
+    for (int layer = 0; layer < 2; ++layer)
+    {
+        if (! layerPlays (layer, note))
+            continue;
+        auto& p = players[layer];
+        const auto& l = layers[layer];
+        p.mode = modeFor (layer);
+
+        // Remember the key (newest last); a key already in the list moves to the end.
+        for (int i = 0; i < p.numKeys; ++i)
+            if (p.keyNote[i] == note)
+            {
+                for (int j = i; j < p.numKeys - 1; ++j) { p.keyNote[j] = p.keyNote[j + 1]; p.keyVel[j] = p.keyVel[j + 1]; }
+                --p.numKeys;
+                break;
+            }
+        if (p.numKeys == 16)
+        {
+            for (int j = 0; j < 15; ++j) { p.keyNote[j] = p.keyNote[j + 1]; p.keyVel[j] = p.keyVel[j + 1]; }
+            --p.numKeys;
+        }
+        p.keyNote[p.numKeys] = note;
+        p.keyVel[p.numKeys] = velocity;
+        const bool first = p.numKeys++ == 0;
+
+        const bool gated = p.mode == Player::gatedSeq;
+        if (p.mode == Player::direct || (gated && l.seqMode >= 2))
+        {
+            if (gated && l.seqMode == 4)                 // key step: every key moves the sequence on one step
+                fireGatedValues (layer);
+            else if (gated && l.seqMode == 2 && first)   // no gate: the first key starts the sequence again
+            {
+                for (auto& step : p.gatedStep) step = 0;
+                p.untilStep = 0.0;
+                p.stepCount = 0;
+            }
+            voiceOn (layer, note, velocity);
+            continue;
+        }
+
+        p.transpose = note - 60;                         // the poly sequence follows the newest key, from middle C
+        if (first)
+        {
+            // The first key starts the pattern; later keys join it in time.
+            const bool keepPlace = gated && l.seqMode == 1;   // no reset
+            if (! keepPlace)
+            {
+                p.arpPos = 0;  p.arpRepeat = 0;  p.polyStep = 0;
+                for (auto& step : p.gatedStep) step = 0;
+            }
+            p.running = true;
+            p.untilStep = 0.0;
+            p.stepCount = 0;
+        }
+    }
+}
+
+void Rev2Engine::keyUp (int note)
+{
+    for (int layer = 0; layer < 2; ++layer)
+    {
+        auto& p = players[layer];
+        bool found = false;
+        for (int i = 0; i < p.numKeys; ++i)
+            if (p.keyNote[i] == note)
+            {
+                for (int j = i; j < p.numKeys - 1; ++j) { p.keyNote[j] = p.keyNote[j + 1]; p.keyVel[j] = p.keyVel[j + 1]; }
+                --p.numKeys;
+                found = true;
+                break;
+            }
+        if (! found)
+            continue;
+
+        const bool gated = p.mode == Player::gatedSeq;
+        if (p.mode == Player::direct || (gated && layers[layer].seqMode >= 2))
+            voiceOff (layer, note);
+        else if (p.numKeys == 0)
+            stopPlayer (layer);
+        else if (gated)
+            voiceOff (layer, note);                      // this key's step note ends with the key
+    }
+}
+
 void Rev2Engine::handleMidi (const juce::MidiMessage& m)
 {
-    if (m.isNoteOn())                 noteOn (m.getNoteNumber(), m.getFloatVelocity());
-    else if (m.isNoteOff())           noteOff (m.getNoteNumber());
+    if (m.isNoteOn())                 keyDown (m.getNoteNumber(), m.getFloatVelocity());
+    else if (m.isNoteOff())           keyUp (m.getNoteNumber());
     else if (m.isPitchWheel())        bend = (float) (m.getPitchWheelValue() - 8192) / 8192.0f;
     else if (m.isChannelPressure())   pressure = (float) m.getChannelPressureValue() / 127.0f;
     else if (m.isAllNotesOff() || m.isAllSoundOff())
     {
         for (auto& v : voices)
-            if (v.active) { v.held = false; v.fenv.noteOff(); v.aenv.noteOff(); v.env3.noteOff(); }
+            if (v.active) { v.held = false; v.sustained = false; v.fenv.noteOff(); v.aenv.noteOff(); v.env3.noteOff(); }
+        for (auto& p : players)
+        {
+            p.numKeys = 0;
+            p.numSounding = 0;
+            for (auto& n : p.polySounding) n = -1;
+            p.gateOpen = false;
+            p.running = false;
+        }
     }
     else if (m.isController())
     {
@@ -448,6 +768,22 @@ void Rev2Engine::updateVoice (Voice& v)
         if (l.env3Dest != 0)
             apply (l.env3Dest, env3 * juce::jlimit (-1.0f, 1.0f, (float) l.env3.amount / 127.0f + sum.env3Amt + velAdd));
     }
+    // Gated sequencer tracks. To an oscillator a step counts in quarter tones (24 to the
+    // octave); to anything else it acts like a full-depth modulation source.
+    if (players[v.layer].mode == Player::gatedSeq)
+        for (int t = 0; t < 4; ++t)
+        {
+            const int dest = l.gatedDest[t];
+            const float value = players[v.layer].seqValue[t];
+            if (dest >= 1 && dest <= 3)
+            {
+                if (dest != 2) sum.osc[0] += value * 0.5f;
+                if (dest != 1) sum.osc[1] += value * 0.5f;
+            }
+            else if (dest != 0)
+                apply (dest, value / 125.0f);
+        }
+
     for (int i = 0; i < 4; ++i)
     {
         v.lfoFreqMul[i] = std::pow (2.0f, sum.lfoFreq[i] * 4.0f);
@@ -575,21 +911,30 @@ void Rev2Engine::render (juce::AudioBuffer<float>& buffer, const juce::MidiBuffe
     juce::FloatVectorOperations::clear (left, numSamples);
     juce::FloatVectorOperations::clear (right, numSamples);
 
+    // The control rate tick carries over from block to block, so envelopes, LFOs and the
+    // sequencer clock keep exact time whatever the host's block size.
     auto event = midi.cbegin();
-    for (int pos = 0; pos < numSamples; pos += tick)
+    for (int pos = 0; pos < numSamples;)
     {
-        const int n = juce::jmin (tick, numSamples - pos);
+        const int n = juce::jmin (tick - tickPos, numSamples - pos);
         for (; event != midi.cend() && (*event).samplePosition < pos + n; ++event)
             handleMidi ((*event).getMessage());
 
+        const bool control = tickPos == 0;
+        if (control)
+            advancePlayers (tick);
         for (auto& v : voices)
         {
             if (! v.active)
                 continue;
-            updateVoice (v);
+            if (control)
+                updateVoice (v);
             if (v.active)
                 renderVoice (v, left + pos, right + pos, n);
         }
+        tickPos = (tickPos + n) % tick;
+        pos += n;
+        sampleTime += n;
     }
 
     for (int i = 0; i < numSamples; ++i)

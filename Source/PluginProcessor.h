@@ -107,6 +107,8 @@ public:
     // Where the sound comes from: 0 = automatic (the built-in soft synth when the Rev2
     // isn't connected or the host renders offline), 1 = Rev2 only, 2 = soft synth only.
     std::atomic<int> soundMode { 0 };
+    // The sequencer's Play button (soft synth). Not part of a Rev2 program, so it is kept with the plugin.
+    std::atomic<bool> seqPlay { false };
     std::atomic<bool> softSynthActive { false };
 
     // Instrument mode: latency in ms, and the measure helper.

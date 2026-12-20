@@ -93,6 +93,7 @@ void Rev2LinkProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         if (auto* ph = getPlayHead())
             if (const auto pos = ph->getPosition())
                 engine.setTempo (pos->getBpm().orFallback (0.0));
+        engine.setSequencerPlaying (seqPlay.load());
         engine.render (buffer, midi, n);
 
         // The host expects this plugin's audio to arrive late by the reported latency.
@@ -869,6 +870,7 @@ void Rev2LinkProcessor::getStateInformation (juce::MemoryBlock& destData)
     xml.setAttribute ("sendOnLoad", sendOnLoad.load());
     xml.setAttribute ("latencyMs", latencyMs);
     xml.setAttribute ("sound", soundMode.load());
+    xml.setAttribute ("seq", seqPlay.load());
     xml.setAttribute ("audioDevice", audioDevice);
     xml.setAttribute ("audioChannel", audioChannel);
     copyXmlToBinary (xml, destData);
@@ -886,6 +888,7 @@ void Rev2LinkProcessor::setStateInformation (const void* data, int sizeInBytes)
     sendOnLoad = xml->getBoolAttribute ("sendOnLoad", true);
     latencyMs = xml->getDoubleAttribute ("latencyMs", 0.0);
     soundMode = juce::jlimit (0, 2, xml->getIntAttribute ("sound", 0));
+    seqPlay = xml->getBoolAttribute ("seq", false);
     setLatencySamples (juce::roundToInt (latencyMs * sampleRate / 1000.0));
 
     juce::MemoryBlock prog;

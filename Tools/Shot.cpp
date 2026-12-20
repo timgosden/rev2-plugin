@@ -1,6 +1,7 @@
 // Renders the panel to a PNG with a made-up patch, so the look can be checked without a host.
 #include "../Source/PluginEditor.h"
 #include "../Source/Rev2Patch.h"
+#include "../Source/Rev2Engine.h"
 
 int main (int argc, char** argv)
 {
@@ -37,6 +38,122 @@ int main (int argc, char** argv)
         std::cout << "roundtrip " << same << " sevenBit " << sevenBit << " recognised " << recognised
                   << " programDumpBytes " << programDumpBytes << std::endl;
         return same && sevenBit && recognised && programDumpBytes == 2346 ? 0 : 1;
+    }
+    if (argc > 1 && juce::String (argv[1]) == "seqtest")
+    {
+        // Arpeggiator and sequencer checks on the engine alone: which notes start, and when.
+        struct Event { juce::int64 t; int note; bool on; };
+        auto base = [] { juce::MemoryBlock d ((size_t) Rev2Params::dataSize, true); return d; };
+        auto set = [] (juce::MemoryBlock& d, int offset, int value) { d[(size_t) offset] = (char) value; };
+        auto run = [] (const juce::MemoryBlock& program, bool seqPlay, std::vector<int> keys, int block, double seconds)
+        {
+            Rev2Engine e;
+            std::vector<Event> events;
+            e.noteLog = [&events] (juce::int64 t, int, int note, bool on) { events.push_back ({ t, note, on }); };
+            e.prepare (48000.0);
+            e.setProgram (static_cast<const juce::uint8*> (program.getData()), (int) program.getSize());
+            e.setTempo (0.0);
+            e.setSequencerPlaying (seqPlay);
+            juce::AudioBuffer<float> buffer (2, block);
+            const int total = (int) (48000.0 * seconds);
+            for (int done = 0; done < total; done += block)
+            {
+                juce::MidiBuffer midi;
+                if (done == 0)
+                    for (int k : keys)
+                        midi.addEvent (juce::MidiMessage::noteOn (1, k, (juce::uint8) 100), 0);
+                e.render (buffer, midi, block);
+            }
+            return events;
+        };
+        auto ons = [] (const std::vector<Event>& ev) { std::vector<int> n; for (auto& e : ev) if (e.on) n.push_back (e.note); return n; };
+        auto show = [] (const std::vector<int>& v) { juce::String s; for (int x : v) s << x << " "; return s; };
+        int failures = 0;
+        auto expect = [&] (const char* name, const std::vector<int>& got, const std::vector<int>& want)
+        {
+            const bool ok = got.size() >= want.size() && std::equal (want.begin(), want.end(), got.begin());
+            std::cout << (ok ? "ok   " : "FAIL ") << name << ": " << show (std::vector<int> (got.begin(), got.begin() + (long) juce::jmin (got.size(), want.size() + 2))) << std::endl;
+            failures += ok ? 0 : 1;
+        };
+
+        // Arpeggiator: 120 bpm, sixteenths, so a step every 6000 samples at 48 kHz.
+        auto arp = base();
+        set (arp, 130, 120); set (arp, 131, 6); set (arp, 136, 1); set (arp, 133, 1);   // on, 2 octaves
+        set (arp, 132, 0);
+        auto ev = run (arp, false, { 64, 60, 67 }, 256, 1.6);
+        expect ("arp up 2 oct", ons (ev), { 60, 64, 67, 72, 76, 79, 60, 64 });
+        {
+            std::vector<juce::int64> t;
+            for (auto& e : ev) if (e.on) t.push_back (e.t);
+            bool timing = t.size() > 8;
+            for (size_t i = 1; timing && i < 9; ++i)
+                timing = std::abs ((t[i] - t[i - 1]) - 6000) <= 16;
+            bool gate = false;
+            for (auto& e : ev) if (! e.on) { gate = std::abs ((e.t - t[0]) - 3000) <= 32; break; }
+            std::cout << (timing ? "ok   " : "FAIL ") << "arp step every 6000 samples" << std::endl
+                      << (gate ? "ok   " : "FAIL ") << "arp gate is half a step" << std::endl;
+            failures += (timing ? 0 : 1) + (gate ? 0 : 1);
+        }
+        // The same notes whatever the host block size.
+        {
+            const auto a = run (arp, false, { 64, 60, 67 }, 100, 1.6), b = run (arp, false, { 64, 60, 67 }, 1024, 1.6);
+            bool same = a.size() == b.size();
+            for (size_t i = 0; same && i < a.size(); ++i)
+                same = a[i].note == b[i].note && a[i].on == b[i].on && std::abs (a[i].t - b[i].t) <= 16;
+            std::cout << (same ? "ok   " : "FAIL ") << "block size 100 and 1024 give the same notes and times (" << a.size() << " events)" << std::endl;
+            failures += same ? 0 : 1;
+        }
+        set (arp, 132, 1);  expect ("arp down", ons (run (arp, false, { 64, 60, 67 }, 256, 1.6)), { 79, 76, 72, 67, 64, 60, 79 });
+        set (arp, 132, 2);  set (arp, 133, 0);
+        expect ("arp up+down", ons (run (arp, false, { 64, 60, 67 }, 256, 1.6)), { 60, 64, 67, 64, 60, 64, 67 });
+        set (arp, 132, 4);  expect ("arp assign", ons (run (arp, false, { 64, 60, 67 }, 256, 1.6)), { 64, 60, 67, 64, 60 });
+        set (arp, 132, 0);  set (arp, 134, 1);
+        expect ("arp repeats 1", ons (run (arp, false, { 64, 60, 67 }, 256, 1.6)), { 60, 60, 64, 64, 67, 67, 60 });
+
+        // Gated sequencer: step, step, rest, then reset back to the first step.
+        auto gated = base();
+        set (gated, 130, 120); set (gated, 131, 6); set (gated, 139, 0); set (gated, 138, 0); set (gated, 111, 1);
+        set (gated, 140, 0); set (gated, 141, 24); set (gated, 142, 127); set (gated, 143, 126);
+        ev = run (gated, true, { 60 }, 256, 1.0);
+        {
+            std::vector<juce::int64> t;
+            for (auto& e : ev) if (e.on) t.push_back (e.t);
+            // Steps 0 and 1 sound, step 2 rests, step 3 resets to step 0 and sounds: gaps 6000, 12000, 6000, 12000.
+            const bool ok = t.size() >= 5 && std::abs (t[1] - t[0] - 6000) <= 16 && std::abs (t[2] - t[1] - 12000) <= 16
+                         && std::abs (t[3] - t[2] - 6000) <= 16 && std::abs (t[4] - t[3] - 12000) <= 16;
+            std::cout << (ok ? "ok   " : "FAIL ") << "gated seq: rest and reset" << std::endl;
+            failures += ok ? 0 : 1;
+        }
+        expect ("gated seq off without Play", ons (run (gated, false, { 60 }, 256, 1.0)), { 60 });
+        {
+            const auto n = ons (run (gated, false, { 60 }, 256, 1.0));
+            const bool once = n.size() == 1;
+            std::cout << (once ? "ok   " : "FAIL ") << "key plays once when nothing is running" << std::endl;
+            failures += once ? 0 : 1;
+        }
+
+        // Poly sequencer: C, D tied over a step, rest, E with a second voice, then the end.
+        auto poly = base();
+        set (poly, 130, 120); set (poly, 131, 6); set (poly, 139, 1);
+        const int notes[] = { 60, 62, 62 | 0x80, 60, 64 }, vels[] = { 228, 228, 128, 128, 228 };
+        for (int i = 0; i < 5; ++i) { set (poly, 256 + i, notes[i]); set (poly, 320 + i, vels[i]); }
+        set (poly, 384 + 4, 67); set (poly, 448 + 4, 200);
+        ev = run (poly, true, { 62 }, 256, 1.0);     // held D: everything a tone up
+        expect ("poly seq transposed", ons (ev), { 62, 64, 66, 69, 62, 64 });
+        {
+            // The tied D (sounding as E, 64) must last a step and a half, not half a step.
+            juce::int64 on = -1, off = -1;
+            for (auto& e : ev)
+            {
+                if (e.on && e.note == 64 && on < 0) on = e.t;
+                else if (! e.on && e.note == 64 && on >= 0 && off < 0) off = e.t;
+            }
+            const bool ok = on >= 0 && off >= 0 && std::abs ((off - on) - 9000) <= 32;
+            std::cout << (ok ? "ok   " : "FAIL ") << "poly seq tie holds the note (" << (off - on) << " samples)" << std::endl;
+            failures += ok ? 0 : 1;
+        }
+        std::cout << (failures == 0 ? "ALL PASS" : "FAILURES: ") << (failures == 0 ? juce::String() : juce::String (failures)) << std::endl;
+        return failures;
     }
     if (argc > 2 && juce::String (argv[1]) == "bank")
     {

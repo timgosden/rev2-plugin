@@ -4,7 +4,8 @@
 // A software stand-in for the Rev2, played from the same program data, for when the
 // hardware isn't connected or the host is rendering offline. It follows the Rev2's
 // signal path (two DCOs, sub, noise, low-pass filter, three envelopes, four LFOs and
-// the mod matrix) but it is an approximation, not a circuit model. No arp or sequencer.
+// the mod matrix, the arpeggiator, the gated and the poly sequencer) but it is an
+// approximation, not a circuit model.
 class Rev2Engine
 {
 public:
@@ -13,8 +14,13 @@ public:
     void prepare (double sampleRate);
     void setProgram (const juce::uint8* data, int size);   // audio thread
     void setTempo (double bpm) { hostBpm = bpm; }
+    // The Rev2's sequencer is started with its Play button, which is not part of a program.
+    void setSequencerPlaying (bool shouldPlay) { seqPlaying = shouldPlay; }
     void render (juce::AudioBuffer<float>& buffer, const juce::MidiBuffer& midi, int numSamples); // overwrites L/R
     void reset();
+
+    // For tests: called for every note the engine starts or releases (sample time, layer, note, on).
+    std::function<void (juce::int64, int, int, bool)> noteLog;
 
 private:
     static constexpr int maxVoices = 16, tick = 16;
@@ -37,6 +43,27 @@ private:
         Lfo lfo[4];
         Slot mod[8];
         Slot wheel, pressure, velocity;
+
+        bool arpOn; int arpMode, arpRange, arpRepeats, clockDiv;
+        int seqType, seqMode;                 // type: 0 gated, 1 poly
+        int gatedDest[4]; juce::uint8 gated[4][16];
+        juce::uint8 polyNote[6][64], polyVel[6][64];
+    };
+
+    // Turns held keys into notes when the arpeggiator or a sequencer is running. One per layer.
+    struct Player
+    {
+        enum Mode { direct, arp, gatedSeq, polySeq };
+        Mode mode = direct;
+        int keyNote[16] = {}; float keyVel[16] = {}; int numKeys = 0;   // in the order pressed
+        bool running = false;
+        double untilStep = 0.0, untilGateOff = 0.0;
+        int stepCount = 0;
+        int arpPos = 0, arpRepeat = 0;
+        int sounding[16] = {}; int numSounding = 0; bool gateOpen = false;
+        int polySounding[6] = { -1, -1, -1, -1, -1, -1 }; bool polyHold[6] = {};
+        int gatedStep[4] = {}; float seqValue[4] = {}; bool rest = false;
+        int polyStep = 0, transpose = 0;
     };
 
     struct EnvState
@@ -69,8 +96,18 @@ private:
 
     void decodeLayer (Layer&, const juce::uint8* data, int base) const;
     void handleMidi (const juce::MidiMessage&);
-    void noteOn (int note, float velocity);
-    void noteOff (int note);
+    void keyDown (int note, float velocity);
+    void keyUp (int note);
+    bool layerPlays (int layer, int note) const;
+    Player::Mode modeFor (int layer) const;
+    void voiceOn (int layer, int note, float velocity);
+    void voiceOff (int layer, int note);
+    void advancePlayers (int samples);
+    void fireStep (int layer);
+    void fireGatedValues (int layer);
+    void releaseSounding (int layer, bool all);
+    void stopPlayer (int layer);
+    double stepSamples (int layer, int stepIndex) const;
     void startVoice (Voice&, int layer, int note, float velocity, float detune, int index);
     Voice* findVoice (int layer);
     void updateVoice (Voice&);                     // control rate
@@ -88,4 +125,8 @@ private:
     int roundRobin = 0;
     juce::Random random;
     std::vector<int> offsets;
+    Player players[2];
+    bool seqPlaying = false;
+    int tickPos = 0;
+    juce::int64 sampleTime = 0;
 };
