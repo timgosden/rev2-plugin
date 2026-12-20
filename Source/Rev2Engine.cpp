@@ -34,17 +34,30 @@ namespace
     {
         const auto saw = [&] { return 2.0f * phase - 1.0f - polyBlep (phase, inc); };
         const auto tri = [&] { return 4.0f * std::abs (phase - 0.5f) - 1.0f; };
+        const auto pulse = [&]
+        {
+            float p2 = phase + 1.0f - width;
+            if (p2 >= 1.0f) p2 -= 1.0f;
+            return (phase < width ? 1.0f : -1.0f) + polyBlep (phase, inc) - polyBlep (p2, inc);
+        };
+        // The voice chip (a Curtis CEM3397 relative; see the AS3397 datasheet) makes every
+        // shape from one sawtooth: a slope shaper for saw and triangle, and a comparator for
+        // the pulse, which can be switched in together. Shape Mod sets the comparator's
+        // width, so on a saw or triangle it adds a pulse of that width: on a saw that is the
+        // same as a second, phase-shifted saw. At 0 nothing is added. The mix level is a
+        // guess until it is measured.
+        const auto withShapeMod = [&] (float base)
+        {
+            if (width < 0.005f || width > 0.995f)
+                return base;
+            return (base + 0.5f * (pulse() - (2.0f * width - 1.0f))) * 0.8f;
+        };
         switch (shape)
         {
-            case 1: return saw();
-            case 2: return 0.5f * (saw() + tri());
-            case 3: return tri();
-            case 4:
-            {
-                float p2 = phase + 1.0f - width;
-                if (p2 >= 1.0f) p2 -= 1.0f;
-                return (phase < width ? 1.0f : -1.0f) + polyBlep (phase, inc) - polyBlep (p2, inc);
-            }
+            case 1: return withShapeMod (saw());
+            case 2: return withShapeMod (0.5f * (saw() + tri()));
+            case 3: return withShapeMod (tri());
+            case 4: return pulse();
             default: return 0.0f;
         }
     }
@@ -809,7 +822,8 @@ void Rev2Engine::updateVoice (Voice& v)
         const float semis = base + (float) (l.oscFreq[o] - 24) + ((float) l.oscFine[o] - 50.0f) / 100.0f
                           + bend * (float) l.bendRange + (v.detuneCents + v.drift[o]) / 100.0f + sum.osc[o];
         v.inc[o] = juce::jlimit (0.00001f, 0.45f, semitonesToHz (semis) / (float) sr);
-        v.pw[o] = juce::jlimit (0.03f, 0.97f, (float) l.oscShapeMod[o] / 99.0f + sum.pw[o]);
+        const float width = (float) l.oscShapeMod[o] / 99.0f + sum.pw[o];
+        v.pw[o] = l.oscShape[o] == 4 ? juce::jlimit (0.03f, 0.97f, width) : juce::jlimit (0.0f, 1.0f, width);
     }
 
     const float mix = juce::jlimit (0.0f, 1.0f, (float) l.mix / 127.0f + sum.mix);
@@ -839,7 +853,7 @@ void Rev2Engine::updateVoice (Voice& v)
         const float envAmt = juce::jlimit (0.0f, 1.0f, (float) l.aenv.amount / 127.0f + sum.aenvAmt
                                                         + (float) l.aenv.velocity / 127.0f * v.velocity);
         const float level = juce::jlimit (0.0f, 1.0f, (float) l.vcaLevel / 127.0f + aenv * envAmt + sum.vca);
-        v.gainTarget = level * level * (float) l.volume / 127.0f;
+        v.gainTarget = level * (float) l.volume / 127.0f;   // the chip's VCA is linear
 
         const float pan = juce::jlimit (-1.0f, 1.0f, v.pan * (float) l.spread / 127.0f + sum.pan);
         const float angle = (pan + 1.0f) * juce::MathConstants<float>::pi * 0.25f;
@@ -878,7 +892,7 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n)
         v.g += gStep;
         float g = v.g;
         if (v.audioMod > 0.0f)
-            g = juce::jlimit (0.0005f, 3.0f, g * (1.0f + o1 * v.audioMod * 0.9f));
+            g = juce::jlimit (0.0005f, 3.0f, g * (1.0f + o1 * v.audioMod));   // the chip's filter modulator reaches 2x the cutoff
         const float a = 1.0f / (1.0f + g), G = g * a;
         const float S = fourPole ? a * (G * G * G * v.s[0] + G * G * v.s[1] + G * v.s[2] + v.s[3])
                                  : a * (G * v.s[0] + v.s[1]);
@@ -893,7 +907,9 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n)
         }
 
         v.gain += gainStep;
-        const float out = x * v.gain * (1.0f + v.k * 0.25f); // make up some of the level resonance takes away
+        // The chip holds its output level steady as resonance rises ("constant output vs
+        // resonance" in the datasheet), unlike a plain ladder, which loses its low end.
+        const float out = x * v.gain * (1.0f + v.k * 0.6f);
         left[i] += out * v.panL;
         right[i] += out * v.panR;
     }
@@ -939,7 +955,9 @@ void Rev2Engine::render (juce::AudioBuffer<float>& buffer, const juce::MidiBuffe
 
     for (int i = 0; i < numSamples; ++i)
     {
-        left[i] = std::tanh (left[i] * 0.7f);
-        right[i] = std::tanh (right[i] * 0.7f);
+        // Headroom: a four-note chord on a typical factory program peaks near -10 dB, and
+        // only the very loudest programs reach the soft limit.
+        left[i] = std::tanh (left[i] * 0.32f);
+        right[i] = std::tanh (right[i] * 0.32f);
     }
 }

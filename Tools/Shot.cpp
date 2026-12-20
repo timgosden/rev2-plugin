@@ -169,6 +169,7 @@ int main (int argc, char** argv)
         const auto& presets = proc.getPresets();
         int played = 0, passThrough = 0, silent = 0, hot = 0, bad = 0;
         juce::StringArray silentNames, hotNames, names;
+        juce::Array<float> peaks;
         for (int i = 0; i < (int) presets.size(); ++i)
         {
             if (names.size() < 10) names.add (presets[(size_t) i].name);
@@ -198,10 +199,13 @@ int main (int argc, char** argv)
             ++played;
             if (! finite) ++bad;
             if (peak < 0.003f) { ++silent; silentNames.add (presets[(size_t) i].name); }
-            if (peak > 1.5f)   { ++hot; hotNames.add (presets[(size_t) i].name + " " + juce::String (peak, 1)); }
+            if (peak > 0.9f)   { ++hot; hotNames.add (presets[(size_t) i].name + " " + juce::String (peak, 2)); }   // into the output limiter
+            peaks.add (peak);
         }
         std::cout << "presets " << presets.size() << " played " << played << " passThrough " << passThrough
                   << " silent " << silent << " hot " << hot << " unstable " << bad << std::endl
+                  << "peak level, quietest / median / loudest: " << (peaks.sort(), peaks.isEmpty() ? 0.0f : peaks.getFirst()) << " / "
+                  << (peaks.isEmpty() ? 0.0f : peaks[peaks.size() / 2]) << " / " << (peaks.isEmpty() ? 0.0f : peaks.getLast()) << std::endl
                   << "first: " << names.joinIntoString (" | ") << std::endl
                   << "silent: " << silentNames.joinIntoString (" | ") << std::endl
                   << "hot: " << hotNames.joinIntoString (" | ") << std::endl;
