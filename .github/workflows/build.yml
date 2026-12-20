@@ -54,3 +54,13 @@ jobs:
         run: |
           gh release delete latest --yes --cleanup-tag || true
           gh release create latest Rev2Link-mac.zip --title "Latest build" --notes "Built from ${GITHUB_SHA::7}" --prerelease --target "$GITHUB_SHA"
+
+      - name: Publish pull request build
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: pr-${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          gh release delete "$TAG" --yes --cleanup-tag || true
+          gh release create "$TAG" Rev2Link-mac.zip --title "Test build for PR ${{ github.event.pull_request.number }}" --notes "Built from ${SHA::7}" --prerelease --target "$SHA"
