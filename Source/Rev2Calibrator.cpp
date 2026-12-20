@@ -113,7 +113,11 @@ void Rev2Calibrator::buildSteps()
         add ("levels", "volume", { { "volume", v } }, 60);
         add ("levels", "resonance-loss", { { "reso", v }, { "cutoff", 100 } }, 36);
         for (int velAmt : { 0, 64, 127 })
-            add ("levels", "velocity", { { "aenvvel", velAmt } }, 60, 0.6f, 0.2f, juce::jmax (1, v));
+        {
+            // Two envelope amounts, to tell whether velocity adds to the amount or scales it.
+            add ("levels", "velocity", { { "aenvvel", velAmt }, { "aenvamt", 40 } }, 60, 0.6f, 0.2f, juce::jmax (1, v));
+            add ("levels", "velocity", { { "aenvvel", velAmt }, { "aenvamt", 127 } }, 60, 0.6f, 0.2f, juce::jmax (1, v));
+        }
     }
     for (int spread : { 0, 64, 127 })
         for (int rep = 0; rep < 4; ++rep)
