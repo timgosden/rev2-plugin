@@ -6,9 +6,22 @@ namespace
     constexpr float twoPi = juce::MathConstants<float>::twoPi;
 
     // Knob value (0-127) to seconds: about 1 ms up to about 10 s.
-    inline float knobToSeconds (int v)    { return 0.001f * std::pow (2.0f, (float) v / 127.0f * 13.3f); }
+    // Envelope knob to seconds. Attack times measured on a real Rev2 by presetpatch.com
+    // ("Prophet Rev2 Technical Details - Appendix"): 0 = 3 ms, 15 = 31 ms, 31 = 135 ms,
+    // 63 = 605 ms, 95 = 1.83 s, 119 = 14.2 s, 127 = 24.7 s. Interpolated in the log domain.
+    inline float knobToSeconds (int v)
+    {
+        static const float knob[] = { 0, 15, 31, 63, 95, 119, 127 };
+        static const float secs[] = { 0.003f, 0.031f, 0.135f, 0.605f, 1.83f, 14.22f, 24.66f };
+        const float x = (float) juce::jlimit (0, 127, v);
+        int i = 0;
+        while (i < 5 && x > knob[i + 1]) ++i;
+        const float t = (x - knob[i]) / (knob[i + 1] - knob[i]);
+        return secs[i] * std::pow (secs[i + 1] / secs[i], t);
+    }
+    // Sound On Sound's Rev2 review: delay tops out near 6 s, attack and decay near 25 s, release near 40 s.
+    constexpr float delayScale = 0.25f, releaseScale = 1.6f;
     inline float semitonesToHz (float s)  { return 8.1758f * std::pow (2.0f, s / 12.0f); }
-    inline float squareCurve (float x)    { return x * std::abs (x); }
 
     inline float polyBlep (float t, float dt)
     {
@@ -150,7 +163,7 @@ float Rev2Engine::EnvState::advance (const Env& e, float dt, bool repeat)
     {
         case delay:
             time += dt;
-            if (e.delay == 0 || time >= knobToSeconds (e.delay))
+            if (e.delay == 0 || time >= knobToSeconds (e.delay) * delayScale)
                 stage = attack;
             break;
         case attack:
@@ -173,7 +186,7 @@ float Rev2Engine::EnvState::advance (const Env& e, float dt, bool repeat)
             level = (float) e.sustain / 127.0f;
             break;
         case release:
-            level *= std::exp (-dt / (knobToSeconds (e.release) * 0.25f));
+            level *= std::exp (-dt / (knobToSeconds (e.release) * releaseScale * 0.25f));
             if (level < 0.0005f) { level = 0.0f; stage = off; }
             break;
         case off:
@@ -334,7 +347,10 @@ void Rev2Engine::updateVoice (Voice& v)
     {
         const auto& lfo = l.lfo[i];
         float hz = lfo.sync ? (float) (bpm / 60.0 * 4.0) / steps[juce::jlimit (0, 15, lfo.rate)]
-                            : 0.033f * std::pow (2.0f, (float) lfo.rate / 150.0f * 12.95f);
+                            // DSI's manuals for this engine family: 0 is one cycle in 30 s, rising to
+                            // 8 Hz at 89; from 90 it steps in semitones, 8.18 Hz up to 261.6 Hz at 150.
+                            : lfo.rate >= 90 ? semitonesToHz ((float) (lfo.rate - 90))
+                                             : 0.0333f * std::pow (240.0f, (float) lfo.rate / 89.0f);
         hz *= v.lfoFreqMul[i];
         v.lfoPhase[i] += hz * dt;
         if (v.lfoPhase[i] >= 1.0f)
@@ -360,13 +376,16 @@ void Rev2Engine::updateVoice (Voice& v)
         float lfoFreq[4] = {}, lfoAmt[4] = {}, fenvAmt = 0, aenvAmt = 0, env3Amt = 0;
     } sum;
 
-    auto apply = [&sum] (int dest, float x)
+    // Pitch depth, measured on a real Rev2 (presetpatch.com): an LFO amount of 8 is one
+    // semitone, a mod matrix amount of 2 is one semitone. x arrives as amount / 127.
+    float pitchRange = 63.5f;
+    auto apply = [&sum, &pitchRange] (int dest, float x)
     {
         switch (dest)
         {
-            case 1:  sum.osc[0] += squareCurve (x) * 48.0f; break;
-            case 2:  sum.osc[1] += squareCurve (x) * 48.0f; break;
-            case 3:  sum.osc[0] += squareCurve (x) * 48.0f; sum.osc[1] += squareCurve (x) * 48.0f; break;
+            case 1:  sum.osc[0] += x * pitchRange; break;
+            case 2:  sum.osc[1] += x * pitchRange; break;
+            case 3:  sum.osc[0] += x * pitchRange; sum.osc[1] += x * pitchRange; break;
             case 4:  sum.mix += x; break;
             case 5:  sum.noise += x; break;
             case 6:  sum.sub += x; break;
@@ -417,7 +436,11 @@ void Rev2Engine::updateVoice (Voice& v)
             apply (m->dest, source (m->source) * (float) m->amount / 127.0f);
     for (int i = 0; i < 4; ++i)
         if (l.lfo[i].dest != 0)
+        {
+            pitchRange = 127.0f / 8.0f;
             apply (l.lfo[i].dest, v.lfoValue[i] * juce::jlimit (0.0f, 1.0f, (float) l.lfo[i].amount / 127.0f + v.lfoAmtAdd[i]));
+            pitchRange = 63.5f;
+        }
     {
         const float velScale = 1.0f - (float) l.env3.velocity / 127.0f * (1.0f - v.velocity);
         if (l.env3Dest != 0)
@@ -461,9 +484,12 @@ void Rev2Engine::updateVoice (Voice& v)
     {
         const float velScale = 1.0f - (float) l.fenv.velocity / 127.0f * (1.0f - v.velocity);
         const float envAmt = juce::jlimit (-1.0f, 1.0f, (float) l.fenv.amount / 127.0f + sum.fenvAmt);
-        const float semis = (float) l.cutoff + (v.pitch - 60.0f) * (float) l.keyAmt / 127.0f
+        // Measured on a real Rev2 (presetpatch.com): cutoff moves in semitones, 96 is middle C
+        // (0 is about 1 Hz), and a key amount of 64 tracks the keyboard 1:1, counted from an
+        // octave below MIDI note 0, so cutoff 24 with key amount 64 plays in tune.
+        const float semis = (float) l.cutoff + (v.pitch + 12.0f) * (float) l.keyAmt / 64.0f
                           + fenv * envAmt * velScale * 164.0f + sum.cutoff;
-        const float hz = juce::jlimit (16.0f, (float) sr * 0.45f, semitonesToHz (semis));
+        const float hz = juce::jlimit (4.0f, (float) sr * 0.45f, semitonesToHz (semis - 36.0f));
         v.gTarget = std::tan (juce::MathConstants<float>::pi * hz / (float) sr);
         const float reso = juce::jlimit (0.0f, 1.0f, (float) l.reso / 127.0f + sum.reso);
         v.k = reso * (l.fourPole ? 4.0f : 2.6f);

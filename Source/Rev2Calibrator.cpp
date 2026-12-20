@@ -82,10 +82,17 @@ void Rev2Calibrator::buildSteps()
 
     // 4. Envelope times. The hold is generous because the real times are what we're measuring.
     const int times[] = { 0, 16, 32, 48, 64, 80, 96, 112, 127 };
-    auto guess = [] (int v) { return 0.001f * std::pow (2.0f, (float) v / 127.0f * 13.3f); };
+    auto guess = [] (int v)   // published attack times for the Rev2, see Rev2Engine.cpp
+    {
+        static const float knob[] = { 0, 15, 31, 63, 95, 119, 127 };
+        static const float secs[] = { 0.003f, 0.031f, 0.135f, 0.605f, 1.83f, 14.22f, 24.66f };
+        int i = 0;
+        while (i < 5 && (float) v > knob[i + 1]) ++i;
+        return secs[i] * std::pow (secs[i + 1] / secs[i], ((float) v - knob[i]) / (knob[i + 1] - knob[i]));
+    };
     for (int t : times)
     {
-        const float len = juce::jlimit (0.5f, 14.0f, guess (t) * 1.8f + 0.4f);
+        const float len = juce::jlimit (0.5f, 45.0f, guess (t) * 1.7f + 0.4f);
         add ("amp-envelope", "attack",  { { "aenvattack", t } }, 60, len, 0.2f);
         add ("amp-envelope", "decay",   { { "aenvdecay", t }, { "aenvsustain", 0 } }, 60, len, 0.2f);
         add ("amp-envelope", "release", { { "aenvrelease", t } }, 60, 0.4f, len);
@@ -115,9 +122,9 @@ void Rev2Calibrator::buildSteps()
     // 6. LFOs: rate (as tremolo on the VCA), shapes and depth (as vibrato)
     for (int r = 0; r <= 150; r += 10)
     {
-        const float period = 1.0f / (0.033f * std::pow (2.0f, (float) r / 150.0f * 12.95f));
+        const float period = 1.0f / (r >= 90 ? 8.1758f * std::pow (2.0f, (float) (r - 90) / 12.0f) : 0.0333f * std::pow (240.0f, (float) r / 89.0f));
         add ("lfo", "rate", { { "lfo1rate", r }, { "lfo1shape", 3 }, { "lfo1amt", 127 }, { "lfo1dest", 13 }, { "lfo1keysync", 1 },
-                              { "vcalevel", 64 }, { "aenvamt", 0 } }, 60, juce::jlimit (1.5f, 20.0f, period * 2.5f));
+                              { "vcalevel", 64 }, { "aenvamt", 0 } }, 60, juce::jlimit (1.5f, 65.0f, period * 2.2f));
     }
     for (int r = 0; r <= 15; ++r)
         add ("lfo", "sync-rate", { { "lfo1rate", r }, { "lfo1sync", 1 }, { "lfo1shape", 3 }, { "lfo1amt", 127 }, { "lfo1dest", 13 },
@@ -142,7 +149,7 @@ void Rev2Calibrator::buildSteps()
     }
     for (int t : times)
         add ("mods", "env3-decay", { { "osc1shape", 3 }, { "env3dest", 1 }, { "env3amt", 200 }, { "env3decay", t } },
-             60, juce::jlimit (0.5f, 14.0f, guess (t) * 1.8f + 0.4f));
+             60, juce::jlimit (0.5f, 45.0f, guess (t) * 1.7f + 0.4f));
 
     // 8. Voice behaviour: slop, unison and glide
     for (int slop : { 0, 32, 64, 96, 127 })

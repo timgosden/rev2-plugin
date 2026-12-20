@@ -17,6 +17,27 @@ int main (int argc, char** argv)
         data[Rev2Params::nameOffset + i] = (char) name[i];
     proc.loadEditBufferDump (Rev2Patch::makeEditBufferDump (static_cast<const juce::uint8*> (data.getData()), (int) data.getSize()));
 
+    if (argc > 1 && juce::String (argv[1]) == "selftest")
+    {
+        // SysEx packing must survive a round trip, and a full program must come to the
+        // 2346 bytes a real Rev2 program dump has (F0 01 2F 02 bank prog ... F7).
+        juce::Random r (7);
+        juce::MemoryBlock data ((size_t) Rev2Params::dataSize);
+        for (size_t i = 0; i < data.getSize(); ++i)
+            data[i] = (char) r.nextInt (256);
+        const auto dump = Rev2Patch::makeEditBufferDump (static_cast<const juce::uint8*> (data.getData()), (int) data.getSize());
+        const auto* d = static_cast<const juce::uint8*> (dump.getData());
+        bool sevenBit = true;
+        for (size_t i = 0; i < dump.getSize(); ++i)
+            sevenBit = sevenBit && d[i] < 0x80;
+        const auto back = Rev2Patch::unpack (d + 3, (int) dump.getSize() - 3);
+        const bool same = back.getSize() >= data.getSize() && std::memcmp (back.getData(), data.getData(), data.getSize()) == 0;
+        const bool recognised = Rev2Patch::isEditBufferDump (d, (int) dump.getSize());
+        const int programDumpBytes = (int) dump.getSize() + 2 /* F0 F7 */ + 2 /* bank, program */;
+        std::cout << "roundtrip " << same << " sevenBit " << sevenBit << " recognised " << recognised
+                  << " programDumpBytes " << programDumpBytes << std::endl;
+        return same && sevenBit && recognised && programDumpBytes == 2346 ? 0 : 1;
+    }
     if (argc > 2 && juce::String (argv[2]) == "audio")
     {
         // A plain test patch: two saws, filter half open with an envelope, some release.
