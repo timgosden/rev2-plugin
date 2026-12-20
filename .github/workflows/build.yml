@@ -40,7 +40,7 @@ jobs:
           mkdir -p ~/Library/Audio/Plug-Ins/Components
           cp -R "dist/Rev2 Link.component" ~/Library/Audio/Plug-Ins/Components/
           killall -9 AudioComponentRegistrar 2>/dev/null || true
-          auval -v aumu Rv2L Tgsd
+          auval -v aumu Rv2L NCAU
 
       - uses: actions/upload-artifact@v4
         with:

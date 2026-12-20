@@ -25,9 +25,9 @@ if(NOT DEFINED REV2_FORMATS)
 endif()
 
 juce_add_plugin(Rev2Link
-    COMPANY_NAME "Tim Gosden"
-    BUNDLE_ID "studio.pottergate.rev2link"
-    PLUGIN_MANUFACTURER_CODE Tgsd
+    COMPANY_NAME "Norcoast Audio"
+    BUNDLE_ID "com.norcoast.rev2link"
+    PLUGIN_MANUFACTURER_CODE NCAU
     PLUGIN_CODE Rv2L
     FORMATS ${REV2_FORMATS}
     PRODUCT_NAME "Rev2 Link"
