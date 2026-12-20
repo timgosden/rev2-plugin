@@ -20,6 +20,8 @@ int main (int argc, char** argv)
     Rev2Panel panel (proc);
     if (argc > 2 && juce::String (argv[2]) == "setup")
         panel.showSetupForScreenshot();
+    if (argc > 2 && juce::String (argv[2]) == "vary")
+        panel.showVaryForScreenshot();
     const auto image = panel.createComponentSnapshot (panel.getLocalBounds(), false, 2.0f);
     juce::File out (juce::File::getCurrentWorkingDirectory().getChildFile (argc > 1 ? argv[1] : "panel.png"));
     out.deleteFile();

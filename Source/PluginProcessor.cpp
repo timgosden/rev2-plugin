@@ -427,6 +427,24 @@ void Rev2LinkProcessor::loadEditBufferDump (const juce::MemoryBlock& dump)
     sendChangeMessage();
 }
 
+juce::MemoryBlock Rev2LinkProcessor::getProgram() const
+{
+    const juce::ScopedLock sl (stateLock);
+    return program;
+}
+
+void Rev2LinkProcessor::setProgram (const juce::MemoryBlock& data, const juce::String& statusText)
+{
+    if ((int) data.getSize() < Rev2Params::dataSize)
+        return;
+    {
+        const juce::ScopedLock sl (stateLock);
+        program = data;
+    }
+    sendPatch();
+    setStatus (statusText);
+}
+
 bool Rev2LinkProcessor::hasPatch() const
 {
     const juce::ScopedLock sl (stateLock);

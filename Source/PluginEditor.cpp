@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include "Rev2Variations.h"
 
 using namespace Rev2Colours;
 
@@ -347,6 +348,70 @@ private:
 };
 
 //==============================================================================
+// Alternate versions of the patch that was loaded when this was opened.
+class VariationsBox : public Overlay
+{
+public:
+    explicit VariationsBox (Rev2Panel& p)
+        : Overlay (p, "VARIATIONS", juce::Rectangle<int> (460, 330).withCentre ({ Rev2Panel::panelWidth / 2, Rev2Panel::panelHeight / 2 })),
+          base (p.processor.getProgram()), baseName (p.processor.getPatchName())
+    {
+        auto inner = box.reduced (20).withTrimmedTop (44);
+        const auto& names = Rev2Variations::names();
+        const int rowH = 40, colW = inner.getWidth() / 2;
+        for (int i = 0; i < names.size(); ++i)
+        {
+            auto* b = buttons.add (new juce::TextButton (names[i]));
+            b->setBounds (juce::Rectangle<int> (inner.getX() + (i % 2) * colW, inner.getY() + (i / 2) * rowH, colW, rowH).reduced (4, 5));
+            b->onClick = [this, i] { choose (i); };
+            addAndMakeVisible (b);
+        }
+
+        auto bottom = inner.removeFromBottom (36);
+        original.setBounds (bottom.removeFromLeft (colW).reduced (4, 4));
+        keep.setBounds (bottom.reduced (4, 4));
+        original.onClick = [this] { choose (-1); };
+        keep.onClick = [this]
+        {
+            const auto result = panel.processor.saveCurrentToFolder();
+            if (result.failed())
+                panel.showValue ("Keep", result.getErrorMessage());
+        };
+        addAndMakeVisible (original);
+        addAndMakeVisible (keep);
+
+        onPaint = [this] (juce::Graphics& g, juce::Rectangle<int> area)
+        {
+            g.setColour (dimLegend.brighter (0.3f));
+            g.setFont (Rev2Look::legendFont (11.0f));
+            g.drawText ("OF  " + baseName.toUpperCase(), area.withTrimmedTop (28).withHeight (16), juce::Justification::centred);
+        };
+        choose (-1, false);
+    }
+
+private:
+    void choose (int kind, bool apply = true)
+    {
+        for (int i = 0; i < buttons.size(); ++i)
+            buttons[i]->setToggleState (i == kind, juce::dontSendNotification);
+        original.setToggleState (kind < 0, juce::dontSendNotification);
+        if (! apply)
+            return;
+        if (kind < 0)
+            panel.processor.setProgram (base, "Back to the original: " + baseName);
+        else
+            panel.processor.setProgram (Rev2Variations::make (base, kind, random),
+                                        "Variation: " + Rev2Variations::names()[kind].toLowerCase());
+    }
+
+    juce::MemoryBlock base;
+    juce::String baseName;
+    juce::Random random;
+    juce::OwnedArray<juce::TextButton> buttons;
+    juce::TextButton original { "ORIGINAL" }, keep { "KEEP THIS ONE" };
+};
+
+//==============================================================================
 // The last printed take. Drag it out of the plugin onto a track.
 class TakeChip : public juce::Component
 {
@@ -405,7 +470,7 @@ namespace
     // Each item is a parameter id, or a #special. "*2" makes it two cells wide.
     const std::vector<std::vector<SectionSpec>> layoutRows {
         { { "",               { "#display*6" } },
-          { "PATCH",          { "#presets*2", "#grab*2", "#send*2" } },
+          { "PATCH",          { "#presets*2", "#vary*2", "#grab*2", "#send*2" } },
           { "PRINT",          { "#print*2", "#take*2" } },
           { "LAYER",          { "#layerA", "#layerB", "layermode*2", "splitpoint" } },
           { "CLOCK",          { "bpm", "clockdiv*2" } },
@@ -512,6 +577,16 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
     nextButton.onClick = [this] { processor.stepPreset (1); };
     measureButton.onClick = [this] { processor.startLatencyMeasure(); };
     printButton.onClick = [this] { processor.togglePrint(); };
+    varyButton.onClick = [this]
+    {
+        if (! processor.hasPatch())
+        {
+            showValue ("Vary", "No patch yet. Press GRAB first.");
+            return;
+        }
+        varyOverlay = std::make_unique<VariationsBox> (*this);
+        addAndMakeVisible (*varyOverlay);
+    };
     followLed.onClick = [this] { processor.setFollowHardware (followLed.getToggleState()); };
     playLed.onClick = [this] { processor.playFromLogic = playLed.getToggleState(); };
     sendOnLoadLed.onClick = [this] { processor.sendOnLoad = sendOnLoadLed.getToggleState(); };
@@ -538,7 +613,7 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
     latencyKnob.setRange (0.0, 100.0, 0.1);
     latencyKnob.onValueChange = [this] { processor.setLatencyMs (latencyKnob.getValue()); };
 
-    for (juce::Component* c : std::initializer_list<juce::Component*> { &grabButton, &sendButton, &presetsButton, &setupButton, &printButton,
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &grabButton, &sendButton, &presetsButton, &setupButton, &printButton, &varyButton,
                                                                         &prevButton, &nextButton, &layerA, &layerB })
         addAndMakeVisible (c);
 
@@ -562,6 +637,7 @@ Rev2Panel::~Rev2Panel()
     processor.setEditorOpen (false);
     processor.removeChangeListener (this);
     presetOverlay.reset();
+    varyOverlay.reset();
     setupOverlay.reset();
     setLookAndFeel (nullptr);
 }
@@ -570,6 +646,7 @@ void Rev2Panel::closeOverlays()
 {
     setupOverlay->setVisible (false);
     presetOverlay.reset();
+    varyOverlay.reset();
 }
 
 juce::String Rev2Panel::resolve (const juce::String& t) const
@@ -642,6 +719,7 @@ void Rev2Panel::buildLayout()
                 else if (item == "#grab")    grabButton.setBounds (button);
                 else if (item == "#send")    sendButton.setBounds (button);
                 else if (item == "#print")   printButton.setBounds (button);
+                else if (item == "#vary")    varyButton.setBounds (button);
                 else if (item == "#take")
                 {
                     takeChip = std::make_unique<TakeChip> (*this);

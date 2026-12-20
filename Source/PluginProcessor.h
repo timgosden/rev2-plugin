@@ -49,6 +49,8 @@ public:
     void sendPatch();
 
     void loadEditBufferDump (const juce::MemoryBlock& dumpNoFraming);
+    juce::MemoryBlock getProgram() const;                   // unpacked program data
+    void setProgram (const juce::MemoryBlock&, const juce::String& statusText); // also sends it to the Rev2
 
     // Preset library: every program found in the .syx files of one folder.
     // Auditioning only ever writes the Rev2's edit buffer, never a saved program.
