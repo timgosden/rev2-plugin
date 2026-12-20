@@ -65,5 +65,4 @@ private:
     juce::SpinLock writerLock;
     std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter> writer;
     std::atomic<juce::int64> samples { 0 };          // position in the current section file
-    juce::HeapBlock<float> mono { 8192, true };
 };

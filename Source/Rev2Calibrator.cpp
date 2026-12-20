@@ -119,9 +119,11 @@ void Rev2Calibrator::buildSteps()
             add ("levels", "velocity", { { "aenvvel", velAmt }, { "aenvamt", 127 } }, 60, 0.6f, 0.2f, juce::jmax (1, v));
         }
     }
-    for (int spread : { 0, 64, 127 })
-        for (int rep = 0; rep < 4; ++rep)
-            add ("levels", "pan-spread", { { "spread", spread } }, 60 + rep, 0.5f);
+    // Pan spread: the same note 16 times at each setting, so every voice is heard once and its
+    // stereo position can be read from the left and right levels.
+    for (int spread : { 0, 32, 64, 96, 127 })
+        for (int rep = 0; rep < 16; ++rep)
+            add ("pan", "pan-spread", { { "osc1shape", 3 }, { "spread", spread } }, 60, 0.5f);
 
     // 6. LFOs: rate (as tremolo on the VCA), shapes and depth (as vibrato)
     for (int r = 0; r <= 150; r += 10)
@@ -156,8 +158,15 @@ void Rev2Calibrator::buildSteps()
              60, juce::jlimit (0.5f, 45.0f, guess (t) * 1.7f + 0.4f));
 
     // 8. Voice behaviour: slop, unison and glide
-    for (int slop : { 0, 32, 64, 96, 127 })
-        add ("voices", "slop", { { "osc1shape", 3 }, { "slop", slop } }, 69, 6.0f);
+    // Slop: long single notes (one voice each, eight voices per setting) to follow each voice's
+    // pitch wander over time, then long unison stacks with no detune to hear the voices beat.
+    for (int slop : { 0, 16, 32, 64, 127 })
+        for (int rep = 0; rep < 8; ++rep)
+            add ("slop", "slop", { { "osc1shape", 3 }, { "slop", slop } }, 69, 8.0f);
+    for (int slop : { 0, 32, 64, 127 })
+        for (int voices : { 1, 15 })
+            add ("slop", "slop-unison", { { "osc1shape", 3 }, { "slop", slop }, { "unison", 1 }, { "unisonmode", voices },
+                                          { "unisondetune", 0 } }, 57, 30.0f);
     for (int voices : { 1, 3, 7, 15 })
         for (int detune : { 0, 4, 8, 16 })
             add ("voices", "unison", { { "unison", 1 }, { "unisonmode", voices }, { "unisondetune", detune } }, 48, 2.0f);
@@ -280,7 +289,7 @@ void Rev2Calibrator::openSection (const juce::String& section)
     const auto file = folder.getChildFile (currentFile);
     if (auto stream = file.createOutputStream())
     {
-        std::unique_ptr<juce::AudioFormatWriter> w (juce::FlacAudioFormat().createWriterFor (stream.get(), rate, 1, 24, {}, 5));
+        std::unique_ptr<juce::AudioFormatWriter> w (juce::FlacAudioFormat().createWriterFor (stream.get(), rate, 2, 24, {}, 5));
         if (w != nullptr)
         {
             stream.release();
@@ -423,11 +432,9 @@ void Rev2Calibrator::writeManifest (bool complete)
 void Rev2Calibrator::process (const float* left, const float* right, int n)
 {
     const juce::SpinLock::ScopedTryLockType sl (writerLock);
-    if (! sl.isLocked() || writer == nullptr || n > 8192)
+    if (! sl.isLocked() || writer == nullptr)
         return;
-    for (int i = 0; i < n; ++i)
-        mono[i] = 0.5f * (left[i] + right[i]);
-    const float* channels[] = { mono.get() };
+    const float* channels[] = { left, right };   // stereo, so pan spread can be measured
     writer->write (channels, n);
     samples += n;
 }

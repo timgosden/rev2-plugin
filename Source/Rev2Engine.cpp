@@ -171,8 +171,15 @@ void Rev2Engine::decodeLayer (Layer& l, const juce::uint8* data, int base) const
     }
     for (int t = 0; t < 6; ++t)
     {
-        std::memcpy (l.polyNote[t], data + base + 256 + 128 * t, 64);
-        std::memcpy (l.polyVel[t], data + base + 320 + 128 * t, 64);
+        // The program is 2046 bytes, so layer B's last track is two steps short of 64.
+        const auto copy = [data] (juce::uint8* dest, int from)
+        {
+            const int n = juce::jlimit (0, 64, Rev2Params::dataSize - from);
+            std::memset (dest, 0, 64);
+            std::memcpy (dest, data + from, (size_t) n);
+        };
+        copy (l.polyNote[t], base + 256 + 128 * t);
+        copy (l.polyVel[t], base + 320 + 128 * t);
     }
 }
 
