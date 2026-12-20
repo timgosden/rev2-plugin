@@ -123,6 +123,14 @@ void Rev2Link::sendNow (const juce::MidiMessage& m)
         output->sendMessageNow (m);
 }
 
+void Rev2Link::requestProgram (int bank, int program)
+{
+    const juce::uint8 bytes[] = { Rev2Patch::manufacturerId, Rev2Patch::deviceId, 0x05,
+                                  (juce::uint8) (bank & 7), (juce::uint8) (program & 127) };
+    awaitingProgram = true;
+    sendSysEx (juce::MemoryBlock (bytes, sizeof (bytes)));
+}
+
 // MIDI input thread.
 void Rev2Link::handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& m)
 {
@@ -130,6 +138,17 @@ void Rev2Link::handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMess
     {
         auto* d = m.getSysExData();
         const int n = m.getSysExDataSize();
+
+        if (Rev2Patch::isProgramDump (d, n) && awaitingProgram.exchange (false))
+        {
+            juce::MessageManager::callAsync ([weak = juce::WeakReference<Rev2Link> (this), raw = juce::MemoryBlock (d, (size_t) n)]
+            {
+                if (auto* self = weak.get())
+                    if (self->onProgramReceived)
+                        self->onProgramReceived (raw);
+            });
+            return;
+        }
 
         juce::MemoryBlock dump;
         if (Rev2Patch::isEditBufferDump (d, n))

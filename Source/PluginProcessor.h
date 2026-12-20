@@ -67,6 +67,9 @@ public:
     juce::File getPresetFolder() const;
     void setPresetFolder (const juce::File&);
     void rescanPresets();
+    // Copies every saved program (factory and user banks) off the Rev2 into the preset folder.
+    void toggleCopyFromSynth();
+    bool isCopyingFromSynth() const { return copier.isTimerRunning(); }
     void loadPreset (int index);
     void stepPreset (int delta);
     juce::Result saveCurrentToFolder();
@@ -139,6 +142,16 @@ private:
     std::unique_ptr<juce::XmlElement> pendingState;
     bool portsOpened = false;
 
+    struct Copier : juce::Timer
+    {
+        std::function<void()> onTimeout;
+        void timerCallback() override { if (onTimeout) onTimeout(); }
+        int index = 0, retries = 0;
+        juce::MemoryBlock bank;
+        juce::File folder;
+    } copier;
+    void requestNextProgram();
+    void programArrived (const juce::MemoryBlock&);
     std::vector<Preset> presets;
     int currentPreset = -1;
     std::unique_ptr<juce::PropertiesFile> settings;

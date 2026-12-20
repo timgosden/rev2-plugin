@@ -724,6 +724,96 @@ void Rev2LinkProcessor::stepPreset (int delta)
     loadPreset (((currentPreset < 0 ? (delta > 0 ? -1 : 0) : currentPreset) + delta + n) % n);
 }
 
+//==============================================================================
+// COPY FROM SYNTH: asks for the 1024 saved programs one at a time. Nothing is written to the synth.
+void Rev2LinkProcessor::toggleCopyFromSynth()
+{
+    if (copier.isTimerRunning())
+    {
+        copier.stopTimer();
+        rescanPresets();
+        setStatus ("Copy stopped");
+        return;
+    }
+    if (! link.isOutputOpen() || ! link.isInputOpen())
+    {
+        setStatus ("Connect the Rev2 first (SETUP).");
+        return;
+    }
+    if (! getPresetFolder().isDirectory())
+    {
+        const auto folder = juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Rev2 Link Presets");
+        if (! folder.createDirectory())
+        {
+            setStatus ("Couldn't create " + folder.getFullPathName());
+            return;
+        }
+        setPresetFolder (folder);
+    }
+    copier.folder = getPresetFolder().getChildFile ("From Synth");
+    if (! copier.folder.createDirectory())
+    {
+        setStatus ("Couldn't create the From Synth folder.");
+        return;
+    }
+    copier.index = 0;
+    copier.retries = 0;
+    copier.bank.reset();
+    copier.onTimeout = [this]
+    {
+        if (++copier.retries <= 2)
+        {
+            requestNextProgram();
+            return;
+        }
+        copier.stopTimer();
+        rescanPresets();
+        setStatus ("No reply from the Rev2. On the synth, set Globals > MIDI SysEx to USB.");
+    };
+    link.onProgramReceived = [this] (const juce::MemoryBlock& raw) { programArrived (raw); };
+    requestNextProgram();
+}
+
+void Rev2LinkProcessor::requestNextProgram()
+{
+    link.requestProgram (copier.index / 128, copier.index % 128);
+    copier.startTimer (1500);
+}
+
+void Rev2LinkProcessor::programArrived (const juce::MemoryBlock& raw)
+{
+    if (! copier.isTimerRunning())
+        return;
+    const auto* d = static_cast<const juce::uint8*> (raw.getData());
+    if (raw.getSize() < 6 || d[3] != copier.index / 128 || d[4] != copier.index % 128)
+        return; // not the one we asked for; the timeout will ask again
+
+    const juce::uint8 f0 = 0xF0, f7 = 0xF7;
+    copier.bank.append (&f0, 1);
+    copier.bank.append (raw.getData(), raw.getSize());
+    copier.bank.append (&f7, 1);
+    copier.retries = 0;
+
+    const int bank = copier.index / 128;
+    if (++copier.index % 128 == 0)
+    {
+        static const char* names[] = { "U1", "U2", "U3", "U4", "F1", "F2", "F3", "F4" };
+        copier.folder.getChildFile ("Rev2 " + juce::String (names[bank]) + ".syx")
+            .replaceWithData (copier.bank.getData(), copier.bank.getSize());
+        copier.bank.reset();
+    }
+    if (copier.index >= 8 * 128)
+    {
+        copier.stopTimer();
+        rescanPresets();
+        setStatus ("Copied 1024 programs from the Rev2");
+        return;
+    }
+    if (copier.index % 16 == 0)
+        setStatus ("Copying from the Rev2: " + juce::String (copier.index) + " of 1024");
+    requestNextProgram();
+}
+
 juce::Result Rev2LinkProcessor::saveCurrentToFolder()
 {
     const auto folder = getPresetFolder();

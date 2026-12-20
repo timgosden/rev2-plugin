@@ -241,6 +241,8 @@ public:
         auto top = inner.removeFromTop (26);
         folderButton.setBounds (top.removeFromLeft (120));
         top.removeFromLeft (8);
+        copyButton.setBounds (top.removeFromLeft (130));
+        top.removeFromLeft (8);
         saveButton.setBounds (top.removeFromRight (120));
         top.removeFromRight (8);
         search.setBounds (top);
@@ -267,6 +269,7 @@ public:
         list.setOutlineThickness (1);
 
         folderButton.onClick = [this] { chooseFolder(); };
+        copyButton.onClick = [this] { panel.processor.toggleCopyFromSynth(); };
         saveButton.onClick = [this]
         {
             const auto result = panel.processor.saveCurrentToFolder();
@@ -274,7 +277,7 @@ public:
                 panel.showValue ("Save", result.getErrorMessage());
         };
 
-        for (juce::Component* c : std::initializer_list<juce::Component*> { &folderButton, &saveButton, &search, &folderLabel, &list })
+        for (juce::Component* c : std::initializer_list<juce::Component*> { &folderButton, &copyButton, &saveButton, &search, &folderLabel, &list })
             addAndMakeVisible (c);
 
         if (panel.processor.getPresets().empty())
@@ -339,7 +342,7 @@ private:
                               });
     }
 
-    juce::TextButton folderButton { "CHOOSE FOLDER" }, saveButton { "SAVE CURRENT" };
+    juce::TextButton folderButton { "CHOOSE FOLDER" }, copyButton { "COPY FROM SYNTH" }, saveButton { "SAVE CURRENT" };
     juce::TextEditor search;
     juce::Label folderLabel;
     juce::ListBox list;

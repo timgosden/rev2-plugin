@@ -28,6 +28,10 @@ public:
     void requestEditBuffer();
     void sendEditBuffer (const juce::MemoryBlock& dumpNoFraming);
     void sendSysEx (const juce::MemoryBlock& bytesNoFraming);
+    // Asks the synth for one saved program (bank 0-3 = U1-U4, 4-7 = F1-F4). Read only.
+    void requestProgram (int bank, int program);
+    // Called on the message thread with the program dump that was asked for (no F0/F7).
+    std::function<void (const juce::MemoryBlock&)> onProgramReceived;
 
     // While true, knob moves or program changes on the synth trigger a fresh grab.
     std::atomic<bool> followHardware { true };
@@ -52,7 +56,7 @@ private:
     std::unique_ptr<juce::MidiInput> input;
     juce::String outputId, inputId, outputName;
 
-    std::atomic<bool> awaitingDump { false };
+    std::atomic<bool> awaitingDump { false }, awaitingProgram { false };
     std::atomic<juce::uint32> lastRequestMs { 0 };
     std::atomic<bool> hardwareChanged { false };
     juce::uint32 lastHardwareMs = 0;
