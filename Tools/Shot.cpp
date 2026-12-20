@@ -272,6 +272,8 @@ int main (int argc, char** argv)
         panel.showSetupForScreenshot();
     if (argc > 2 && juce::String (argv[2]) == "vary")
         panel.showVaryForScreenshot();
+    if (argc > 2 && juce::String (argv[2]) == "steps")
+        panel.showStepsForScreenshot();
     const auto image = panel.createComponentSnapshot (panel.getLocalBounds(), false, 2.0f);
     juce::File out (juce::File::getCurrentWorkingDirectory().getChildFile (argc > 1 ? argv[1] : "panel.png"));
     out.deleteFile();

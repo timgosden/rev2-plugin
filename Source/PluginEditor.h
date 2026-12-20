@@ -31,6 +31,7 @@ public:
     void paintSetup (juce::Graphics&, juce::Rectangle<int> box);
     void closeOverlays();
     void showVaryForScreenshot() { varyButton.onClick(); }
+    void showStepsForScreenshot() { stepsButton.onClick(); }
     void showSetupForScreenshot() { refreshAudioChoices(); setupOverlay->setVisible (true); setupOverlay->toFront (false); }
 
 private:
@@ -61,8 +62,8 @@ private:
     std::vector<Rev2AudioIn::Choice> audioChoices;
     void refreshAudioChoices();
     juce::TextButton grabButton { "GRAB" }, sendButton { "SEND" }, measureButton { "MEASURE" };
-    juce::TextButton presetsButton { "PRESETS" }, setupButton { "SETUP" }, prevButton { "<" }, nextButton { ">" };
-    std::unique_ptr<juce::Component> setupOverlay, presetOverlay, varyOverlay, takeChip;
+    juce::TextButton presetsButton { "PRESETS" }, setupButton { "SETUP" }, prevButton { "<" }, nextButton { ">" }, stepsButton { "STEPS" };
+    std::unique_ptr<juce::Component> setupOverlay, presetOverlay, varyOverlay, seqOverlay, takeChip;
     juce::TextButton varyButton { "VARY" }, calibrateButton { "CALIBRATE" };
     juce::TextButton printButton { "PRINT" };
     void refreshPrint();

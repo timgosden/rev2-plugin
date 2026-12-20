@@ -351,6 +351,132 @@ private:
 };
 
 //==============================================================================
+// One track of the gated sequencer: 16 steps drawn as bars.
+class StepRow : public juce::Component
+{
+public:
+    StepRow (Rev2Panel& p, int trackIndex) : panel (p), track (trackIndex) {}
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat();
+        const float w = area.getWidth() / 16.0f;
+        for (int s = 0; s < 16; ++s)
+        {
+            const auto cell = juce::Rectangle<float> (area.getX() + w * (float) s, area.getY(), w, area.getHeight()).reduced (2.0f, 0.0f);
+            g.setColour (lcdBack);
+            g.fillRoundedRectangle (cell, 2.0f);
+            const int v = value (s);
+            if (v <= 125)
+            {
+                g.setColour (s % 4 == 0 ? legend : legend.withAlpha (0.7f));
+                const float h = juce::jmax (2.0f, cell.getHeight() * (float) v / 125.0f);
+                g.fillRoundedRectangle (cell.withTop (cell.getBottom() - h), 2.0f);
+            }
+            else
+            {
+                g.setColour (v == 126 ? led : dimLegend.brighter (0.4f));
+                g.setFont (Rev2Look::legendFont (9.0f));
+                g.drawFittedText (v == 126 ? "RESET" : "REST", cell.toNearestInt(), juce::Justification::centred, 1);
+            }
+        }
+    }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        const int s = stepAt (e);
+        if (e.mods.isPopupMenu() || e.mods.isAltDown())
+        {
+            // Cycle: a value, then rest (track 1 only), then reset, then back to a value.
+            const int v = value (s);
+            set (s, v <= 125 ? (track == 0 ? 127 : 126) : v == 127 ? 126 : 0);
+            specialClick = true;
+            return;
+        }
+        specialClick = false;
+        mouseDrag (e);
+    }
+
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (specialClick)
+            return;
+        const float y = juce::jlimit (0.0f, 1.0f, 1.0f - (float) e.y / (float) juce::jmax (1, getHeight()));
+        set (stepAt (e), juce::roundToInt (y * 125.0f));
+    }
+
+private:
+    const Rev2Params::Def* def (int s) const { return Rev2Params::find ("seq" + juce::String (track + 1) + "step" + juce::String (s + 1)); }
+    int stepAt (const juce::MouseEvent& e) const { return juce::jlimit (0, 15, e.x * 16 / juce::jmax (1, getWidth())); }
+    int value (int s) const { auto* d = def (s); return d != nullptr ? panel.processor.getValue (*d, panel.layer) : 0; }
+
+    void set (int s, int v)
+    {
+        auto* d = def (s);
+        if (d == nullptr || v == value (s))
+            return;
+        panel.processor.setValue (*d, panel.layer, v);
+        panel.showValue ("Track " + juce::String (track + 1) + " step " + juce::String (s + 1),
+                         v == 126 ? juce::String ("Reset") : v == 127 ? juce::String ("Rest") : juce::String (v));
+        repaint();
+    }
+
+    Rev2Panel& panel;
+    const int track;
+    bool specialClick = false;
+};
+
+// The gated sequencer's four tracks.
+class SeqEditor : public Overlay
+{
+public:
+    explicit SeqEditor (Rev2Panel& p)
+        : Overlay (p, "SEQUENCER", juce::Rectangle<int> (820, 560).withCentre ({ Rev2Panel::panelWidth / 2, Rev2Panel::panelHeight / 2 }))
+    {
+        auto inner = box.reduced (20).withTrimmedTop (26).withTrimmedBottom (34);
+        auto top = inner.removeFromTop (78);
+        for (auto* id : { "seqtype", "seqmode" })
+        {
+            auto* c = dests.add (new PanelControl (p, id));
+            c->setBounds (top.removeFromLeft (170));
+            top.removeFromLeft (10);
+            addAndMakeVisible (c);
+        }
+        const int rowH = inner.getHeight() / 4;
+        for (int t = 0; t < 4; ++t)
+        {
+            auto row = inner.removeFromTop (rowH).reduced (0, 6);
+            auto* dest = dests.add (new PanelControl (p, "seq" + juce::String (t + 1) + "dest"));
+            dest->setBounds (row.removeFromLeft (170));
+            row.removeFromLeft (10);
+            auto* steps = rows.add (new StepRow (p, t));
+            steps->setBounds (row);
+            addAndMakeVisible (dest);
+            addAndMakeVisible (steps);
+        }
+        onPaint = [] (juce::Graphics& g, juce::Rectangle<int> area)
+        {
+            g.setColour (dimLegend.brighter (0.3f));
+            g.setFont (Rev2Look::legendFont (11.0f));
+            g.drawFittedText ("The four tracks below are the gated sequencer. Drag a step to set it, right-click it for Rest (track 1) or Reset. "
+                              "Sequences play when SEQ is on.",
+                              area.reduced (20, 0).removeFromBottom (40), juce::Justification::centred, 2);
+        };
+    }
+
+    void refresh()
+    {
+        for (auto* d : dests)
+            d->refresh();
+        repaint();
+    }
+
+private:
+    juce::OwnedArray<PanelControl> dests;
+    juce::OwnedArray<StepRow> rows;
+};
+
+//==============================================================================
 // Alternate versions of the patch that was loaded when this was opened.
 class VariationsBox : public Overlay
 {
@@ -498,7 +624,7 @@ namespace
           { "MOD WHEEL",      { "wheelamt", "wheeldest*2" } },
           { "PRESSURE",       { "pressamt", "pressdest*2" } },
           { "VELOCITY",       { "velamt", "veldest*2" } },
-          { "ARP / SEQUENCER",{ "arp", "arpmode*2", "arprange", "arprepeats", "arprelatch", "#seq", "seqtype", "seqmode*2" } } },
+          { "ARP / SEQUENCER",{ "arp", "arpmode*2", "arprange", "arprepeats", "arprelatch", "#seq", "#steps*2" } } },
     };
 
     constexpr int cheek = 24, margin = 8, gap = 7, topRowHeight = 92, rowHeight = 106, titleHeight = 18;
@@ -596,6 +722,12 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
         varyOverlay = std::make_unique<VariationsBox> (*this);
         addAndMakeVisible (*varyOverlay);
     };
+    stepsButton.onClick = [this]
+    {
+        seqOverlay = std::make_unique<SeqEditor> (*this);
+        addAndMakeVisible (*seqOverlay);
+    };
+    addAndMakeVisible (stepsButton);
     followLed.onClick = [this] { processor.setFollowHardware (followLed.getToggleState()); };
     playLed.onClick = [this] { processor.playFromLogic = playLed.getToggleState(); };
     sendOnLoadLed.onClick = [this] { processor.sendOnLoad = sendOnLoadLed.getToggleState(); };
@@ -649,6 +781,7 @@ Rev2Panel::~Rev2Panel()
     processor.removeChangeListener (this);
     presetOverlay.reset();
     varyOverlay.reset();
+    seqOverlay.reset();
     setupOverlay.reset();
     setLookAndFeel (nullptr);
 }
@@ -658,6 +791,7 @@ void Rev2Panel::closeOverlays()
     setupOverlay->setVisible (false);
     presetOverlay.reset();
     varyOverlay.reset();
+    seqOverlay.reset();
 }
 
 juce::String Rev2Panel::resolve (const juce::String& t) const
@@ -738,6 +872,7 @@ void Rev2Panel::buildLayout()
                     addAndMakeVisible (*takeChip);
                 }
                 else if (item == "#setup")   setupButton.setBounds (secBounds.withSizeKeepingCentre (secBounds.getWidth() - 16, 28));
+                else if (item == "#steps")   stepsButton.setBounds (button);
                 else if (item == "#seq")     seqLed.setBounds (cell.withSizeKeepingCentre (cell.getWidth(), 44));
                 else if (item == "#layerA")  layerA.setBounds (cell.withSizeKeepingCentre (cell.getWidth(), 44));
                 else if (item == "#layerB")  layerB.setBounds (cell.withSizeKeepingCentre (cell.getWidth(), 44));
@@ -853,6 +988,8 @@ void Rev2Panel::refreshAll()
 {
     for (auto* c : controls)
         c->refresh();
+    if (auto* seq = dynamic_cast<SeqEditor*> (seqOverlay.get()))
+        seq->refresh();
     for (auto* gph : graphs)
         gph->repaint();
     repaint (displayArea);
