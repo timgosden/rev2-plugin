@@ -7,6 +7,7 @@ Rev2LinkProcessor::Rev2LinkProcessor()
                         .withInput ("Rev2 Audio In", juce::AudioChannelSet::stereo(), true)
                         .withOutput ("Output", juce::AudioChannelSet::stereo(), true))
 {
+    loadMatch();
     // Output volume for whatever the plugin is passing on: the Rev2's audio or the soft synth.
     // A host parameter, so Logic can automate it.
     addParameter (volumeParam = new juce::AudioParameterFloat (juce::ParameterID { "volume", 1 }, "Volume",
@@ -112,6 +113,8 @@ void Rev2LinkProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                 engine.setTempo (pos->getBpm().orFallback (0.0));
         engine.setSequencerPlaying (seqPlay.load());
         engine.render (buffer, midi, n);
+        if (const float trim = softTrimDb.load(); std::abs (trim) > 0.01f)
+            buffer.applyGain (0, n, juce::Decibels::decibelsToGain (trim));
 
         // The host expects this plugin's audio to arrive late by the reported latency.
         // (less the engine's own half-band filter delay, which is part of the same total)
@@ -140,6 +143,31 @@ void Rev2LinkProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
 
     if (calibrating && outChannels >= 2)
         calibrator.process (buffer.getReadPointer (0), buffer.getReadPointer (1), n);
+
+    // MATCH listens to the Rev2 as it arrives; after that its two sides are evened out.
+    if (! useEngine && outChannels >= 2)
+    {
+        if (match == Match::hold)
+        {
+            const float* l = buffer.getReadPointer (0);
+            const float* r = buffer.getReadPointer (1);
+            for (int i = 0; i < n; ++i)
+            {
+                const auto t = matchCount + i;
+                if (t >= (juce::int64) (0.3 * sampleRate) && t < (juce::int64) (1.3 * sampleRate))
+                {
+                    matchSumL += (double) l[i] * l[i];
+                    matchSumR += (double) r[i] * r[i];
+                    ++matchSamples;
+                }
+            }
+        }
+        if (const float balance = balanceDb.load(); ! calibrating && std::abs (balance) > 0.01f)
+        {
+            buffer.applyGain (0, 0, n, juce::Decibels::decibelsToGain (0.5f * balance));
+            buffer.applyGain (1, 0, n, juce::Decibels::decibelsToGain (-0.5f * balance));
+        }
+    }
 
     float peak = 0.0f;
     for (int ch = 0; ch < outChannels; ++ch)
@@ -203,6 +231,27 @@ void Rev2LinkProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     const int ch = juce::jlimit (1, 16, midiChannel.load());
     if (useEngine && measure != Measure::idle)
         measure = Measure::idle;
+    if (match == Match::settle)
+    {
+        matchCount += n;
+        if (matchCount > (juce::int64) (0.5 * sampleRate))
+        {
+            link.sendNow (juce::MidiMessage::noteOn (ch, 60, (juce::uint8) 100));
+            matchCount = 0;
+            match = Match::hold;
+        }
+    }
+    else if (match == Match::hold)
+    {
+        matchCount += n;
+        if (matchCount > (juce::int64) (1.4 * sampleRate))
+        {
+            link.sendNow (juce::MidiMessage::noteOff (ch, 60));
+            match = Match::idle;
+            matchFinished = true;
+            triggerAsyncUpdate();
+        }
+    }
     if (measure == Measure::armed)
     {
         link.sendNow (juce::MidiMessage::noteOn (ch, 60, (juce::uint8) 110));
@@ -233,7 +282,7 @@ void Rev2LinkProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     }
 
     // Play the Rev2 from the Logic track.
-    if (playFromLogic && ! useEngine && ! calibrating && measure == Measure::idle && ! midi.isEmpty())
+    if (playFromLogic && ! useEngine && ! calibrating && measure == Measure::idle && match == Match::idle && ! midi.isEmpty())
     {
         juce::MidiBuffer out;
         for (const auto meta : midi)
@@ -325,6 +374,9 @@ void Rev2LinkProcessor::handleAsyncUpdate()
 
     if (audioNeedsOpen.exchange (false))
         openAudioInput();
+
+    if (matchFinished.exchange (false))
+        finishMatch();
 
     if (measureFinished.exchange (false))
     {
@@ -534,6 +586,128 @@ void Rev2LinkProcessor::startLatencyMeasure()
     measuredSamples = -1;
     measure = Measure::armed;
     setStatus ("Measuring... (play nothing for a second)");
+}
+
+//==============================================================================
+juce::File Rev2LinkProcessor::matchFile()
+{
+    return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+#if JUCE_MAC
+             .getChildFile ("Application Support")
+#endif
+             .getChildFile ("Norcoast Audio").getChildFile ("Rev2 Link").getChildFile ("match.xml");
+}
+
+void Rev2LinkProcessor::loadMatch()
+{
+    if (const auto xml = juce::parseXML (matchFile()))
+    {
+        softTrimDb = juce::jlimit (-12.0f, 12.0f, (float) xml->getDoubleAttribute ("softTrimDb", 0.0));
+        balanceDb = juce::jlimit (-6.0f, 6.0f, (float) xml->getDoubleAttribute ("balanceDb", 0.0));
+    }
+}
+
+void Rev2LinkProcessor::saveMatch() const
+{
+    juce::XmlElement xml ("Rev2LinkMatch");
+    xml.setAttribute ("softTrimDb", (double) softTrimDb.load());
+    xml.setAttribute ("balanceDb", (double) balanceDb.load());
+    const auto file = matchFile();
+    file.getParentDirectory().createDirectory();
+    xml.writeTo (file);
+}
+
+void Rev2LinkProcessor::startMatch()
+{
+    if (calibrating || match != Match::idle || measure != Measure::idle)
+        return;
+    if (! link.isOutputOpen() || softSynthActive.load())
+    {
+        setStatus ("MATCH needs the Rev2 connected and SOUND set to AUTO or REV2.");
+        return;
+    }
+    if (getTotalNumInputChannels() == 0 && ! audioIn.isOpen())
+    {
+        setStatus ("Pick the Rev2's audio input in SETUP first.");
+        return;
+    }
+    juce::MemoryBlock current;
+    {
+        const juce::ScopedLock sl (stateLock);
+        current = program;
+    }
+    if (current.getSize() < (size_t) Rev2Params::dataSize)
+    {
+        setStatus ("Press GRAB first, so the current patch can be put back afterwards.");
+        return;
+    }
+    const auto plain = Rev2Calibrator::plainProgram (current);
+    link.sendSysEx (Rev2Patch::makeEditBufferDump (static_cast<const juce::uint8*> (plain.getData()), (int) plain.getSize()));
+    matchSumL = matchSumR = 0.0;
+    matchSamples = 0;
+    matchCount = 0;
+    match = Match::settle;
+    setStatus ("Matching... (play nothing for two seconds)");
+}
+
+void Rev2LinkProcessor::finishMatch()
+{
+    sendPatch();   // the patch that was there before
+    if (matchSamples < 1000)
+    {
+        setStatus ("MATCH failed: no audio was processed.");
+        return;
+    }
+    const double left = std::sqrt (matchSumL / (double) matchSamples), right = std::sqrt (matchSumR / (double) matchSamples);
+    if (left < 1.0e-4 || right < 1.0e-4)
+    {
+        setStatus ("MATCH failed: one or both sides of the Rev2's audio were silent. Check the audio input.");
+        return;
+    }
+
+    // The same plain note through the soft synth, measured over the same second.
+    juce::MemoryBlock current;
+    {
+        const juce::ScopedLock sl (stateLock);
+        current = program;
+    }
+    const auto plain = Rev2Calibrator::plainProgram (current);
+    Rev2Engine reference;
+    reference.prepare (sampleRate);
+    reference.setProgram (static_cast<const juce::uint8*> (plain.getData()), Rev2Params::dataSize);
+    const int block = 512, lag = reference.getLatencySamples();
+    juce::AudioBuffer<float> buffer (2, block);
+    double sum = 0.0;
+    juce::int64 counted = 0;
+    for (juce::int64 pos = 0; pos < (juce::int64) (1.4 * sampleRate) + lag; pos += block)
+    {
+        juce::MidiBuffer midi;
+        if (pos == 0)
+            midi.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100), 0);
+        buffer.clear();
+        reference.render (buffer, midi, block);
+        for (int i = 0; i < block; ++i)
+        {
+            const auto t = pos + i - lag;
+            if (t >= (juce::int64) (0.3 * sampleRate) && t < (juce::int64) (1.3 * sampleRate))
+            {
+                sum += 0.5 * ((double) buffer.getSample (0, i) * buffer.getSample (0, i) + (double) buffer.getSample (1, i) * buffer.getSample (1, i));
+                ++counted;
+            }
+        }
+    }
+    const double soft = std::sqrt (sum / (double) juce::jmax ((juce::int64) 1, counted));
+    if (soft < 1.0e-6)
+    {
+        setStatus ("MATCH failed: the soft synth gave no sound to compare with.");
+        return;
+    }
+
+    balanceDb = juce::jlimit (-6.0f, 6.0f, (float) juce::Decibels::gainToDecibels (right / left));
+    softTrimDb = juce::jlimit (-12.0f, 12.0f, (float) juce::Decibels::gainToDecibels (std::sqrt (left * right) / soft));
+    saveMatch();
+    setStatus ("Matched: soft synth " + juce::String (softTrimDb.load() >= 0.0f ? "+" : "") + juce::String (softTrimDb.load(), 1)
+                   + " dB, Rev2 balance " + juce::String (std::abs (balanceDb.load()), 1) + " dB to the " + (balanceDb.load() >= 0.0f ? "left" : "right"));
 }
 
 //==============================================================================

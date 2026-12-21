@@ -117,6 +117,11 @@ public:
     double getLatencyMs() const { return latencyMs; }
     juce::AudioParameterFloat& getVolume() const { return *volumeParam; }
     void startLatencyMeasure();
+    // MATCH: plays one plain note on the Rev2 and sets the soft synth's level and the left/right
+    // balance of the Rev2's audio from it. Both are kept for every project on this computer.
+    void startMatch();
+    float getSoftTrimDb() const { return softTrimDb.load(); }
+    float getBalanceDb() const  { return balanceDb.load(); }
     std::atomic<float> inputLevel { 0.0f };
 
 
@@ -178,6 +183,17 @@ private:
     double sampleRate = 44100.0;
 
     enum class Measure { idle, armed, waiting };
+    enum class Match { idle, settle, hold };
+    std::atomic<Match> match { Match::idle };
+    std::atomic<bool> matchFinished { false };
+    juce::int64 matchCount = 0;
+    double matchSumL = 0.0, matchSumR = 0.0;
+    juce::int64 matchSamples = 0;
+    std::atomic<float> softTrimDb { 0.0f }, balanceDb { 0.0f };   // balance: positive lifts the left
+    static juce::File matchFile();
+    void loadMatch();
+    void saveMatch() const;
+    void finishMatch();
     std::atomic<Measure> measure { Measure::idle };
     std::atomic<int> measuredSamples { -1 };
     juce::int64 measureCount = 0;
