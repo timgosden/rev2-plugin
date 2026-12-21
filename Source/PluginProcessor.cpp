@@ -426,7 +426,7 @@ void Rev2LinkProcessor::openAudioInput()
 }
 
 //==============================================================================
-void Rev2LinkProcessor::toggleCalibration()
+void Rev2LinkProcessor::toggleCalibration (bool extra)
 {
     if (calibrator.isRunning())
     {
@@ -440,7 +440,7 @@ void Rev2LinkProcessor::toggleCalibration()
     }
     link.followHardware = false; // the test patches shouldn't be grabbed back
     calibrating = true;
-    const auto error = calibrator.start (getProgram(), sampleRate, juce::jlimit (1, 16, midiChannel.load()));
+    const auto error = calibrator.start (getProgram(), sampleRate, juce::jlimit (1, 16, midiChannel.load()), extra);
     if (error.isNotEmpty())
     {
         calibrating = false;

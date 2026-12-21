@@ -14,7 +14,10 @@ public:
     ~Rev2Calibrator() override;
 
     // Message thread. base = the program currently on the synth (it is restored at the end).
-    juce::String start (const juce::MemoryBlock& baseProgram, double sampleRate, int midiChannel);
+    // extra: the short follow-up run (audio-rate mods, chorus, stacked layers, unison, and the
+    // grabbed patch itself) instead of the full test list.
+    juce::String start (const juce::MemoryBlock& baseProgram, double sampleRate, int midiChannel, bool extra = false);
+    bool isExtraRun() const { return extraRun; }
     void stop (const juce::String& reason = "Calibration stopped");
     bool isRunning() const { return running; }
     juce::String getProgress() const;
@@ -23,6 +26,7 @@ public:
     // One saw, filter open, no modulation, no effects: the patch every test starts from.
     static juce::MemoryBlock plainProgram (const juce::MemoryBlock& from);
     static double topUpMinutes();   // the sections a top-up records again
+    static double extraMinutes();
 
     // Audio thread: the Rev2's audio for this block.
     void process (const float* left, const float* right, int numSamples);
@@ -37,12 +41,16 @@ private:
         std::vector<std::pair<juce::String, int>> set;
         int note = 60, velocity = 100, firstNote = -1;   // firstNote: played first and held, for glide
         float hold = 0.7f, release = 0.25f;
+        std::vector<int> chord;   // more notes played with note
+        bool ownPatch = false;    // play the patch that was grabbed, not the plain test patch
     };
 
     enum class Phase { settle, firstNote, hold, release };
 
     void timerCallback() override;
     void buildSteps();
+    void buildExtraSteps();
+    static double minutesOf (const std::vector<Step>&);
     static bool needsLongNotes (const juce::String& section);
     void beginStep();
     void openSection (const juce::String& section);
@@ -58,7 +66,7 @@ private:
     juce::var manifest;
     juce::Array<juce::var> done;
     int channel = 1, index = 0;
-    bool topUp = false;
+    bool topUp = false, extraRun = false;
     double rate = 48000.0;
     bool running = false;
     Phase phase = Phase::settle;

@@ -218,7 +218,7 @@ namespace
                 std::vector<double> level;
                 for (size_t i = (size_t) rate; i + (size_t) hop < l.size(); i += (size_t) hop)
                     level.push_back (rms (l, i, i + (size_t) hop));
-                const double expectHz = Rev2Effects::lfoHz (p1);
+                const double expectHz = type == 4 ? Rev2Effects::chorusHz (p1) : Rev2Effects::lfoHz (p1);
                 const double expectLag = rate / hop / expectHz;
                 // The level can repeat twice per sweep (up and down look alike), so accept the
                 // sweep period or half of it.

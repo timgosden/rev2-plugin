@@ -7,11 +7,15 @@ namespace
     constexpr float settleSeconds = 0.25f;   // after sending a patch, before the note
     constexpr float gapSeconds = 0.08f;
 
-    void setParam (juce::MemoryBlock& data, const juce::String& id, int value)
+    // "a:" or "b:" in front of an id sets that layer only; otherwise both layers.
+    void setParam (juce::MemoryBlock& data, const juce::String& name, int value)
     {
+        const bool onlyA = name.startsWith ("a:"), onlyB = name.startsWith ("b:");
+        const auto id = onlyA || onlyB ? name.substring (2) : name;
         if (auto* d = Rev2Params::find (id))
             for (int layer = 0; layer < (d->global ? 1 : 2); ++layer)
-                data[(size_t) (d->offset + layer * Rev2Params::layerBOffset)] = (char) juce::jlimit (d->min, d->max, value);
+                if (! (onlyA && layer == 1) && ! (onlyB && layer == 0))
+                    data[(size_t) (d->offset + layer * Rev2Params::layerBOffset)] = (char) juce::jlimit (d->min, d->max, value);
     }
 }
 
@@ -284,12 +288,94 @@ double Rev2Calibrator::estimateMinutes()
     {
         Rev2Link dummyLink;
         Rev2Calibrator c (dummyLink);
-        double seconds = 0.0;
-        for (auto& s : c.steps)
-            seconds += settleSeconds + s.hold + s.release + gapSeconds + (s.firstNote >= 0 ? 0.5 : 0.0);
-        return seconds / 60.0;
+        return minutesOf (c.steps);
     }();
     return minutes;
+}
+
+//==============================================================================
+// The extra run: short, aimed at what the full run left as guesses (21 Dec 2026).
+void Rev2Calibrator::buildExtraSteps()
+{
+    using Set = std::vector<std::pair<juce::String, int>>;
+    auto add = [this] (juce::String section, juce::String name, Set set, int note = 60, float hold = 1.5f, float release = 0.3f,
+                       std::vector<int> chord = {}, bool ownPatch = false)
+    {
+        Step s;
+        s.section = std::move (section);  s.name = std::move (name);  s.set = std::move (set);
+        s.note = note;  s.hold = hold;  s.release = release;  s.chord = std::move (chord);  s.ownPatch = ownPatch;
+        steps.push_back (std::move (s));
+    };
+    auto withExtra = [] (Set a, const Set& b) { a.insert (a.end(), b.begin(), b.end()); return a; };
+
+    // 1. Audio-rate mod sources. Mod amounts are stored with 127 as zero, so 127 + n is +n.
+    //    Pitch: one triangle oscillator heard, the mod on that oscillator's frequency, read from
+    //    the sidebands. Cutoff: a saw through a half-open filter, read from the spectrum.
+    const int amounts[] = { 0, 8, 16, 32, 64, 107, 127 };
+    const Set heardOsc1 { { "osc1shape", 3 }, { "osc2shape", 0 }, { "mix", 0 }, { "cutoff", 164 } };
+    const Set heardOsc2 { { "osc1shape", 0 }, { "osc2shape", 3 }, { "mix", 127 }, { "cutoff", 164 } };
+    const Set sawFilter { { "osc1shape", 1 }, { "cutoff", 70 }, { "reso", 40 }, { "keyamt", 64 } };
+    struct Route { const char* name; int src, dest; const Set* patch; };
+    const Route routes[] = { { "audio-to-osc2", 22, 2, &heardOsc2 }, { "audio-to-osc1", 22, 1, &heardOsc1 }, { "audio-to-cutoff", 22, 10, &sawFilter },
+                             { "noise-to-osc1", 20, 1, &heardOsc1 }, { "noise-to-cutoff", 20, 10, &sawFilter } };
+    for (auto& r : routes)
+        for (int a : amounts)
+            add ("mod-audio", r.name, withExtra (*r.patch, { { "mod1src", r.src }, { "mod1amt", 127 + a }, { "mod1dest", r.dest } }), 60, 1.2f);
+    // Audio Out with both oscillators playing, as in Sitcom Piano (osc 2 an octave up, mixed in).
+    for (int a : amounts)
+        add ("mod-audio", "audio-to-osc2-mixed", { { "osc1shape", 3 }, { "osc2shape", 3 }, { "osc2freq", 36 }, { "mix", 46 }, { "cutoff", 120 },
+                                                   { "mod1src", 22 }, { "mod1amt", 127 + a }, { "mod1dest", 2 } }, 60, 1.2f);
+    // Filter audio mod from osc 1 into the filter only, as the Prophet '08 guide suggests.
+    for (int am : { 0, 16, 32, 64, 96, 127 })
+        add ("mod-audio", "filter-audio-mod", { { "osc1shape", 3 }, { "osc2shape", 0 }, { "mix", 127 }, { "cutoff", 80 }, { "audiomod", am } }, 60, 1.2f);
+
+    // 2. Chorus heard wet only, so the rate and depth show without the dry signal in the way.
+    const Set tri { { "osc1shape", 3 } };
+    const Set noise { { "osc1shape", 0 }, { "noise", 127 } };
+    auto chorus = [] (int mix, int p1, int p2) { return Set { { "fxon", 1 }, { "fxtype", 4 }, { "fxmix", mix }, { "fxp1", p1 }, { "fxp2", p2 } }; };
+    for (int r : { 0, 32, 64, 96, 128, 160, 192, 224, 255 })
+    {
+        const float len = juce::jlimit (3.0f, 12.0f, 3.0f / (0.16f * std::pow (200.0f, (float) r / 255.0f)));
+        add ("fx-chorus-wet", "rate", withExtra (tri, chorus (127, r, 127)), 72, len);
+    }
+    for (int d : { 0, 32, 64, 96, 127 })
+    {
+        add ("fx-chorus-wet", "depth", withExtra (tri, chorus (127, 110, d)), 72, 4.0f);
+        add ("fx-chorus-wet", "depth-noise", withExtra (noise, chorus (127, 110, d)), 60, 3.0f);
+    }
+
+    // 3. Stacked layers. Layer A and B each a saw, one or both silenced, and a chord to show
+    //    how the voices are shared out (the Prophet '08 guide: A on voices 1-4, B on 5-8).
+    const Set stack { { "layermode", 1 }, { "osc1shape", 1 }, { "cutoff", 120 } };
+    auto muted = [] (const char* layer) { return Set { { juce::String (layer) + "osc1shape", 0 } }; };
+    add ("stack", "a-only", withExtra (stack, muted ("b:")), 48, 1.5f);
+    add ("stack", "b-only", withExtra (stack, muted ("a:")), 48, 1.5f);
+    add ("stack", "both", stack, 48, 1.5f);
+    add ("stack", "b-spread", withExtra (withExtra (stack, muted ("a:")), { { "b:spread", 127 } }), 48, 1.5f, 0.3f, { 52, 55, 59 });
+    add ("stack", "a-spread", withExtra (withExtra (stack, muted ("b:")), { { "a:spread", 127 } }), 48, 1.5f, 0.3f, { 52, 55, 59 });
+    for (int n : { 1, 2, 3, 4, 5, 6 })
+    {
+        std::vector<int> chord;
+        for (int i = 1; i < n; ++i) chord.push_back (48 + i * 5);
+        add ("stack", "voices-" + juce::String (n), withExtra (stack, { { "b:osc1shape", 3 }, { "b:osc1freq", 36 } }), 48, 1.5f, 0.3f, chord);
+    }
+    add ("stack", "fx-per-layer", withExtra (withExtra (stack, muted ("a:")),
+                                             { { "b:fxon", 1 }, { "b:fxtype", 4 }, { "b:fxmix", 127 }, { "b:fxp1", 110 }, { "b:fxp2", 127 } }), 72, 3.0f);
+
+    // 4. Unison voice count: 1 to 8 voices, a little detune so each voice can be counted.
+    for (int voices = 0; voices <= 7; ++voices)
+        add ("unison", "voices", { { "unison", 1 }, { "unisonmode", voices }, { "unisondetune", 6 }, { "osc1shape", 3 } }, 48, 3.0f);
+
+    // 5. The patch that was grabbed when the run started, with known notes, for a direct A/B.
+    for (int note : { 36, 48, 60, 72, 84 })
+        add ("own-patch", "note", {}, note, 4.0f, 2.5f, {}, true);
+    add ("own-patch", "chord", {}, 48, 6.0f, 3.0f, { 55, 60, 64 }, true);
+    add ("own-patch", "chord-high", {}, 72, 6.0f, 3.0f, { 76, 79, 83 }, true);
+    for (int vel : { 30, 70, 127 })
+    {
+        add ("own-patch", "velocity", {}, 60, 2.0f, 1.5f, {}, true);
+        steps.back().velocity = vel;
+    }
 }
 
 juce::MemoryBlock Rev2Calibrator::plainProgram (const juce::MemoryBlock& from)
@@ -313,10 +399,14 @@ juce::MemoryBlock Rev2Calibrator::plainProgram (const juce::MemoryBlock& from)
 }
 
 //==============================================================================
-juce::String Rev2Calibrator::start (const juce::MemoryBlock& baseProgram, double sampleRate, int midiChannel)
+juce::String Rev2Calibrator::start (const juce::MemoryBlock& baseProgram, double sampleRate, int midiChannel, bool extra)
 {
     if (running)
         return {};
+    extraRun = extra;
+    steps.clear();
+    if (extra) buildExtraSteps(); else buildSteps();
+    const juce::String runName = extra ? "extra" : "full";
     if (! link.isOutputOpen())
         return "Calibration needs the Rev2 connected.";
     if ((int) baseProgram.getSize() < Rev2Params::dataSize)
@@ -340,6 +430,7 @@ juce::String Rev2Calibrator::start (const juce::MemoryBlock& baseProgram, double
             const auto v = juce::JSON::parse (m);
             const auto* list = v["steps"].getArray();
             if (list == nullptr || list->isEmpty() || (bool) v["complete"] || (int) v["stepsPlanned"] != (int) steps.size()
+                || (v.hasProperty ("run") ? v["run"].toString() : juce::String ("full")) != runName
                 || std::abs ((double) v["sampleRate"] - sampleRate) > 0.5)
                 continue;
 
@@ -367,7 +458,7 @@ juce::String Rev2Calibrator::start (const juce::MemoryBlock& baseProgram, double
     // If the newest finished run is one of those, record only those sections again, into the
     // same folder, and keep the rest.
     topUp = false;
-    if (resumeFolder == juce::File())
+    if (resumeFolder == juce::File() && ! extra)
     {
         juce::Time newest;
         for (const auto& f : root.findChildFiles (juce::File::findDirectories, false))
@@ -378,7 +469,7 @@ juce::String Rev2Calibrator::start (const juce::MemoryBlock& baseProgram, double
                 continue;
             const auto v = juce::JSON::parse (m);
             const auto* list = v["steps"].getArray();
-            if (list == nullptr || ! (bool) v["complete"] || (int) v["format"] >= 2
+            if (list == nullptr || ! (bool) v["complete"] || (int) v["format"] >= 2 || v.hasProperty ("run")
                 || (int) v["stepsPlanned"] != (int) steps.size() || std::abs ((double) v["sampleRate"] - sampleRate) > 0.5)
                 continue;
             newest = m.getLastModificationTime();
@@ -395,7 +486,7 @@ juce::String Rev2Calibrator::start (const juce::MemoryBlock& baseProgram, double
     }
 
     folder = resumeFolder != juce::File() ? resumeFolder
-                                          : root.getChildFile (juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H%M"));
+                                          : root.getChildFile (juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H%M") + (extra ? " extra" : ""));
     if (! folder.createDirectory())
         return "Couldn't create " + folder.getFullPathName();
 
@@ -455,6 +546,27 @@ bool Rev2Calibrator::needsLongNotes (const juce::String& section)
         || section == "fx-chorus" || section.startsWith ("fx-phaser") || section.startsWith ("fx-flanger");
 }
 
+double Rev2Calibrator::minutesOf (const std::vector<Step>& list)
+{
+    double seconds = 0.0;
+    for (auto& s : list)
+        seconds += settleSeconds + s.hold + s.release + gapSeconds + (s.firstNote >= 0 ? 0.5 : 0.0);
+    return seconds / 60.0;
+}
+
+double Rev2Calibrator::extraMinutes()
+{
+    static const double minutes = []
+    {
+        Rev2Link dummyLink;
+        Rev2Calibrator c (dummyLink);
+        c.steps.clear();
+        c.buildExtraSteps();
+        return minutesOf (c.steps);
+    }();
+    return minutes;
+}
+
 double Rev2Calibrator::topUpMinutes()
 {
     Rev2Link dummyLink;
@@ -475,7 +587,7 @@ juce::String Rev2Calibrator::getProgress() const
 
 juce::MemoryBlock Rev2Calibrator::programFor (const Step& s) const
 {
-    auto p = base;
+    auto p = s.ownPatch ? original : base;
     for (auto& kv : s.set)
         setParam (p, kv.first, kv.second);
     return p;
@@ -570,6 +682,8 @@ void Rev2Calibrator::timerCallback()
                 break;
             }
             link.sendNow (juce::MidiMessage::noteOn (channel, s.note, (juce::uint8) s.velocity));
+            for (int n : s.chord)
+                link.sendNow (juce::MidiMessage::noteOn (channel, n, (juce::uint8) s.velocity));
             onSample = samples.load();
             next (Phase::hold);
             break;
@@ -587,6 +701,8 @@ void Rev2Calibrator::timerCallback()
             if (elapsed < s.hold)
                 break;
             link.sendNow (juce::MidiMessage::noteOff (channel, s.note));
+            for (int n : s.chord)
+                link.sendNow (juce::MidiMessage::noteOff (channel, n));
             offSample = samples.load();
             next (Phase::release);
             break;
@@ -604,6 +720,14 @@ void Rev2Calibrator::timerCallback()
             if (s.firstNote >= 0)
                 o->setProperty ("firstNote", s.firstNote);
             o->setProperty ("velocity", s.velocity);
+            if (! s.chord.empty())
+            {
+                juce::Array<juce::var> c;
+                for (int n : s.chord) c.add (n);
+                o->setProperty ("chord", c);
+            }
+            if (s.ownPatch)
+                o->setProperty ("ownPatch", true);
             o->setProperty ("noteOnSample", onSample);
             o->setProperty ("noteOffSample", offSample);
             o->setProperty ("endSample", now);
@@ -618,7 +742,7 @@ void Rev2Calibrator::timerCallback()
                 ++index;
             if (index >= (int) steps.size())
             {
-                stop ("Calibration finished. The recordings are in Music > Rev2 Link Calibration.");
+                stop (juce::String (extraRun ? "Extra tests" : "Calibration") + " finished. The recordings are in Music > Rev2 Link Calibration.");
                 return;
             }
             beginStep();
@@ -634,6 +758,7 @@ void Rev2Calibrator::writeManifest (bool complete)
     root->setProperty ("sampleRate", rate);
     root->setProperty ("complete", complete || topUp);
     root->setProperty ("stepsPlanned", (int) steps.size());
+    root->setProperty ("run", extraRun ? "extra" : "full");
     root->setProperty ("settleSeconds", settleSeconds);
     auto* b = new juce::DynamicObject();
     for (auto& d : Rev2Params::all())
