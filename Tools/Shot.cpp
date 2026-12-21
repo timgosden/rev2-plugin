@@ -264,6 +264,57 @@ int main (int argc, char** argv)
         std::cout << (failures == 0 ? "ALL PASS" : "FAILURES: ") << (failures == 0 ? juce::String() : juce::String (failures)) << std::endl;
         return failures;
     }
+    if (argc > 4 && juce::String (argv[1]) == "play")
+    {
+        // Plays the first program in a folder of .syx files on the soft synth, from a text file
+        // of notes ("seconds note velocity length" per line), into a WAV: for A/B against a PRINT.
+        proc.setPresetFolder (juce::File (argv[2]));
+        proc.soundMode = 2;
+        const double rate = 48000.0;
+        const int block = 64;
+        proc.setPlayConfigDetails (0, 2, rate, block);
+        proc.prepareToPlay (rate, block);
+        if (proc.getPresets().empty()) { std::cout << "no presets" << std::endl; return 1; }
+        proc.loadPreset (0);
+        struct Ev { juce::int64 at; int note, vel; };
+        std::vector<Ev> events;
+        double end = 0.0;
+        for (auto line : juce::StringArray::fromLines (juce::File (argv[3]).loadFileAsString()))
+        {
+            auto t = juce::StringArray::fromTokens (line.trim(), " \t", "");
+            if (t.size() < 4) continue;
+            const double on = t[0].getDoubleValue(), len = t[3].getDoubleValue();
+            events.push_back ({ (juce::int64) (on * rate), t[1].getIntValue(), t[2].getIntValue() });
+            events.push_back ({ (juce::int64) ((on + len) * rate), t[1].getIntValue(), 0 });
+            end = juce::jmax (end, on + len + 3.0);
+        }
+        std::sort (events.begin(), events.end(), [] (const Ev& a, const Ev& b) { return a.at < b.at; });
+        const auto total = (juce::int64) (end * rate);
+        juce::AudioBuffer<float> out (2, (int) total), buffer (2, block);
+        size_t next = 0;
+        for (juce::int64 pos = 0; pos + block <= total; pos += block)
+        {
+            juce::MidiBuffer midi;
+            while (next < events.size() && events[next].at < pos + block)
+            {
+                const auto& e = events[next++];
+                const int offset = (int) juce::jlimit ((juce::int64) 0, (juce::int64) block - 1, e.at - pos);
+                midi.addEvent (e.vel > 0 ? juce::MidiMessage::noteOn (1, e.note, (juce::uint8) e.vel)
+                                         : juce::MidiMessage::noteOff (1, e.note), offset);
+            }
+            buffer.clear();
+            proc.processBlock (buffer, midi);
+            for (int c = 0; c < 2; ++c)
+                out.copyFrom (c, (int) pos, buffer, c, 0, block);
+        }
+        const juce::File wav (argv[4]);
+        wav.deleteFile();
+        if (auto stream = wav.createOutputStream())
+            if (auto w = std::unique_ptr<juce::AudioFormatWriter> (juce::WavAudioFormat().createWriterFor (stream.release(), rate, 2, 24, {}, 0)))
+                w->writeFromAudioSampleBuffer (out, 0, out.getNumSamples());
+        std::cout << proc.getPresets()[0].name << ": " << events.size() / 2 << " notes" << std::endl;
+        return 0;
+    }
     if (argc > 2 && juce::String (argv[1]) == "bank")
     {
         // Loads every program in a folder of .syx files and plays a chord on the soft synth:
