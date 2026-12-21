@@ -742,20 +742,12 @@ void Rev2LinkProcessor::rescanPresets()
     if (folder.isDirectory())
     {
         auto files = folder.findChildFiles (juce::File::findFiles, true, "*.syx");
-        // Banks in the folder itself first, then each subfolder in turn.
-        std::sort (files.begin(), files.end(), [&folder] (const juce::File& a, const juce::File& b)
-        {
-            const auto ra = a.getRelativePathFrom (folder), rb = b.getRelativePathFrom (folder);
-            const bool topA = ! ra.containsChar (juce::File::getSeparatorChar()), topB = ! rb.containsChar (juce::File::getSeparatorChar());
-            if (topA != topB)
-                return topA;
-            return ra.compareNatural (rb) < 0;
-        });
+        PresetTags::sortFiles (files, folder);
         for (auto& f : files)
         {
             const auto first = presets.size();
             parseSyxFile (f, presets);
-            const auto bank = f.getRelativePathFrom (folder).upToLastOccurrenceOf (".", false, false).replaceCharacter ('\\', '/');
+            const auto bank = PresetTags::bankName (f, folder);
             for (auto i = first; i < presets.size(); ++i)
             {
                 auto& p = presets[i];
@@ -797,45 +789,11 @@ void Rev2LinkProcessor::setFavourite (int index, bool on)
         tags.setFavourite (presets[(size_t) index].tagKey(), on);
 }
 
-juce::StringArray Rev2LinkProcessor::getBanks() const
-{
-    juce::StringArray banks;
-    for (auto& p : presets)
-        if (banks.isEmpty() || banks[banks.size() - 1] != p.bank)
-            banks.addIfNotAlreadyThere (p.bank);
-    return banks;
-}
+juce::StringArray Rev2LinkProcessor::getBanks() const { return PresetTags::banks (presets); }
 
 std::vector<int> Rev2LinkProcessor::filteredPresets() const
 {
-    std::vector<int> rows;
-    const auto& f = browseFilter;
-    const auto search = f.search.trim();
-    juce::StringArray words;
-    words.addTokens (search, " ", "\"");
-    words.removeEmptyStrings();
-    for (int i = 0; i < (int) presets.size(); ++i)
-    {
-        const auto& p = presets[(size_t) i];
-        if (f.bank.isNotEmpty() && p.bank != f.bank && ! p.bank.startsWith (f.bank + "/"))
-            continue;
-        const auto type = presetType (i);
-        if (f.type >= 0 && type != f.type)
-            continue;
-        if (f.favouritesOnly && ! isFavourite (i))
-            continue;
-        // Every word must match the name, the bank or the type ("cercle pad", "warm bass").
-        bool match = true;
-        for (auto& w : words)
-            if (! (p.name.containsIgnoreCase (w) || p.bank.containsIgnoreCase (w) || juce::String (PresetTags::typeName (type)).equalsIgnoreCase (w)))
-            {
-                match = false;
-                break;
-            }
-        if (match)
-            rows.push_back (i);
-    }
-    return rows;
+    return PresetTags::filter (presets, browseFilter, [this] (int i) { return presetType (i); }, [this] (int i) { return isFavourite (i); });
 }
 
 void Rev2LinkProcessor::loadRandomPreset()
@@ -892,14 +850,7 @@ void Rev2LinkProcessor::stepPreset (int delta)
         return;
     }
     // Step through what the browser shows; if the filter hides everything, through all of them.
-    auto rows = filteredPresets();
-    if (rows.empty())
-        for (int i = 0; i < (int) presets.size(); ++i)
-            rows.push_back (i);
-    const int n = (int) rows.size();
-    const auto it = std::find (rows.begin(), rows.end(), currentPreset);
-    const int pos = it != rows.end() ? (int) (it - rows.begin()) : (delta > 0 ? -1 : 0);
-    loadPreset (rows[(size_t) ((pos + delta + n * 4) % n)]);
+    loadPreset (PresetTags::step (filteredPresets(), (int) presets.size(), currentPreset, delta));
 }
 
 //==============================================================================
