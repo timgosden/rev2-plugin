@@ -1,0 +1,118 @@
+{
+ "name": "Rev2 Link (soft synth)",
+ "kind": "synth",
+ "rates": [
+  44100,
+  48000,
+  96000,
+  192000
+ ],
+ "synth": {
+  "voices": 16,
+  "low_note": 24,
+  "high_note": 108,
+  "saw_patch": {
+   "__rev2": {}
+  },
+  "det_patch": {
+   "__rev2": {
+    "cutoff": 120,
+    "reso": 40,
+    "fenvamt": 180,
+    "fenvdecay": 60,
+    "aenvrelease": 40
+   }
+  },
+  "soft_patch": {
+   "__rev2": {
+    "cutoff": 70,
+    "aenvrelease": 30
+   }
+  },
+  "click_patch": {
+   "__rev2": {
+    "aenvattack": 0
+   }
+  },
+  "env_patch": {
+   "__rev2": {
+    "aenvattack": 0,
+    "aenvdecay": 70,
+    "aenvsustain": 0
+   }
+  },
+  "filter_patches": {
+   "cutoff 100": {
+    "__rev2": {
+     "osc1shape": 0,
+     "noise": 127,
+     "cutoff": 100
+    }
+   },
+   "cutoff 130": {
+    "__rev2": {
+     "osc1shape": 0,
+     "noise": 127,
+     "cutoff": 130
+    }
+   },
+   "cutoff 150, 2-pole": {
+    "__rev2": {
+     "osc1shape": 0,
+     "noise": 127,
+     "cutoff": 150,
+     "poles": 0
+    }
+   }
+  },
+  "extremes": [
+   {
+    "__rev2": {
+     "reso": 127,
+     "cutoff": 164,
+     "fenvamt": 254,
+     "audiomod": 127
+    }
+   },
+   {
+    "__rev2": {
+     "reso": 127,
+     "cutoff": 0,
+     "noise": 127,
+     "sub": 127,
+     "osc2shape": 4,
+     "mix": 127
+    }
+   },
+   {
+    "__rev2": {
+     "osc1freq": 120,
+     "osc2freq": 120,
+     "osc2shape": 1,
+     "sync": 1,
+     "reso": 100,
+     "cutoff": 164
+    }
+   }
+  ],
+  "cpu_budget_percent": 10,
+  "alias_limits": [
+   -70,
+   -50
+  ]
+ },
+ "not_applicable": {
+  "A1": "linear response is an effect test; see E3 for the filter",
+  "D2": "no bypass path (instrument)",
+  "D7": "no host-automatable parameters (the patch is program data)",
+  "D12": "voices are panned on purpose",
+  "D13": "no M/S mode",
+  "D15": "instrument",
+  "B1": "effect test (see E1)",
+  "C1": "not a compressor",
+  "D4": "stereo instrument by design (voices are panned)"
+ },
+ "pending": {
+  "H3": "Match to Tim's CALIBRATE recordings: waiting on Tim running CALIBRATE with the Rev2"
+ }
+}

@@ -102,6 +102,16 @@ Rev2Engine::Rev2Engine()
 void Rev2Engine::prepare (double sampleRate)
 {
     sr = sampleRate;
+    // Voices run near 176.4/192 kHz whatever the host rate (4x at 44.1/48k, 2x at 88.2/96k,
+    // as is at 176.4/192k), so the filter and oscillators sound the same at every rate.
+    osFactor = sampleRate < 70000.0 ? 4 : sampleRate < 140000.0 ? 2 : 1;
+    osr = osFactor * sampleRate;
+    oversampler = std::make_unique<juce::dsp::Oversampling<float>> (2, (size_t) (osFactor == 4 ? 2 : osFactor == 2 ? 1 : 0),
+                                                                     juce::dsp::Oversampling<float>::filterHalfBandPolyphaseIIR, true, false);
+    oversampler->initProcessing ((size_t) osChunk);
+    hostChunk.setSize (2, osChunk);
+    noiseScale = std::sqrt ((float) osFactor);         // same in-band noise level as at the host rate
+    latency = juce::roundToInt (oversampler->getLatencyInSamples());
     reset();
 }
 
@@ -114,6 +124,10 @@ void Rev2Engine::reset()
     bend = modWheel = pressure = 0.0f;
     sustainPedal = false;
     tickPos = 0;
+    // Same notes in, same audio out: bounces match real time and tests can null.
+    random.setSeed (0x5265763211LL);
+    if (oversampler != nullptr)
+        oversampler->reset();
 }
 
 void Rev2Engine::decodeLayer (Layer& l, const juce::uint8* data, int base) const
@@ -880,7 +894,7 @@ void Rev2Engine::updateVoice (Voice& v)
         const float base = l.oscKey[o] ? v.pitch : 60.0f;
         const float semis = base + (float) (l.oscFreq[o] - 24) + ((float) l.oscFine[o] - 50.0f) / 100.0f
                           + bend * (float) l.bendRange + (v.detuneCents + v.drift[o]) / 100.0f + sum.osc[o];
-        v.inc[o] = juce::jlimit (0.00001f, 0.45f, semitonesToHz (semis) / (float) sr);
+        v.inc[o] = juce::jlimit (0.000005f, 0.45f, semitonesToHz (semis) / (float) osr);
         const float width = (float) l.oscShapeMod[o] / 99.0f + sum.pw[o];
         v.pw[o] = l.oscShape[o] == 4 ? juce::jlimit (0.03f, 0.97f, width) : juce::jlimit (0.0f, 1.0f, width);
     }
@@ -900,8 +914,8 @@ void Rev2Engine::updateVoice (Voice& v)
         // octave below MIDI note 0, so cutoff 24 with key amount 64 plays in tune.
         const float semis = (float) l.cutoff + (v.pitch + 12.0f) * (float) l.keyAmt / 64.0f
                           + fenv * envAmt * 164.0f + sum.cutoff;
-        const float hz = juce::jlimit (4.0f, (float) sr * 0.45f, semitonesToHz (semis - 36.0f));
-        v.gTarget = std::tan (juce::MathConstants<float>::pi * hz / (float) sr);
+        const float hz = juce::jlimit (4.0f, (float) osr * 0.45f, semitonesToHz (semis - 36.0f));
+        v.gTarget = std::tan (juce::MathConstants<float>::pi * hz / (float) osr);
         const float reso = juce::jlimit (0.0f, 1.0f, (float) l.reso / 127.0f + sum.reso);
         // A four-pole ladder starts to self-oscillate at a feedback of 4. The Rev2's manual says its
         // filter self-oscillates in 4-pole mode near the top of the resonance range, and not in 2-pole.
@@ -927,11 +941,13 @@ void Rev2Engine::updateVoice (Voice& v)
     }
 }
 
-void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n)
+void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int untilTick)
 {
     const auto& l = layers[v.layer];
-    const float gStep = (v.gTarget - v.g) / (float) n;
-    const float gainStep = (v.gainTarget - v.gain) / (float) n;
+    // Cutoff and level glide to their targets by the next control tick, the same ramp however
+    // the tick is cut up by MIDI events or host blocks.
+    const float gStep = (v.gTarget - v.g) / (float) untilTick;
+    const float gainStep = (v.gainTarget - v.gain) / (float) untilTick;
     const bool fourPole = l.fourPole;
 
     for (int i = 0; i < n; ++i)
@@ -950,7 +966,9 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n)
         const float o1 = oscillator (l.oscShape[0], v.phase[0], v.inc[0], v.pw[0]);
         const float o2 = oscillator (l.oscShape[1], v.phase[1], v.inc[1], v.pw[1]);
         const float sub = v.subLevel > 0.0f ? (v.subPhase < 0.5f ? 1.0f : -1.0f) * v.subLevel : 0.0f;
-        const float noise = v.noiseLevel > 0.0f ? (random.nextFloat() * 2.0f - 1.0f) * v.noiseLevel : 0.0f;
+        // white noise at the raised rate: most of its power lands above the host's band, so it
+        // is louder here to keep the audible level the same at every rate
+        const float noise = v.noiseLevel > 0.0f ? (random.nextFloat() * 2.0f - 1.0f) * v.noiseLevel * noiseScale : 0.0f;
         const float in = (o1 * v.mixA + o2 * v.mixB + sub + noise) * 0.5f;
 
         // Low-pass ladder (zero-delay feedback, one soft clip in the loop)
@@ -985,38 +1003,57 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n)
 
 void Rev2Engine::render (juce::AudioBuffer<float>& buffer, const juce::MidiBuffer& midi, int numSamples)
 {
-    if (buffer.getNumChannels() < 2)
+    if (buffer.getNumChannels() < 2 || oversampler == nullptr)
         return;
     auto* left = buffer.getWritePointer (0);
     auto* right = buffer.getWritePointer (1);
-    juce::FloatVectorOperations::clear (left, numSamples);
-    juce::FloatVectorOperations::clear (right, numSamples);
 
     // The control rate tick carries over from block to block, so envelopes, LFOs and the
-    // sequencer clock keep exact time whatever the host's block size.
+    // sequencer clock keep exact time whatever the host's block size. MIDI lands on its own
+    // sample: the audio is split at every event.
     auto event = midi.cbegin();
-    for (int pos = 0; pos < numSamples;)
+    for (int chunkStart = 0; chunkStart < numSamples; chunkStart += osChunk)
     {
-        const int n = juce::jmin (tick - tickPos, numSamples - pos);
-        for (; event != midi.cend() && (*event).samplePosition < pos + n; ++event)
-            handleMidi ((*event).getMessage());
+        const int chunk = juce::jmin (osChunk, numSamples - chunkStart);
+        hostChunk.clear();
+        juce::dsp::AudioBlock<float> hostBlock (hostChunk.getArrayOfWritePointers(), 2, (size_t) chunk);
+        auto up = oversampler->processSamplesUp (hostBlock);
+        up.clear();
+        float* upL = up.getChannelPointer (0);
+        float* upR = up.getChannelPointer (1);
 
-        const bool control = tickPos == 0;
-        if (control)
-            advancePlayers (tick);
-        for (auto& v : voices)
+        for (int pos = 0; pos < chunk;)
         {
-            if (! v.active)
-                continue;
+            const int abs = chunkStart + pos;
+            for (; event != midi.cend() && (*event).samplePosition <= abs; ++event)
+                handleMidi ((*event).getMessage());
+            int n = juce::jmin (tick - tickPos, chunk - pos);
+            if (event != midi.cend())
+                n = juce::jmin (n, (*event).samplePosition - abs);
+            n = juce::jmax (1, n);
+
+            const bool control = tickPos == 0;
             if (control)
-                updateVoice (v);
-            if (v.active)
-                renderVoice (v, left + pos, right + pos, n);
+                advancePlayers (tick);
+            for (auto& v : voices)
+            {
+                if (! v.active)
+                    continue;
+                if (control)
+                    updateVoice (v);
+                if (v.active)
+                    renderVoice (v, upL + osFactor * pos, upR + osFactor * pos, osFactor * n, osFactor * (tick - tickPos));
+            }
+            tickPos = (tickPos + n) % tick;
+            pos += n;
+            sampleTime += n;
         }
-        tickPos = (tickPos + n) % tick;
-        pos += n;
-        sampleTime += n;
+        oversampler->processSamplesDown (hostBlock);
+        std::memcpy (left + chunkStart, hostChunk.getReadPointer (0), sizeof (float) * (size_t) chunk);
+        std::memcpy (right + chunkStart, hostChunk.getReadPointer (1), sizeof (float) * (size_t) chunk);
     }
+    for (; event != midi.cend(); ++event)
+        handleMidi ((*event).getMessage());
 
     for (int i = 0; i < numSamples; ++i)
     {
