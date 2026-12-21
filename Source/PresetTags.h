@@ -62,7 +62,7 @@ namespace PresetTags
                 if (const auto t = typeForWord (token); t != untyped)
                     return t;
         for (int i = tokens.size(); --i >= 0;)
-            if (tokens[i].length() >= 3)
+            if (tokens[i].length() >= 3 || (i == tokens.size() - 1 && i > 0))   // "Uplift Ld"
                 if (const auto t = typeForWord (tokens[i].toUpperCase()); t != untyped)
                     return t;
         // Words run together, like "SubBass" or "DreamPad"
