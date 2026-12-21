@@ -61,7 +61,7 @@ namespace
     //   Saw:        sawtooth; Shape Mod adds a step down of 0.6, (1 - width) into the cycle.
     //   Saw + tri:  0.4 saw + 0.76 triangle; with Shape Mod, 0.6 saw + 0.5 triangle and a
     //               step up of 0.25 for the last `width` of the cycle.
-    //   Triangle:   triangle with its low point at the saw's reset, plus a touch of saw; Shape
+    //   Triangle:   triangle with its low point at the saw's reset, peaking a little late; Shape
     //               Mod adds the pulse at its full level (1.19 peak to peak) for the first
     //               `width` of the cycle, still there (thin) at 99.
     //   Pulse:      1.24 peak to peak, high for `width` of the cycle; it thins out to almost
@@ -72,6 +72,13 @@ namespace
         const auto wrap = [] (float p) { return p - std::floor (p); };
         const auto saw = [&] { return 2.0f * phase - 1.0f - polyBlep (phase, inc); };
         const auto tri = [&] { return 1.0f - 4.0f * std::abs (phase - 0.5f); };
+        // The Rev2's triangle peaks a little late (measured 2nd harmonic about -27 dB, with the
+        // upper harmonics still falling as 1/n squared, so not a touch of saw).
+        const auto skewTri = [&]
+        {
+            constexpr float r = 0.5285f;
+            return phase < r ? -1.0f + 2.0f * phase / r : 1.0f - 2.0f * (phase - r) / (1.0f - r);
+        };
         // 1 from `start` for `length` of the cycle, 0 elsewhere, less its average
         const auto rect = [&] (float start, float length)
         {
@@ -84,10 +91,10 @@ namespace
             case 1: return modded ? 0.9f * saw() + 0.6f * rect (0.0f, juce::jmin (0.999f, 1.04f - width)) : saw();
             case 2: return modded ? 0.6f * saw() + 0.5f * tri() + 0.25f * rect (wrap (1.03f - width), width)
                                   : 0.4f * saw() + 0.76f * tri();
-            // Measured: a little even-harmonic lean (2nd harmonic about -27 dB), and at Shape Mod
+            // Measured: a little even-harmonic lean (the late peak), and at Shape Mod
             // 99 a thin pulse is still there (flat harmonics around -25 dB), where the pulse wave
             // itself thins out to nothing.
-            case 3: return 0.97f * tri() + 0.11f * saw() + (width > 0.004f ? 1.19f * rect (0.0f, juce::jmin (width, 0.985f)) : 0.0f);
+            case 3: return 0.97f * skewTri() + (width > 0.004f ? 1.19f * rect (0.0f, juce::jmin (width, 0.985f)) : 0.0f);
             case 4: return 1.24f * rect (0.0f, juce::jlimit (0.004f, 0.99f, width));
             default: return 0.0f;
         }
