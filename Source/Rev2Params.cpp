@@ -13,7 +13,7 @@ static const juce::StringArray arpModes { "Up", "Down", "Up/Down", "Random", "As
 static const juce::StringArray arpRanges { "1 Oct", "2 Oct", "3 Oct" };
 static const juce::StringArray arpRepeats { "None", "1", "2", "3" };
 static const juce::StringArray clockDivides { "1/2", "1/4", "1/8", "1/8 half swing", "1/8 full swing", "1/8 triplet",
-                                              "1/16", "1/16 half swing", "1/16 full swing", "1/16 triplet", "1/32", "1/32 triplet", "1/64 triplet" };
+                                              "1/16", "1/16 half swing", "1/16 full swing", "1/16 triplet", "1/32", "1/32 triplet", "1/64" };
 static const juce::StringArray layerModes { "Normal", "Stack", "Split" };
 static const juce::StringArray panModes { "Alternate", "Fixed" };
 static const juce::StringArray seqTypes { "Gated", "Poly" };

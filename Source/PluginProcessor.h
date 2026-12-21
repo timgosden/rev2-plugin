@@ -109,6 +109,7 @@ public:
     std::atomic<int> soundMode { 0 };
     // The sequencer's Play button (soft synth). Not part of a Rev2 program, so it is kept with the plugin.
     std::atomic<bool> seqPlay { false };
+    void setSeqPlay (bool shouldPlay);   // the soft synth's sequencer, and the Rev2's own Play button
     std::atomic<bool> softSynthActive { false };
 
     // Instrument mode: latency in ms, and the measure helper.

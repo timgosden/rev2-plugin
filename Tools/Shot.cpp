@@ -1,4 +1,5 @@
 // Renders the panel to a PNG with a made-up patch, so the look can be checked without a host.
+#include "../Source/Rev2Variations.h"
 #include "../Source/PluginEditor.h"
 #include "../Source/Rev2Patch.h"
 #include "../Source/Rev2Engine.h"
@@ -124,9 +125,16 @@ int main (int argc, char** argv)
             std::cout << (ok ? "ok   " : "FAIL ") << "gated seq: rest and reset" << std::endl;
             failures += ok ? 0 : 1;
         }
-        expect ("gated seq off without Play", ons (run (gated, false, { 60 }, 256, 1.0)), { 60 });
         {
-            const auto n = ons (run (gated, false, { 60 }, 256, 1.0));
+            // The gated sequencer has no Play button: it runs whenever a note is held.
+            const bool ok = ons (run (gated, false, { 60 }, 256, 1.0)).size() >= 5;
+            std::cout << (ok ? "ok   " : "FAIL ") << "gated seq runs without Play" << std::endl;
+            failures += ok ? 0 : 1;
+        }
+        {
+            auto plain = gated;
+            set (plain, 111, 0);     // no destination: the key just plays
+            const auto n = ons (run (plain, false, { 60 }, 256, 1.0));
             const bool once = n.size() == 1;
             std::cout << (once ? "ok   " : "FAIL ") << "key plays once when nothing is running" << std::endl;
             failures += once ? 0 : 1;
@@ -168,6 +176,7 @@ int main (int argc, char** argv)
         juce::AudioBuffer<float> buffer (2, block);
         const auto& presets = proc.getPresets();
         int played = 0, passThrough = 0, silent = 0, hot = 0, bad = 0;
+        int vintageApplied = 0;
         juce::StringArray silentNames, hotNames, names;
         juce::Array<float> peaks;
         for (int i = 0; i < (int) presets.size(); ++i)
@@ -175,6 +184,15 @@ int main (int argc, char** argv)
             if (names.size() < 10) names.add (presets[(size_t) i].name);
             if (presets[(size_t) i].data.isEmpty()) { ++passThrough; continue; }
             proc.loadPreset (i);
+            if (argc > 3 && juce::String (argv[3]) == "vintage")
+            {
+                // The same bank with the per-voice character variation applied to every program.
+                juce::Random r (i + 1);
+                const auto varied = Rev2Variations::make (proc.getProgram(), 5, r);
+                if (std::memcmp ((const char*) varied.getData() + 140, (const char*) proc.getProgram().getData() + 140, 64) != 0)
+                    ++vintageApplied;
+                proc.setProgram (varied, "vintage");
+            }
             float peak = 0.0f;
             bool finite = true;
             for (int b = 0; b < blocks; ++b)
@@ -202,6 +220,7 @@ int main (int argc, char** argv)
             if (peak > 0.9f)   { ++hot; hotNames.add (presets[(size_t) i].name + " " + juce::String (peak, 2)); }   // into the output limiter
             peaks.add (peak);
         }
+        std::cout << "vintage applied " << vintageApplied << "\n";
         std::cout << "presets " << presets.size() << " played " << played << " passThrough " << passThrough
                   << " silent " << silent << " hot " << hot << " unstable " << bad << std::endl
                   << "peak level, quietest / median / loudest: " << (peaks.sort(), peaks.isEmpty() ? 0.0f : peaks.getFirst()) << " / "

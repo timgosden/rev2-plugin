@@ -76,6 +76,7 @@ private:
         enum Stage { off, delay, attack, decay, sustain, release };
         Stage stage = off;
         float level = 0.0f, time = 0.0f;
+        float knobAdd[3] = {};                 // modulation of attack, decay and release, in knob steps
         void noteOn()  { stage = delay; time = 0.0f; }
         void noteOff() { if (stage != off) stage = release; }
         float advance (const Env&, float dt, bool repeat);
@@ -86,6 +87,7 @@ private:
         bool active = false, held = false, sustained = false;
         int layer = 0, note = 60, index = 0;
         float velocity = 1.0f, detuneCents = 0.0f, pan = 0.0f;
+        float seq[4] = {};                     // gated sequencer values this voice took at its key press (Key Step)
         juce::uint32 age = 0;
         float pitch = 60.0f, glideFrom = 60.0f;        // in semitones
         float phase[2] = {}, subPhase = 0.0f;
