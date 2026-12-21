@@ -89,7 +89,8 @@ private:
     struct Voice
     {
         bool active = false, held = false, sustained = false;
-        float leakLp = 0.0f;
+        float leakLp = 0.0f, amLp = 0.0f;
+        bool warm = false;   // its filter holds a live signal (see startVoice)
         int layer = 0, note = 60, index = 0;
         float velocity = 1.0f, detuneCents = 0.0f, pan = 0.0f;
         float seq[4] = {};                     // gated sequencer values this voice took at its key press (Key Step)
@@ -141,6 +142,7 @@ private:
     void updateEffects();
     int latency = 0, osFactor = 2;
     float noiseScale = 1.0f;
+    float amLpCoeff = 1.0f;
     Layer layers[2] {};
     int layerMode = 0, splitPoint = 60;
     bool hasProgram = false;

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(Rev2Link VERSION 0.6.5)   # keep in step with Source/Version.h
+project(Rev2Link VERSION 0.6.6)   # keep in step with Source/Version.h
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

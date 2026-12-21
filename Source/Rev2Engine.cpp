@@ -153,6 +153,7 @@ void Rev2Engine::prepare (double sampleRate)
     effects[bus].prepare (sampleRate, osFactor);
     }
     noiseScale = std::sqrt ((float) osFactor);         // same in-band noise level as at the host rate
+    amLpCoeff = 1.0f - std::exp (-6.2832f * 800.0f / (float) osr);
     latency = juce::roundToInt (oversampler[0]->getLatencyInSamples());
     reset();
 }
@@ -381,16 +382,19 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
         }
         v.driftStarted = true;
     }
-    for (int o = 0; o < 2; ++o)
-        if (l.oscReset[o] || ! wasActive)
-            v.phase[o] = l.oscReset[o] ? 0.0f : random.nextFloat();
     if (! wasActive)
     {
-        v.s[0] = v.s[1] = v.s[2] = v.s[3] = 0.0f;
+        // On the Rev2 a voice's oscillators and filter run all the time: only its VCA closes.
+        // So the filter keeps whatever it held when the voice fell silent, and the VCA opens
+        // onto a live signal: that is the click at the start of every note, even from silence
+        // (measured on Tim's layer A print: 30 dB over the note's own top end for 2 ms).
         v.gain = 0.0f;
         v.fenv.level = v.aenv.level = v.env3.level = 0.0f;
-        v.lastOut = 0.0f;
+        for (int o = 0; o < 2; ++o)
+            v.phase[o] = random.nextFloat();
     }
+    const bool cold = ! v.warm;
+    v.warm = true;
     v.fenv.noteOn();  v.aenv.noteOn();  v.env3.noteOn();
     // A key press nudges the filter, which is enough to start it self-oscillating when nothing is
     // fed into it. No noise is added to the signal.
@@ -404,6 +408,21 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
             v.lfoPhase[i] = random.nextFloat();
     updateVoice (v);
     v.g = v.gTarget;
+    if (cold)
+    {
+        // A voice that has not sounded since the patch loaded: let its oscillators and filter
+        // run for a few milliseconds behind the closed VCA first.
+        const float gain = v.gain, gainTarget = v.gainTarget;
+        v.gain = v.gainTarget = 0.0f;
+        float scratch[2][256] = {};
+        for (int done = 0, total = (int) (0.008 * osr); done < total; done += 256)
+            renderVoice (v, scratch[0], scratch[1], 256, 256);
+        v.gain = gain;  v.gainTarget = gainTarget;
+        v.g = v.gTarget;
+    }
+    for (int o = 0; o < 2; ++o)
+        if (l.oscReset[o])
+            v.phase[o] = 0.0f;
 }
 
 bool Rev2Engine::layerPlays (int layer, int note) const
@@ -1044,8 +1063,19 @@ void Rev2Engine::updateVoice (Voice& v)
     // Measured: oscillator 1 fades a little faster than a straight line, the sub oscillator
     // is linear and quiet (a quarter of the saw at full), and noise comes up in an S curve
     // (almost nothing at 32, most of the way by 64).
-    v.mixA = std::pow (1.0f - mix, 1.2f);
-    v.mixB = mix;
+    // Redone from the same recordings, level by level (deep dive, 21 Dec): the two oscillators
+    // do not cross-fade in straight lines. At the middle of the knob oscillator 2 is already at
+    // two thirds of its full level (the straight line had the pair 3 dB too quiet there, which
+    // is what left Sitcom Piano's layer B, Osc Mix 65, 3 dB under the Rev2).
+    {
+        static const float gainA[] = { 1.0f, 0.776f, 0.46f, 0.156f, 0.0f };
+        static const float gainB[] = { 0.0f, 0.18f, 0.66f, 0.82f, 1.0f };
+        const float pos = mix * 4.0f;
+        const int i = juce::jmin (3, (int) pos);
+        const float f = pos - (float) i;
+        v.mixA = gainA[i] + (gainA[i + 1] - gainA[i]) * f;
+        v.mixB = gainB[i] + (gainB[i + 1] - gainB[i]) * f;
+    }
     v.subLevel = 0.25f * juce::jlimit (0.0f, 1.0f, (float) l.sub / 127.0f + sum.sub);
     {
         const float n = juce::jlimit (0.0f, 1.0f, (float) l.noise / 127.0f + sum.noise) * 127.0f;
@@ -1094,7 +1124,10 @@ void Rev2Engine::updateVoice (Voice& v)
         // CALIBRATE audio mod steps fit best at 1.5 x the square root of the knob, but Tim's two
         // Sitcom Piano A/B pairs put the real patch between the old guess and that: 1.15 sits
         // between them (December 2026).
-        v.audioModDepth = 1.15f * std::sqrt (v.audioMod);
+// Depth law refit on round 3, cycle by cycle against the Rev2's wave shape (plain patch,
+        // 2-pole and 4-pole, triangle and saw) and on layer B's spectrum, and on layer A (4-pole, round 2): 1.5 x amount^1.1.
+        // The square root rose too fast: amounts of 20 and 40 came out 7 to 10 dB too bright.
+        v.audioModDepth = 1.5f * std::pow (v.audioMod, 1.1f);
     }
 
     // Amp and pan
@@ -1181,7 +1214,13 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
         // wave (measured, round 3: with a saw or the triangle's thin pulse as the source, the
         // other polarity came out 10 dB too dark; a plain triangle cannot tell the two apart).
         if (v.audioMod > 0.0f)
-            g = juce::jlimit (0.0005f, 3.0f, g * juce::jmax (0.02f, 1.0f - o1 * v.audioModDepth));
+        {
+            // The path from osc 1 to the cutoff is band-limited (round 3: with osc 1's thin
+            // pulse as the source, full bandwidth left layer B 4 to 10 dB too bright from 3 kHz
+            // up; about 800 Hz brings it within 4 dB).
+            v.amLp += amLpCoeff * (o1 - v.amLp);
+            g = juce::jlimit (0.0005f, 3.0f, g * juce::jmax (0.02f, 1.0f - v.amLp * v.audioModDepth));
+        }
         const float a = 1.0f / (1.0f + g), G = g * a;
         const float S = fourPole ? a * (G * G * G * v.s[0] + G * G * v.s[1] + G * v.s[2] + v.s[3])
                                  : a * (G * v.s[0] + v.s[1]);
