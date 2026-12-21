@@ -714,19 +714,139 @@ void Rev2LinkProcessor::setPresetFolder (const juce::File& folder)
     rescanPresets();
 }
 
+// A guess from the patch when the name says nothing: arp on, slow attack, or a short
+// decay with no sustain.
+static int guessTypeFromProgram (const juce::MemoryBlock& data)
+{
+    if ((int) data.getSize() < Rev2Params::dataSize)
+        return PresetTags::untyped;
+    auto at = [&data] (const char* id)
+    {
+        auto* d = Rev2Params::find (id);
+        return d != nullptr ? (int) static_cast<const juce::uint8*> (data.getData())[d->offset] : 0;
+    };
+    if (at ("arp") != 0)                                  return PresetTags::arp;
+    if (at ("aenvattack") >= 45)                          return PresetTags::pad;
+    if (at ("aenvsustain") < 8 && at ("aenvdecay") < 75)  return PresetTags::pluck;
+    return PresetTags::untyped;
+}
+
 void Rev2LinkProcessor::rescanPresets()
 {
+    // Keep the preset being played selected if it's still there.
+    const auto currentKey = juce::isPositiveAndBelow (currentPreset, (int) presets.size()) ? presets[(size_t) currentPreset].tagKey() : juce::String();
     presets.clear();
     currentPreset = -1;
     const auto folder = getPresetFolder();
+    tags.load (folder);
     if (folder.isDirectory())
     {
         auto files = folder.findChildFiles (juce::File::findFiles, true, "*.syx");
-        files.sort();
+        // Banks in the folder itself first, then each subfolder in turn.
+        std::sort (files.begin(), files.end(), [&folder] (const juce::File& a, const juce::File& b)
+        {
+            const auto ra = a.getRelativePathFrom (folder), rb = b.getRelativePathFrom (folder);
+            const bool topA = ! ra.containsChar (juce::File::getSeparatorChar()), topB = ! rb.containsChar (juce::File::getSeparatorChar());
+            if (topA != topB)
+                return topA;
+            return ra.compareNatural (rb) < 0;
+        });
         for (auto& f : files)
+        {
+            const auto first = presets.size();
             parseSyxFile (f, presets);
+            const auto bank = f.getRelativePathFrom (folder).upToLastOccurrenceOf (".", false, false).replaceCharacter ('\\', '/');
+            for (auto i = first; i < presets.size(); ++i)
+            {
+                auto& p = presets[i];
+                p.bank = bank;
+                p.guessedType = PresetTags::guessFromName (p.name);
+                if (p.guessedType == PresetTags::untyped)
+                    p.guessedType = guessTypeFromProgram (p.data);
+                if (currentKey.isNotEmpty() && currentPreset < 0 && p.tagKey() == currentKey)
+                    currentPreset = (int) i;
+            }
+        }
     }
     sendChangeMessage();
+}
+
+int Rev2LinkProcessor::presetType (int index) const
+{
+    if (! juce::isPositiveAndBelow (index, (int) presets.size()))
+        return PresetTags::untyped;
+    const auto& p = presets[(size_t) index];
+    const auto own = tags.typeFor (p.tagKey());
+    return own >= 0 ? own : p.guessedType;
+}
+
+bool Rev2LinkProcessor::isFavourite (int index) const
+{
+    return juce::isPositiveAndBelow (index, (int) presets.size()) && tags.isFavourite (presets[(size_t) index].tagKey());
+}
+
+void Rev2LinkProcessor::setPresetType (int index, int type)
+{
+    if (juce::isPositiveAndBelow (index, (int) presets.size()))
+        tags.setType (presets[(size_t) index].tagKey(), type == presets[(size_t) index].guessedType ? -1 : type);
+}
+
+void Rev2LinkProcessor::setFavourite (int index, bool on)
+{
+    if (juce::isPositiveAndBelow (index, (int) presets.size()))
+        tags.setFavourite (presets[(size_t) index].tagKey(), on);
+}
+
+juce::StringArray Rev2LinkProcessor::getBanks() const
+{
+    juce::StringArray banks;
+    for (auto& p : presets)
+        if (banks.isEmpty() || banks[banks.size() - 1] != p.bank)
+            banks.addIfNotAlreadyThere (p.bank);
+    return banks;
+}
+
+std::vector<int> Rev2LinkProcessor::filteredPresets() const
+{
+    std::vector<int> rows;
+    const auto& f = browseFilter;
+    const auto search = f.search.trim();
+    juce::StringArray words;
+    words.addTokens (search, " ", "\"");
+    words.removeEmptyStrings();
+    for (int i = 0; i < (int) presets.size(); ++i)
+    {
+        const auto& p = presets[(size_t) i];
+        if (f.bank.isNotEmpty() && p.bank != f.bank && ! p.bank.startsWith (f.bank + "/"))
+            continue;
+        const auto type = presetType (i);
+        if (f.type >= 0 && type != f.type)
+            continue;
+        if (f.favouritesOnly && ! isFavourite (i))
+            continue;
+        // Every word must match the name, the bank or the type ("cercle pad", "warm bass").
+        bool match = true;
+        for (auto& w : words)
+            if (! (p.name.containsIgnoreCase (w) || p.bank.containsIgnoreCase (w) || juce::String (PresetTags::typeName (type)).equalsIgnoreCase (w)))
+            {
+                match = false;
+                break;
+            }
+        if (match)
+            rows.push_back (i);
+    }
+    return rows;
+}
+
+void Rev2LinkProcessor::loadRandomPreset()
+{
+    const auto rows = filteredPresets();
+    if (rows.empty())
+        return;
+    auto pick = rows[(size_t) random.nextInt ((int) rows.size())];
+    if (pick == currentPreset && rows.size() > 1)
+        pick = rows[(size_t) random.nextInt ((int) rows.size())];
+    loadPreset (pick);
 }
 
 void Rev2LinkProcessor::loadPreset (int index)
@@ -771,8 +891,15 @@ void Rev2LinkProcessor::stepPreset (int delta)
         setStatus ("No presets yet. Open PRESETS and choose a folder of .syx files.");
         return;
     }
-    const int n = (int) presets.size();
-    loadPreset (((currentPreset < 0 ? (delta > 0 ? -1 : 0) : currentPreset) + delta + n) % n);
+    // Step through what the browser shows; if the filter hides everything, through all of them.
+    auto rows = filteredPresets();
+    if (rows.empty())
+        for (int i = 0; i < (int) presets.size(); ++i)
+            rows.push_back (i);
+    const int n = (int) rows.size();
+    const auto it = std::find (rows.begin(), rows.end(), currentPreset);
+    const int pos = it != rows.end() ? (int) (it - rows.begin()) : (delta > 0 ? -1 : 0);
+    loadPreset (rows[(size_t) ((pos + delta + n * 4) % n)]);
 }
 
 //==============================================================================

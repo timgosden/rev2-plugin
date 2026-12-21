@@ -297,6 +297,14 @@ int main (int argc, char** argv)
         panel.showVaryForScreenshot();
     if (argc > 2 && juce::String (argv[2]) == "steps")
         panel.showStepsForScreenshot();
+    if (argc > 3 && juce::String (argv[2]) == "presets")
+    {
+        proc.setPresetFolder (juce::File (argv[3]));
+        PresetTags::Filter f;
+        if (argc > 4) f.type = PresetTags::typeFromName (argv[4]);
+        proc.setBrowseFilter (f);
+        panel.showPresetsForScreenshot();
+    }
     const auto image = panel.createComponentSnapshot (panel.getLocalBounds(), false, 2.0f);
     juce::File out (juce::File::getCurrentWorkingDirectory().getChildFile (argc > 1 ? argv[1] : "panel.png"));
     out.deleteFile();

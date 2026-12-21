@@ -243,38 +243,68 @@ public:
 };
 
 //==============================================================================
-// Preset list: every program found in the chosen folder. Click or arrow keys to audition.
+// Preset list: every program found in the chosen folder and its subfolders. Click or
+// arrow keys to audition. Filter by sound type, bank, favourites or words; the panel's
+// < > buttons then step through the same list. Right-click a preset to set its type.
 class PresetBrowser : public Overlay,
                       private juce::ListBoxModel
 {
 public:
     explicit PresetBrowser (Rev2Panel& p)
-        : Overlay (p, "PRESETS", juce::Rectangle<int> (620, 560).withCentre ({ Rev2Panel::panelWidth / 2, Rev2Panel::panelHeight / 2 }))
+        : Overlay (p, "PRESETS", juce::Rectangle<int> (780, 650).withCentre ({ Rev2Panel::panelWidth / 2, Rev2Panel::panelHeight / 2 })),
+          typeBar ({ lcdText, dimLegend, led.withAlpha (0.85f), frame, lcdBack }, [] (float size) { return Rev2Look::legendFont (size); })
     {
         auto inner = box.reduced (16).withTrimmedTop (22);
         auto top = inner.removeFromTop (26);
         folderButton.setBounds (top.removeFromLeft (120));
         top.removeFromLeft (8);
-        copyButton.setBounds (top.removeFromLeft (130));
+        rescanButton.setBounds (top.removeFromLeft (80));
         top.removeFromLeft (8);
+        copyButton.setBounds (top.removeFromLeft (130));
         saveButton.setBounds (top.removeFromRight (120));
-        top.removeFromRight (8);
-        search.setBounds (top);
+        inner.removeFromTop (8);
+
+        auto second = inner.removeFromTop (26);
+        randomButton.setBounds (second.removeFromRight (90));
+        second.removeFromRight (8);
+        bankBox.setBounds (second.removeFromRight (260));
+        second.removeFromRight (8);
+        search.setBounds (second);
+        inner.removeFromTop (8);
+
+        typeBar.setBounds (inner.removeFromTop (38));
         inner.removeFromTop (6);
-        folderLabel.setBounds (inner.removeFromTop (18));
+        auto info = inner.removeFromTop (18);
+        countLabel.setBounds (info.removeFromRight (160));
+        folderLabel.setBounds (info);
         inner.removeFromTop (6);
         list.setBounds (inner);
 
-        search.setTextToShowWhenEmpty ("Search", dimLegend);
+        search.setTextToShowWhenEmpty ("Search names, banks or types", dimLegend);
         search.setFont (Rev2Look::legendFont (12.0f));
         search.setColour (juce::TextEditor::backgroundColourId, lcdBack);
         search.setColour (juce::TextEditor::textColourId, lcdText);
         search.setColour (juce::TextEditor::outlineColourId, frame);
         search.setColour (juce::TextEditor::focusedOutlineColourId, legend.withAlpha (0.6f));
-        search.onTextChange = [this] { rebuild(); };
+        search.setText (panel.processor.getBrowseFilter().search, juce::dontSendNotification);
+        search.onTextChange = [this] { updateFilter(); };
+        search.onReturnKey = [this] { list.grabKeyboardFocus(); };
 
-        folderLabel.setFont (Rev2Look::legendFont (10.0f));
-        folderLabel.setColour (juce::Label::textColourId, dimLegend);
+        bankBox.setColour (juce::ComboBox::backgroundColourId, lcdBack);
+        bankBox.setColour (juce::ComboBox::outlineColourId, frame);
+        bankBox.setColour (juce::ComboBox::arrowColourId, dimLegend);
+        bankBox.onChange = [this] { updateFilter(); };
+
+        typeBar.type = panel.processor.getBrowseFilter().type;
+        typeBar.favouritesOnly = panel.processor.getBrowseFilter().favouritesOnly;
+        typeBar.onChange = [this] { updateFilter(); };
+
+        for (auto* l : { &folderLabel, &countLabel })
+        {
+            l->setFont (Rev2Look::legendFont (10.0f));
+            l->setColour (juce::Label::textColourId, dimLegend);
+        }
+        countLabel.setJustificationType (juce::Justification::centredRight);
 
         list.setModel (this);
         list.setRowHeight (24);
@@ -283,7 +313,9 @@ public:
         list.setOutlineThickness (1);
 
         folderButton.onClick = [this] { chooseFolder(); };
+        rescanButton.onClick = [this] { panel.processor.rescanPresets(); };
         copyButton.onClick = [this] { panel.processor.toggleCopyFromSynth(); };
+        randomButton.onClick = [this] { panel.processor.loadRandomPreset(); };
         saveButton.onClick = [this]
         {
             const auto result = panel.processor.saveCurrentToFolder();
@@ -291,55 +323,189 @@ public:
                 panel.showValue ("Save", result.getErrorMessage());
         };
 
-        for (juce::Component* c : std::initializer_list<juce::Component*> { &folderButton, &copyButton, &saveButton, &search, &folderLabel, &list })
+        for (juce::Component* c : std::initializer_list<juce::Component*> { &folderButton, &rescanButton, &copyButton, &saveButton, &search, &bankBox,
+                                                                           &randomButton, &typeBar, &folderLabel, &countLabel, &list })
             addAndMakeVisible (c);
 
-        if (panel.processor.getPresets().empty())
-            panel.processor.rescanPresets();
+        // Look again every time it opens, so banks added since (like From Diva) show up.
+        panel.processor.rescanPresets();
         rebuild();
     }
 
     void rebuild()
     {
-        const auto folder = panel.processor.getPresetFolder();
+        auto& proc = panel.processor;
+        const auto folder = proc.getPresetFolder();
         folderLabel.setText (folder.isDirectory() ? folder.getFullPathName()
                                                   : "Choose a folder containing .syx preset files", juce::dontSendNotification);
-        rows.clear();
-        const auto& presets = panel.processor.getPresets();
-        const auto filter = search.getText().trim();
-        for (int i = 0; i < (int) presets.size(); ++i)
-            if (filter.isEmpty() || presets[(size_t) i].name.containsIgnoreCase (filter) || presets[(size_t) i].source.containsIgnoreCase (filter))
-                rows.add (i);
+        refreshBanks();
+
+        // Counts for the type buttons follow the bank and search, not the type itself.
+        auto f = proc.getBrowseFilter();
+        auto any = f;
+        any.type = -1;
+        any.favouritesOnly = false;
+        proc.setBrowseFilter (any);
+        const auto all = proc.filteredPresets();
+        typeBar.counts.fill (0);
+        typeBar.favouriteCount = 0;
+        typeBar.total = (int) all.size();
+        for (auto i : all)
+        {
+            ++typeBar.counts[(size_t) proc.presetType (i)];
+            if (proc.isFavourite (i))
+                ++typeBar.favouriteCount;
+        }
+        proc.setBrowseFilter (f);
+        typeBar.repaint();
+
+        rows = proc.filteredPresets();
+        countLabel.setText (juce::String ((int) rows.size()) + " of " + juce::String ((int) proc.getPresets().size()) + " presets", juce::dontSendNotification);
         list.updateContent();
-        list.selectRow (rows.indexOf (panel.processor.getCurrentPreset()), true, false);
+        const auto it = std::find (rows.begin(), rows.end(), proc.getCurrentPreset());
+        if (it != rows.end())
+        {
+            const int row = (int) (it - rows.begin());
+            list.selectRow (row, true, false);
+        }
+        else
+            list.deselectAllRows();
         list.repaint();
     }
 
 private:
-    int getNumRows() override { return rows.size(); }
+    void updateFilter()
+    {
+        PresetTags::Filter f;
+        f.search = search.getText();
+        f.bank = bankFor (bankBox.getSelectedId());
+        f.type = typeBar.type;
+        f.favouritesOnly = typeBar.favouritesOnly;
+        panel.processor.setBrowseFilter (f);
+        rebuild();
+    }
+
+    // Bank menu: all banks, the loose banks, then each subfolder with "all of it" and its banks.
+    void refreshBanks()
+    {
+        const auto banks = panel.processor.getBanks();
+        if (banks == shownBanks && bankBox.getNumItems() > 0)
+            return;
+        shownBanks = banks;
+        bankIds.clear();
+        bankBox.clear (juce::dontSendNotification);
+        bankBox.addItem ("All banks", 1);
+        bankIds.add ({});
+        juce::String lastFolder;
+        for (auto& b : banks)
+        {
+            const auto folderName = b.containsChar ('/') ? b.upToLastOccurrenceOf ("/", false, false) : juce::String();
+            if (folderName != lastFolder && folderName.isNotEmpty())
+            {
+                bankBox.addSectionHeading (folderName);
+                bankIds.add (folderName);
+                bankBox.addItem ("All of " + folderName, bankIds.size());
+            }
+            lastFolder = folderName;
+            bankIds.add (b);
+            bankBox.addItem (b.fromLastOccurrenceOf ("/", false, false), bankIds.size());
+        }
+        const auto wanted = panel.processor.getBrowseFilter().bank;
+        const auto idx = bankIds.indexOf (wanted);
+        bankBox.setSelectedId (idx >= 0 ? idx + 1 : 1, juce::dontSendNotification);
+        if (idx < 0 && wanted.isNotEmpty())
+        {
+            auto f = panel.processor.getBrowseFilter();
+            f.bank = {};
+            panel.processor.setBrowseFilter (f);
+        }
+    }
+
+    juce::String bankFor (int id) const { return juce::isPositiveAndBelow (id - 1, bankIds.size()) ? bankIds[id - 1] : juce::String(); }
+
+    int getNumRows() override { return (int) rows.size(); }
+
+    static constexpr int starWidth = 26;
 
     void paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected) override
     {
-        if (! juce::isPositiveAndBelow (row, rows.size()))
+        if (! juce::isPositiveAndBelow (row, (int) rows.size()))
             return;
-        const auto& p = panel.processor.getPresets()[(size_t) rows[row]];
+        auto& proc = panel.processor;
+        const auto index = rows[(size_t) row];
+        const auto& p = proc.getPresets()[(size_t) index];
         if (selected)
         {
             g.setColour (led.withAlpha (0.85f));
             g.fillRect (0, 0, w, h);
         }
+        const bool fav = proc.isFavourite (index);
+        g.setColour (fav ? (selected ? juce::Colours::white : led) : (selected ? juce::Colours::white.withAlpha (0.5f) : dimLegend.withAlpha (0.45f)));
+        g.setFont (juce::Font (juce::FontOptions (15.0f)));
+        g.drawText (juce::String (juce::CharPointer_UTF8 (fav ? "\xe2\x98\x85" : "\xe2\x98\x86")), 0, 0, starWidth, h, juce::Justification::centred);
+
         g.setColour (selected ? juce::Colours::white : lcdText);
         g.setFont (Rev2Look::legendFont (12.0f));
-        g.drawText (p.name, 10, 0, w / 2, h, juce::Justification::centredLeft);
+        g.drawText (p.name, starWidth + 2, 0, w / 2 - starWidth, h, juce::Justification::centredLeft);
+
+        const auto type = proc.presetType (index);
+        auto badge = juce::Rectangle<int> (w / 2 + 8, 4, 54, h - 8);
+        if (type != PresetTags::untyped)
+        {
+            g.setColour (selected ? juce::Colours::white.withAlpha (0.25f) : frame);
+            g.fillRoundedRectangle (badge.toFloat(), 3.0f);
+            g.setColour (selected ? juce::Colours::white : lcdText.withAlpha (0.85f));
+            g.setFont (Rev2Look::legendFont (9.0f));
+            g.drawText (PresetTags::typeName (type), badge, juce::Justification::centred);
+        }
         g.setColour (selected ? juce::Colours::white.withAlpha (0.8f) : dimLegend);
         g.setFont (Rev2Look::legendFont (10.0f));
-        g.drawText (p.source, w / 2, 0, w / 2 - 10, h, juce::Justification::centredRight);
+        g.drawText (p.source, badge.getRight() + 8, 0, w - badge.getRight() - 18, h, juce::Justification::centredRight);
+    }
+
+    void listBoxItemClicked (int row, const juce::MouseEvent& e) override
+    {
+        if (! juce::isPositiveAndBelow (row, (int) rows.size()))
+            return;
+        const auto index = rows[(size_t) row];
+        auto& proc = panel.processor;
+        if (e.mods.isPopupMenu())
+        {
+            juce::PopupMenu menu;
+            menu.addItem (1, proc.isFavourite (index) ? "Remove from favourites" : "Add to favourites");
+            menu.addSeparator();
+            menu.addSectionHeader ("Sound type");
+            const auto current = proc.presetType (index);
+            for (int t = 1; t <= PresetTags::numTypes; ++t)
+            {
+                const int type = t % PresetTags::numTypes; // OTHER last
+                menu.addItem (100 + type, PresetTags::typeName (type), true, current == type);
+            }
+            menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&list).withMousePosition(),
+                                [safe = juce::Component::SafePointer<PresetBrowser> (this), index] (int result)
+                                {
+                                    if (safe == nullptr || result == 0)
+                                        return;
+                                    auto& pr = safe->panel.processor;
+                                    if (result == 1)
+                                        pr.setFavourite (index, ! pr.isFavourite (index));
+                                    else
+                                        pr.setPresetType (index, result - 100);
+                                    safe->rebuild();
+                                });
+            return;
+        }
+        if (e.x < starWidth)
+        {
+            proc.setFavourite (index, ! proc.isFavourite (index));
+            rebuild();
+        }
     }
 
     void selectedRowsChanged (int row) override
     {
-        if (juce::isPositiveAndBelow (row, rows.size()) && rows[row] != panel.processor.getCurrentPreset())
-            panel.processor.loadPreset (rows[row]);
+        if (juce::isPositiveAndBelow (row, (int) rows.size()) && rows[(size_t) row] != panel.processor.getCurrentPreset())
+            panel.processor.loadPreset (rows[(size_t) row]);
     }
 
     void chooseFolder()
@@ -356,11 +522,15 @@ private:
                               });
     }
 
-    juce::TextButton folderButton { "CHOOSE FOLDER" }, copyButton { "COPY FROM SYNTH" }, saveButton { "SAVE CURRENT" };
+    juce::TextButton folderButton { "CHOOSE FOLDER" }, rescanButton { "RESCAN" }, copyButton { "COPY FROM SYNTH" },
+                     saveButton { "SAVE CURRENT" }, randomButton { "RANDOM" };
     juce::TextEditor search;
-    juce::Label folderLabel;
+    juce::ComboBox bankBox;
+    PresetTags::TypeBar typeBar;
+    juce::Label folderLabel, countLabel;
     juce::ListBox list;
-    juce::Array<int> rows;
+    std::vector<int> rows;
+    juce::StringArray shownBanks, bankIds;
     std::unique_ptr<juce::FileChooser> chooser;
 };
 

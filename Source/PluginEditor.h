@@ -32,6 +32,7 @@ public:
     void closeOverlays();
     void showVaryForScreenshot() { varyButton.onClick(); }
     void showStepsForScreenshot() { stepsButton.onClick(); }
+    void showPresetsForScreenshot() { presetsButton.onClick(); }
     void showSetupForScreenshot() { refreshAudioChoices(); setupOverlay->setVisible (true); setupOverlay->toFront (false); }
 
 private:
