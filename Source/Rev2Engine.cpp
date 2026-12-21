@@ -106,12 +106,16 @@ void Rev2Engine::prepare (double sampleRate)
     // as is at 176.4/192k), so the filter and oscillators sound the same at every rate.
     osFactor = sampleRate < 70000.0 ? 4 : sampleRate < 140000.0 ? 2 : 1;
     osr = osFactor * sampleRate;
-    oversampler = std::make_unique<juce::dsp::Oversampling<float>> (2, (size_t) (osFactor == 4 ? 2 : osFactor == 2 ? 1 : 0),
+    for (int bus = 0; bus < 2; ++bus)
+    {
+    oversampler[bus] = std::make_unique<juce::dsp::Oversampling<float>> (2, (size_t) (osFactor == 4 ? 2 : osFactor == 2 ? 1 : 0),
                                                                      juce::dsp::Oversampling<float>::filterHalfBandPolyphaseIIR, true, false);
-    oversampler->initProcessing ((size_t) osChunk);
-    hostChunk.setSize (2, osChunk);
+    oversampler[bus]->initProcessing ((size_t) osChunk);
+    hostChunk[bus].setSize (2, osChunk);
+    effects[bus].prepare (sampleRate, osFactor);
+    }
     noiseScale = std::sqrt ((float) osFactor);         // same in-band noise level as at the host rate
-    latency = juce::roundToInt (oversampler->getLatencyInSamples());
+    latency = juce::roundToInt (oversampler[0]->getLatencyInSamples());
     reset();
 }
 
@@ -126,8 +130,13 @@ void Rev2Engine::reset()
     tickPos = 0;
     // Same notes in, same audio out: bounces match real time and tests can null.
     random.setSeed (0x5265763211LL);
-    if (oversampler != nullptr)
-        oversampler->reset();
+    for (int bus = 0; bus < 2; ++bus)
+    {
+        if (oversampler[bus] != nullptr)
+            oversampler[bus]->reset();
+        effects[bus].reset();
+        for (auto& m : fxMod[bus]) m = 0.0f;
+    }
 }
 
 void Rev2Engine::decodeLayer (Layer& l, const juce::uint8* data, int base) const
@@ -178,6 +187,8 @@ void Rev2Engine::decodeLayer (Layer& l, const juce::uint8* data, int base) const
     l.clockDiv = data[base + 131];    l.arpMode = data[base + 132];   l.arpRange = data[base + 133];
     l.arpRepeats = data[base + 134];  l.arpOn = data[base + 136] != 0;
     l.seqMode = data[base + 138];     l.seqType = data[base + 139];
+    l.fxType = data[base + 115];      l.fxOn = data[base + 116] != 0;  l.fxMix = data[base + 117];
+    l.fxP1 = data[base + 118];        l.fxP2 = data[base + 119];       l.fxSync = data[base + 120] != 0;
     for (int t = 0; t < 4; ++t)
     {
         l.gatedDest[t] = data[base + 111 + t];
@@ -280,6 +291,7 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
         v.seq[t] = players[layer].seqValue[t];
     v.layer = layer;  v.note = note;  v.velocity = velocity;  v.detuneCents = detune;  v.index = index;
     v.age = ++clock;
+    newestAge[layer] = v.age;
     v.glideFrom = l.glideOn ? lastPitch[layer] : (float) note;
     v.pitch = v.glideFrom;
     // Pan spread, from the guide: every other voice goes the other way, each by a different amount.
@@ -758,6 +770,7 @@ void Rev2Engine::updateVoice (Voice& v)
         float osc[2] = {}, mix = 0, noise = 0, sub = 0, pw[2] = {}, cutoff = 0, reso = 0, audioMod = 0, vca = 0, pan = 0;
         float lfoFreq[4] = {}, lfoAmt[4] = {}, fenvAmt = 0, aenvAmt = 0, env3Amt = 0;
         float envTime[3][3] = {};              // [filter, amp, env 3][attack, decay, release]
+        float fx[3] = {};                      // FX mix, param 1, param 2
     } sum;
 
     // Pitch depth, measured on a real Rev2 (presetpatch.com): an LFO amount of 8 is one
@@ -799,6 +812,7 @@ void Rev2Engine::updateVoice (Voice& v)
             case 32: case 36: case 40:
                 for (auto& e : sum.envTime) e[(dest - 29) / 4] -= x * 127.0f;
                 break;
+            case 50: case 51: case 52: sum.fx[dest - 50] += x; break;
             default: break;
         }
     };
@@ -875,6 +889,10 @@ void Rev2Engine::updateVoice (Voice& v)
         v.lfoFreqMul[i] = std::pow (2.0f, sum.lfoFreq[i] * 4.0f);
         v.lfoAmtAdd[i] = sum.lfoAmt[i];
     }
+    // The effect belongs to the layer, not to a voice: it follows the newest voice's modulation.
+    if (v.age == newestAge[v.layer])
+        for (int i = 0; i < 3; ++i)
+            fxMod[v.layer][i] = sum.fx[i];
 
     // Pitch
     if (l.glideOn)
@@ -1001,9 +1019,35 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
         v.s[0] = v.s[1] = v.s[2] = v.s[3] = 0.0f;
 }
 
+void Rev2Engine::updateEffects()
+{
+    for (int layer = 0; layer < 2; ++layer)
+    {
+        const auto& l = layers[layer];
+        const auto& p = players[layer];
+        if (p.numKeys > 0)
+        {
+            int lowest = 127;
+            for (int i = 0; i < p.numKeys; ++i)
+                lowest = juce::jmin (lowest, p.keyNote[i]);
+            lowestHz[layer] = 440.0f * std::pow (2.0f, ((float) lowest - 69.0f) / 12.0f);
+        }
+        Rev2Effects::Settings s;
+        s.on = hasProgram && l.fxOn;
+        s.type = l.fxType;
+        s.sync = l.fxSync;
+        s.mix = juce::jlimit (0.0f, 127.0f, (float) l.fxMix + fxMod[layer][0] * 127.0f);
+        s.p1 = juce::jlimit (0.0f, 255.0f, (float) l.fxP1 + fxMod[layer][1] * 255.0f);
+        s.p2 = juce::jlimit (0.0f, 127.0f, (float) l.fxP2 + fxMod[layer][2] * 127.0f);
+        s.bpm = hostBpm > 0.0 ? hostBpm : (double) l.bpm;
+        s.lowestNoteHz = lowestHz[layer];
+        effects[layer].set (s);
+    }
+}
+
 void Rev2Engine::render (juce::AudioBuffer<float>& buffer, const juce::MidiBuffer& midi, int numSamples)
 {
-    if (buffer.getNumChannels() < 2 || oversampler == nullptr)
+    if (buffer.getNumChannels() < 2 || oversampler[0] == nullptr)
         return;
     auto* left = buffer.getWritePointer (0);
     auto* right = buffer.getWritePointer (1);
@@ -1015,12 +1059,19 @@ void Rev2Engine::render (juce::AudioBuffer<float>& buffer, const juce::MidiBuffe
     for (int chunkStart = 0; chunkStart < numSamples; chunkStart += osChunk)
     {
         const int chunk = juce::jmin (osChunk, numSamples - chunkStart);
-        hostChunk.clear();
-        juce::dsp::AudioBlock<float> hostBlock (hostChunk.getArrayOfWritePointers(), 2, (size_t) chunk);
-        auto up = oversampler->processSamplesUp (hostBlock);
-        up.clear();
-        float* upL = up.getChannelPointer (0);
-        float* upR = up.getChannelPointer (1);
+        const int buses = layerMode == 0 ? 1 : 2;
+        float* upL[2] = {};
+        float* upR[2] = {};
+        for (int bus = 0; bus < buses; ++bus)
+        {
+            hostChunk[bus].clear();
+            juce::dsp::AudioBlock<float> hostBlock (hostChunk[bus].getArrayOfWritePointers(), 2, (size_t) chunk);
+            auto up = oversampler[bus]->processSamplesUp (hostBlock);
+            up.clear();
+            upL[bus] = up.getChannelPointer (0);
+            upR[bus] = up.getChannelPointer (1);
+        }
+        updateEffects();
 
         for (int pos = 0; pos < chunk;)
         {
@@ -1042,15 +1093,33 @@ void Rev2Engine::render (juce::AudioBuffer<float>& buffer, const juce::MidiBuffe
                 if (control)
                     updateVoice (v);
                 if (v.active)
-                    renderVoice (v, upL + osFactor * pos, upR + osFactor * pos, osFactor * n, osFactor * (tick - tickPos));
+                {
+                    const int bus = buses == 1 ? 0 : v.layer;
+                    renderVoice (v, upL[bus] + osFactor * pos, upR[bus] + osFactor * pos, osFactor * n, osFactor * (tick - tickPos));
+                }
             }
             tickPos = (tickPos + n) % tick;
             pos += n;
             sampleTime += n;
         }
-        oversampler->processSamplesDown (hostBlock);
-        std::memcpy (left + chunkStart, hostChunk.getReadPointer (0), sizeof (float) * (size_t) chunk);
-        std::memcpy (right + chunkStart, hostChunk.getReadPointer (1), sizeof (float) * (size_t) chunk);
+        std::memset (left + chunkStart, 0, sizeof (float) * (size_t) chunk);
+        std::memset (right + chunkStart, 0, sizeof (float) * (size_t) chunk);
+        for (int bus = 0; bus < buses; ++bus)
+        {
+            // Ring mod, distortion and the high-pass run up here, the other effects after the
+            // voices are back at the host rate.
+            effects[bus].processOversampled (upL[bus], upR[bus], osFactor * chunk);
+            juce::dsp::AudioBlock<float> hostBlock (hostChunk[bus].getArrayOfWritePointers(), 2, (size_t) chunk);
+            oversampler[bus]->processSamplesDown (hostBlock);
+            float* busL = hostChunk[bus].getWritePointer (0);
+            float* busR = hostChunk[bus].getWritePointer (1);
+            effects[bus].processHost (busL, busR, chunk);
+            for (int i = 0; i < chunk; ++i)
+            {
+                left[chunkStart + i] += busL[i];
+                right[chunkStart + i] += busR[i];
+            }
+        }
     }
     for (; event != midi.cend(); ++event)
         handleMidi ((*event).getMessage());

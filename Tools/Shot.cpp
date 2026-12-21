@@ -1,4 +1,5 @@
 // Renders the panel to a PNG with a made-up patch, so the look can be checked without a host.
+int runFxTests();   // Tools/FxTest.cpp
 #include "../Source/Rev2Variations.h"
 #include "../Source/PluginEditor.h"
 #include "../Source/Rev2Patch.h"
@@ -18,6 +19,9 @@ int main (int argc, char** argv)
     for (int i = 0; i < Rev2Params::nameLength; ++i)
         data[Rev2Params::nameOffset + i] = (char) name[i];
     proc.loadEditBufferDump (Rev2Patch::makeEditBufferDump (static_cast<const juce::uint8*> (data.getData()), (int) data.getSize()));
+
+    if (argc > 1 && juce::String (argv[1]) == "fxtest")
+        return runFxTests();
 
     if (argc > 1 && juce::String (argv[1]) == "selftest")
     {

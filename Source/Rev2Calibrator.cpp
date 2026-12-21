@@ -177,6 +177,105 @@ void Rev2Calibrator::buildSteps()
                  juce::jlimit (1.0f, 10.0f, guess (rate) * 1.5f + 0.6f));
             steps.back().firstNote = 48;
         }
+
+    // 9. Effects. One effect at a time, with a test sound chosen for what is being measured:
+    // a short pluck for delays and reverb (echo spacing, feedback, decay), a steady triangle for
+    // pitch sweeps and added harmonics, and noise for notches, combs and filter curves.
+    const Set pluck { { "aenvdecay", 28 }, { "aenvsustain", 0 }, { "aenvrelease", 28 }, { "cutoff", 120 } };
+    const Set burst = withExtra (noiseOnly, { { "aenvdecay", 20 }, { "aenvsustain", 0 }, { "aenvrelease", 20 } });
+    const Set tri   { { "osc1shape", 3 } };
+    auto fx = [] (int type, int mix, int p1, int p2, int sync = 0)
+    {
+        return Set { { "fxon", 1 }, { "fxtype", type }, { "fxmix", mix }, { "fxp1", p1 }, { "fxp2", p2 }, { "fxsync", sync } };
+    };
+    const int knob255[] = { 0, 32, 64, 96, 128, 160, 192, 224, 255 };
+    const int knob127[] = { 0, 32, 64, 96, 127 };
+
+    for (int type = 1; type <= 3; ++type)
+    {
+        const juce::String sec = type == 1 ? "fx-delay-mono" : type == 2 ? "fx-delay-stereo" : "fx-delay-bbd";
+        for (int t : knob255)
+            add (sec, "time", withExtra (pluck, fx (type, 64, t, 0)), 60, 0.15f, 1.6f);
+        for (int fb : knob127)
+            add (sec, "feedback", withExtra (pluck, fx (type, 64, 64, fb)), 60, 0.15f, 5.0f);
+        for (int t = 0; t <= 255; t += 15)      // finds where each of the synced values sits on the knob
+            add (sec, "sync", withExtra (pluck, withExtra (fx (type, 64, t, 0, 1), { { "bpm", 120 } })), 60, 0.15f, 1.6f);
+        for (int bpm : { 60, 90, 150, 240 })
+            add (sec, "sync-tempo", withExtra (pluck, withExtra (fx (type, 64, 128, 0, 1), { { "bpm", bpm } })), 60, 0.15f, 1.6f);
+        for (int mix : { 0, 16, 32, 48, 64, 80, 96, 112, 127 })
+            add (sec, "mix", withExtra (pluck, fx (type, mix, 96, 0)), 60, 0.15f, 1.0f);
+        add (sec, "tone", withExtra (burst, fx (type, 64, 128, 110)), 60, 0.15f, 6.0f);   // how each repeat darkens
+    }
+
+    for (int type = 4; type <= 9; ++type)
+    {
+        static const char* names[] = { "fx-chorus", "fx-phaser-high", "fx-phaser-low", "fx-phaser-mst", "fx-flanger-1", "fx-flanger-2" };
+        const juce::String sec = names[type - 4];
+        const int mix = type >= 8 ? 127 : 64;
+        for (int r : knob255)
+        {
+            const float len = juce::jlimit (3.0f, 22.0f, 2.2f / (0.05f * std::pow (200.0f, (float) r / 255.0f)));
+            add (sec, "rate-noise", withExtra (noiseOnly, fx (type, mix, r, 127)), 60, len, 0.3f);
+            add (sec, "rate-tone",  withExtra (tri, fx (type, mix, r, 127)), 72, len, 0.3f);
+        }
+        for (int d : knob127)
+        {
+            add (sec, "depth-noise", withExtra (noiseOnly, fx (type, mix, 110, d)), 60, 5.0f, 0.3f);
+            add (sec, "depth-tone",  withExtra (tri, fx (type, mix, 110, d)), 72, 5.0f, 0.3f);
+        }
+        for (int m : knob127)
+            add (sec, "mix", withExtra (noiseOnly, fx (type, m, 110, 100)), 60, 4.0f, 0.3f);
+        add (sec, "wet-only-tone", withExtra (tri, fx (type, 127, 110, 127)), 72, 5.0f, 0.3f);
+    }
+
+    for (int t : knob255)
+    {
+        const float tail = juce::jlimit (1.5f, 20.0f, 0.25f * std::pow (48.0f, (float) t / 255.0f) * 1.6f + 1.0f);
+        add ("fx-reverb", "time", withExtra (burst, fx (10, 127, t, 64)), 60, 0.15f, tail);
+        add ("fx-reverb", "time-pluck", withExtra (pluck, fx (10, 64, t, 64)), 60, 0.15f, tail);
+    }
+    for (int c : knob127)
+        for (int t : { 96, 192 })
+            add ("fx-reverb", "color", withExtra (burst, fx (10, 127, t, c)), 60, 0.15f, t == 96 ? 4.0f : 10.0f);
+    for (int mix : { 0, 16, 32, 48, 64, 80, 96, 112, 127 })
+        add ("fx-reverb", "mix", withExtra (noiseOnly, fx (10, mix, 128, 64)), 60, 2.0f, 4.0f);
+    for (int rep = 0; rep < 4; ++rep)             // repeats, to see how much the tail varies by itself
+        add ("fx-reverb", "repeat", withExtra (burst, fx (10, 127, 160, 64)), 60, 0.15f, 8.0f);
+
+    for (int t = 0; t <= 255; t += 15)
+        add ("fx-ring-mod", "tuning", withExtra (tri, fx (11, 127, t, 0)), 60, 1.0f);
+    for (int note : { 36, 60, 84 })
+        for (int t : knob255)
+            add ("fx-ring-mod", "tracking", withExtra (tri, fx (11, 127, t, 127)), note, 1.0f);
+    for (int tr : { 0, 32, 63, 64, 96, 127 })     // where tracking switches on
+        add ("fx-ring-mod", "track-switch", withExtra (tri, fx (11, 127, 128, tr)), 72, 1.0f);
+    for (int mix : knob127)
+        add ("fx-ring-mod", "mix", withExtra (tri, fx (11, mix, 128, 0)), 60, 1.0f);
+
+    for (int gain = 0; gain <= 255; gain += 15)
+        add ("fx-distortion", "gain", withExtra (tri, fx (12, 127, gain, 127)), 48, 1.0f);
+    for (int vel : { 20, 50, 80, 127 })
+        for (int gain : { 64, 128, 255 })
+            add ("fx-distortion", "gain-level", withExtra (tri, withExtra (fx (12, 127, gain, 127), { { "aenvvel", 127 } })), 48, 1.0f, 0.25f, vel);
+    for (int tone = 0; tone <= 127; tone += 16)
+    {
+        add ("fx-distortion", "tone-noise", withExtra (noiseOnly, fx (12, 127, 40, tone)), 60, 1.5f);
+        add ("fx-distortion", "tone-saw", fx (12, 127, 160, tone), 36, 1.0f);
+    }
+    for (int mix : knob127)
+        add ("fx-distortion", "mix", withExtra (tri, fx (12, mix, 128, 127)), 48, 1.0f);
+
+    for (int reso : { 0, 64, 127 })
+        for (int cutoff = 0; cutoff <= 255; cutoff += 15)
+            add ("fx-hp-filter", "response", withExtra (noiseOnly, fx (13, 127, cutoff, reso)), 60, 1.5f, 0.15f);
+    for (int reso : knob127)
+        add ("fx-hp-filter", "resonance", withExtra (noiseOnly, fx (13, 127, 128, reso)), 60, 1.5f, 0.15f);
+
+    // Effect modulation: how far a full-scale constant moves the mix and the two knobs.
+    for (int dest = 50; dest <= 52; ++dest)
+        for (int amt : { 0, 64, 127, 191, 254 })
+            add ("fx-mods", "dc-to-fx", withExtra (pluck, withExtra (fx (1, 48, 96, 48), { { "mod1src", 21 }, { "mod1amt", amt }, { "mod1dest", dest } })),
+                 60, 0.15f, 3.0f);
 }
 
 double Rev2Calibrator::estimateMinutes()
@@ -214,6 +313,7 @@ juce::String Rev2Calibrator::start (const juce::MemoryBlock& baseProgram, double
     channel = midiChannel;
 
     // A plain starting patch: one saw, filter open, no modulation, no effects, one layer.
+    // (The effect sections switch one effect on per step.)
     base = baseProgram;
     for (auto& d : Rev2Params::all())
         setParam (base, d.id, d.display == Rev2Params::Display::Signed127 ? 127

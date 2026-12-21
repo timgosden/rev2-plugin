@@ -55,6 +55,18 @@ public:
         const juce::ScopedValueSetter<bool> svs (updating, true);
         const auto v = panel.processor.getValue (*d, panel.layer);
 
+        // The two effect knobs are named after what they do in the chosen effect.
+        if (idTemplate == "fxp1" || idTemplate == "fxp2")
+            if (auto* type = Rev2Params::find ("fxtype"))
+            {
+                static const char* const names[14][2] = {
+                    { "Param 1", "Param 2" }, { "Time", "Feedback" }, { "Time", "Feedback" }, { "Time", "Feedback" },
+                    { "Rate", "Depth" }, { "Rate", "Depth" }, { "Rate", "Depth" }, { "Rate", "Depth" },
+                    { "Rate", "Depth" }, { "Rate", "Depth" }, { "Time", "Color" }, { "Tuning", "Track" },
+                    { "Gain", "Tone" }, { "Cutoff", "Reso" } };
+                label = names[juce::jlimit (0, 13, panel.processor.getValue (*type, panel.layer))][idTemplate == "fxp1" ? 0 : 1];
+            }
+
         if (kind == Kind::knob)
         {
             slider.setRange (d->min, d->max, 1.0);
@@ -122,12 +134,14 @@ private:
             valueText = Rev2Params::format (*d, v);
             panel.showValue (label, valueText);
             repaint();
+            if (idTemplate == "fxtype")
+                panel.refreshAll();
         }
     }
 
     Rev2Panel& panel;
     juce::String idTemplate;
-    const char* label = "";
+    juce::String label;
     Kind kind = Kind::knob;
     juce::Slider slider;
     juce::ComboBox combo;
@@ -615,9 +629,10 @@ namespace
 
         { { "AMPLIFIER",      { "vcalevel", "aenvamt", "aenvvel", "volume", "spread", "panmode*2" } },
           { "AMP ENVELOPE",   { "aenvdelay", "aenvattack", "aenvdecay", "aenvsustain", "aenvrelease", "#graph:aenv*2" } },
-          { "GLIDE",          { "glide", "glidemode*2", "bendrange" } } },
+          { "EFFECT",         { "fxon", "fxtype*2", "fxmix", "fxp1", "fxp2", "fxsync" } } },
 
         { { "LFO",            { "#lfosel", "lfo{l}rate", "lfo{l}shape*2", "lfo{l}amt", "lfo{l}dest*2", "lfo{l}sync", "lfo{l}keysync" } },
+          { "GLIDE",          { "glide", "glidemode*2", "bendrange" } },
           { "ENVELOPE 3",     { "env3dest*2", "env3amt", "env3vel", "env3delay", "env3attack", "env3decay", "env3sustain", "env3release", "env3repeat", "#graph:env3*2" } } },
 
         { { "MODULATION",     { "#modsel*2", "mod{m}src*2", "mod{m}amt", "mod{m}dest*2" } },
