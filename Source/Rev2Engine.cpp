@@ -190,6 +190,9 @@ void Rev2Engine::reset()
     for (auto& p : players)
         p = Player();
     bend = modWheel = pressure = 0.0f;
+    std::memset (auRing, 0, sizeof (auRing));
+    std::memset (auAcc, 0, sizeof (auAcc));
+    auBase = 0;
     sustainPedal = false;
     layerRobin[0] = layerRobin[1] = 0;
     tickPos = 0;
@@ -374,6 +377,8 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
     const auto& l = layers[layer];
     const bool wasActive = v.active;
     v.active = true;  v.held = true;  v.sustained = false;
+    if (! wasActive)
+        std::fill (std::begin (v.auOwn), std::end (v.auOwn), 0.0f);
     for (int t = 0; t < 4; ++t)
         v.seq[t] = players[layer].seqValue[t];
     v.layer = layer;  v.note = note;  v.velocity = velocity;  v.detuneCents = detune;  v.index = index;
@@ -1217,13 +1222,24 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
         {
             // Measured: the Rev2's Noise mod source is stepped, a new random value about 2,000
             // times a second, not smooth white noise (EXTRA TESTS: 7.7 dB error smooth, ~3 dB stepped).
-            // Audio Out is read at the same steps (deep dive, 21 Dec): fed back sample by sample
-            // it drove Sitcom Piano's layer A into sub-harmonics at -14 dB, where on the Rev2
-            // the slot changes nothing that can be measured on a held note.
+            // Audio Out is read at the same steps: on the Rev2 the slot locks into patterns
+            // that repeat every few cycles (EXTRA TESTS round 1: combs at f/5, f/8, f/12, f/13,
+            // f/15 around each harmonic), the mark of a source updated about 2,000 times a second.
+            // It is the voice's output AFTER its VCA, upside down (21 Dec night): taken before the
+            // VCA and the right way up, Sitcom Piano's osc 2 lost 15 to 30 dB of its fundamental
+            // with the filter's audio mod off, and 4 to 10 dB with it on. After the VCA the same
+            // depth fits the plain test patch (VCA full) and Sitcom Piano (VCA part open), and
+            // the bend now follows the note's level: louder notes drive osc 2 harder.
             if ((v.nzCount -= 2000.0f / (float) osr) <= 0.0f)
             {
                 v.nzHeld = random.nextFloat() * 2.0f - 1.0f;
-                v.auHeld = juce::jlimit (-1.5f, 1.5f, v.lastOut - v.auDc);
+                // And it is the whole layer's sound, not just this voice's (EXTRA TESTS round 1,
+                // Sitcom Piano chords: with each voice hearing only itself the haze between the
+                // harmonics was 6.5 dB short of the Rev2's, with the layer's voices summed 2 dB,
+                // at the same depth). So in a chord every note's oscillator is bent by the other
+                // notes. The other voices arrive one control tick late; the voice's own part does not.
+                const float others = auRing[v.layer][(auBase + i - auDelay) & 8191] - v.auOwn[(auBase + i - auDelay) & 127];
+                v.auHeld = juce::jlimit (-1.5f, 1.5f, v.auDc - v.lastOut * v.gain - others);
                 v.nzCount += 1.0f;
             }
             const float nz = v.nzHeld, au = v.auHeld;
@@ -1231,7 +1247,7 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
             // Audio Out reaches the oscillators without its DC and bends them the same amount
             // up and down, so their average pitch stays put: with the DC left in and the bend
             // done in octaves, oscillator 2 drifted off its harmonic and beat against osc 1.
-            v.auDc += auDcCoeff * (v.lastOut - v.auDc);
+            v.auDc += auDcCoeff * (v.lastOut * v.gain - v.auDc);
             incMul[0] = std::exp2 (d[0] * nz / 12.0f) * juce::jmax (0.0f, 1.0f + 0.05776f * d[3] * au);
             incMul[1] = std::exp2 (d[1] * nz / 12.0f) * juce::jmax (0.0f, 1.0f + 0.05776f * d[4] * au);
             cutMul    = std::exp2 ((d[2] * nz + d[5] * au) / 12.0f);
@@ -1291,6 +1307,7 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
         // Taken out again: CALIBRATE's noise-through-the-filter test shows the Rev2 leaks at
         // least 30 dB less than that, and the "air" was the recording's own floor.)
         v.lastOut = x * v.resoGain * (1.0f / 0.35f);
+        { const float mine = v.lastOut * (v.gain + gainStep); v.auOwn[(auBase + i) & 127] = mine; if (i < 2048) auAcc[v.layer][i] += mine; }
 
         v.gain += gainStep;
         // 1.17: the soft synth came out 1.4 dB below the Rev2 in the CALIBRATE recordings
@@ -1383,6 +1400,18 @@ void Rev2Engine::render (juce::AudioBuffer<float>& buffer, const juce::MidiBuffe
                     renderVoice (v, upL[bus] + osFactor * pos, upR[bus] + osFactor * pos, osFactor * n, osFactor * (tick - tickPos));
                 }
             }
+            // Hand what each layer's voices put out in this stretch to the Audio Out mod source.
+            auDelay = osFactor * tick;
+            for (int ly = 0; ly < 2; ++ly)
+            {
+                const int m = juce::jmin (2048, osFactor * n);
+                for (int j = 0; j < m; ++j)
+                {
+                    auRing[ly][(auBase + j) & 8191] = auAcc[ly][j];
+                    auAcc[ly][j] = 0.0f;
+                }
+            }
+            auBase = (auBase + osFactor * n) & 8191;
             tickPos = (tickPos + n) % tick;
             pos += n;
             sampleTime += n;
