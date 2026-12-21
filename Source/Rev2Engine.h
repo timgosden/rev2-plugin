@@ -1,5 +1,6 @@
 #pragma once
 #include <juce_audio_basics/juce_audio_basics.h>
+#include <juce_dsp/juce_dsp.h>
 
 // A software stand-in for the Rev2, played from the same program data, for when the
 // hardware isn't connected or the host is rendering offline. It follows the Rev2's
@@ -12,6 +13,10 @@ public:
     Rev2Engine();
 
     void prepare (double sampleRate);
+    // The voices run at a raised rate (no filter cramping near Nyquist, cleaner oscillators),
+    // then come down through polyphase IIR half-band filters, which delay the output by this
+    // many host samples.
+    int getLatencySamples() const { return latency; }
     void setProgram (const juce::uint8* data, int size);   // audio thread
     void setTempo (double bpm) { hostBpm = bpm; }
     // The Rev2's sequencer is started with its Play button, which is not part of a program.
@@ -111,9 +116,14 @@ private:
     void startVoice (Voice&, int layer, int note, float velocity, float detune, int index);
     Voice* findVoice (int layer);
     void updateVoice (Voice&);                     // control rate
-    void renderVoice (Voice&, float* left, float* right, int n);
+    void renderVoice (Voice&, float* left, float* right, int n, int untilTick);
 
-    double sr = 44100.0, hostBpm = 0.0;
+    double sr = 44100.0, osr = 88200.0, hostBpm = 0.0;
+    static constexpr int osChunk = 1024;
+    std::unique_ptr<juce::dsp::Oversampling<float>> oversampler;
+    juce::AudioBuffer<float> hostChunk;
+    int latency = 0, osFactor = 2;
+    float noiseScale = 1.0f;
     Layer layers[2] {};
     int layerMode = 0, splitPoint = 60;
     bool hasProgram = false;

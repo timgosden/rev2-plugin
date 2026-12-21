@@ -106,7 +106,8 @@ void Rev2LinkProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         engine.render (buffer, midi, n);
 
         // The host expects this plugin's audio to arrive late by the reported latency.
-        const int delay = juce::jmin (getLatencySamples(), engineDelay.getNumSamples() - 1);
+        // (less the engine's own half-band filter delay, which is part of the same total)
+        const int delay = juce::jlimit (0, engineDelay.getNumSamples() - 1, getLatencySamples() - engine.getLatencySamples());
         if (delay > 0)
         {
             const int size = engineDelay.getNumSamples();
