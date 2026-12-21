@@ -89,7 +89,7 @@ private:
     struct Voice
     {
         bool active = false, held = false, sustained = false;
-        float leakLp = 0.0f, amLp = 0.0f;
+        float amLp = 0.0f, auHeld = 0.0f, auDc = 0.0f;
         bool warm = false;   // its filter holds a live signal (see startVoice)
         int layer = 0, note = 60, index = 0;
         float velocity = 1.0f, detuneCents = 0.0f, pan = 0.0f;
@@ -142,7 +142,7 @@ private:
     void updateEffects();
     int latency = 0, osFactor = 2;
     float noiseScale = 1.0f;
-    float amLpCoeff = 1.0f;
+    float amLpCoeff = 1.0f, auDcCoeff = 0.001f;
     Layer layers[2] {};
     int layerMode = 0, splitPoint = 60;
     bool hasProgram = false;

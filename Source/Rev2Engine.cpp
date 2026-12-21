@@ -34,8 +34,10 @@ namespace
     inline float lfoHz (int rate)
     {
         static const float hz[] = { 0.033f, 0.130f, 0.403f, 0.903f, 1.501f, 2.419f, 3.383f, 4.449f, 5.818f, 8.128f };
+        // Measured up to 130: 8.1, 14.5, 25.8, 45.9, 81.1 Hz at 90 to 130, a tenth of an octave
+        // less than a semitone a step (the semitone law ran 60% fast by 130).
         if (rate >= 90)
-            return 8.1758f * std::pow (2.0f, (float) (rate - 90) / 12.0f);
+            return 8.128f * std::pow (2.0f, (float) (rate - 90) * 0.08297f);
         const int i = juce::jlimit (0, 8, rate / 10);
         return hz[i] * std::pow (hz[i + 1] / hz[i], (float) (rate - i * 10) / 10.0f);
     }
@@ -154,6 +156,7 @@ void Rev2Engine::prepare (double sampleRate)
     }
     noiseScale = std::sqrt ((float) osFactor);         // same in-band noise level as at the host rate
     amLpCoeff = 1.0f - std::exp (-6.2832f * 800.0f / (float) osr);
+    auDcCoeff = 1.0f - std::exp (-6.2832f * 20.0f / (float) osr);
     latency = juce::roundToInt (oversampler[0]->getLatencyInSamples());
     reset();
 }
@@ -1180,11 +1183,23 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
         {
             // Measured: the Rev2's Noise mod source is stepped, a new random value about 2,000
             // times a second, not smooth white noise (EXTRA TESTS: 7.7 dB error smooth, ~3 dB stepped).
-            if ((v.nzCount -= 2000.0f / (float) osr) <= 0.0f) { v.nzHeld = random.nextFloat() * 2.0f - 1.0f; v.nzCount += 1.0f; }
-            const float nz = v.nzHeld, au = juce::jlimit (-1.5f, 1.5f, v.lastOut);
+            // Audio Out is read at the same steps (deep dive, 21 Dec): fed back sample by sample
+            // it drove Sitcom Piano's layer A into sub-harmonics at -14 dB, where on the Rev2
+            // the slot changes nothing that can be measured on a held note.
+            if ((v.nzCount -= 2000.0f / (float) osr) <= 0.0f)
+            {
+                v.nzHeld = random.nextFloat() * 2.0f - 1.0f;
+                v.auHeld = juce::jlimit (-1.5f, 1.5f, v.lastOut - v.auDc);
+                v.nzCount += 1.0f;
+            }
+            const float nz = v.nzHeld, au = v.auHeld;
             const float* d = v.fmDepth;
-            incMul[0] = std::exp2 ((d[0] * nz + d[3] * au) / 12.0f);
-            incMul[1] = std::exp2 ((d[1] * nz + d[4] * au) / 12.0f);
+            // Audio Out reaches the oscillators without its DC and bends them the same amount
+            // up and down, so their average pitch stays put: with the DC left in and the bend
+            // done in octaves, oscillator 2 drifted off its harmonic and beat against osc 1.
+            v.auDc += auDcCoeff * (v.lastOut - v.auDc);
+            incMul[0] = std::exp2 (d[0] * nz / 12.0f) * juce::jmax (0.0f, 1.0f + 0.05776f * d[3] * au);
+            incMul[1] = std::exp2 (d[1] * nz / 12.0f) * juce::jmax (0.0f, 1.0f + 0.05776f * d[4] * au);
             cutMul    = std::exp2 ((d[2] * nz + d[5] * au) / 12.0f);
         }
         // Oscillators. On the Rev2, sync resets oscillator 1 each time oscillator 2 wraps.
@@ -1238,13 +1253,9 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
             x = vv + v.s[st];
             v.s[st] = x + vv;
         }
-        // A little of what goes into the filter gets past it however far it is closed
-        // (measured on Sitcom Piano's layer A, round 2: with the filter nearly shut the patch's
-        // noise and oscillators still show above 2 kHz, about 50 dB under the note; with the
-        // patch's noise off the Rev2 adds nothing there). Only the mixer's signal leaks: no
-        // hiss is added.
-        x += 0.008f * (in - v.leakLp);
-        v.leakLp += 0.05f * (in - v.leakLp);
+        // (v0.6.5 let 0.8% of the mixer's signal past the filter, to match "air" seen on layer A.
+        // Taken out again: CALIBRATE's noise-through-the-filter test shows the Rev2 leaks at
+        // least 30 dB less than that, and the "air" was the recording's own floor.)
         v.lastOut = x * v.resoGain * (1.0f / 0.35f);
 
         v.gain += gainStep;
