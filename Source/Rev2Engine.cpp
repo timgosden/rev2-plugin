@@ -358,6 +358,7 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
         v.s[0] = v.s[1] = v.s[2] = v.s[3] = 0.0f;
         v.gain = 0.0f;
         v.fenv.level = v.aenv.level = v.env3.level = 0.0f;
+        v.lastOut = 0.0f;
     }
     v.fenv.noteOn();  v.aenv.noteOn();  v.env3.noteOn();
     // A key press nudges the filter, which is enough to start it self-oscillating when nothing is
@@ -899,9 +900,24 @@ void Rev2Engine::updateVoice (Voice& v)
         }
     };
 
+    // Noise and Audio Out into pitch or cutoff run at audio rate (in renderVoice): they make
+    // FM and noisy, gritty tones, not a slow wobble. Depths in semitones per unit of source.
+    for (auto& f : v.fmDepth) f = 0.0f;
     for (const auto& m : l.mod)
         if (m.source != 0 && m.dest != 0 && m.amount != 0)
-            apply (m.dest, source (m.source) * (float) m.amount / 127.0f);
+        {
+            const bool audioRate = (m.source == 20 || m.source == 22) && (m.dest <= 3 || m.dest == 10);
+            if (! audioRate)
+            {
+                apply (m.dest, source (m.source) * (float) m.amount / 127.0f);
+                continue;
+            }
+            const int src = m.source == 20 ? 0 : 1;
+            const float x = (float) m.amount / 127.0f;
+            if (m.dest == 1 || m.dest == 3) v.fmDepth[src * 3 + 0] += x * 63.5f;
+            if (m.dest == 2 || m.dest == 3) v.fmDepth[src * 3 + 1] += x * 63.5f;
+            if (m.dest == 10)               v.fmDepth[src * 3 + 2] += x * 163.0f;
+        }
     for (const auto* m : { &l.wheel, &l.pressure, &l.velocity })
         if (m->dest != 0 && m->amount != 0)
             apply (m->dest, source (m->source) * (float) m->amount / 127.0f);
@@ -1028,6 +1044,10 @@ void Rev2Engine::updateVoice (Voice& v)
         // (measured), where a plain ladder would keep falling.
         v.resoGain = juce::Decibels::decibelsToGain (-8.5f * (1.0f - std::exp (-reso * 127.0f / 25.0f)) - 3.0f * reso * reso * reso * reso) * (1.0f + v.k);
         v.audioMod = juce::jlimit (0.0f, 1.0f, (float) l.audioMod / 127.0f + sum.audioMod);
+        // Osc 1 moves the cutoff in a straight line (the filter closes on its low half). Fitted to
+        // the CALIBRATE audio mod steps: depth 1.5 x the square root of the knob, about 4 times
+        // what the earlier guess had, and what makes patches like Sitcom Piano bright and gritty.
+        v.audioModDepth = 1.5f * std::sqrt (v.audioMod);
     }
 
     // Amp and pan
@@ -1068,21 +1088,36 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
     const float gainStep = (v.gainTarget - v.gain) / (float) untilTick;
     const bool fourPole = l.fourPole;
 
+    bool fm = false;
+    for (auto f : v.fmDepth) fm = fm || f != 0.0f;
+
     for (int i = 0; i < n; ++i)
     {
+        // Audio-rate modulation: white noise, or the voice's own output from the last sample
+        // (scaled so a plain full-level oscillator swings about +/-1). Depth is not measured yet.
+        float incMul[2] = { 1.0f, 1.0f }, cutMul = 1.0f;
+        if (fm)
+        {
+            const float nz = random.nextFloat() * 2.0f - 1.0f, au = juce::jlimit (-1.5f, 1.5f, v.lastOut);
+            const float* d = v.fmDepth;
+            incMul[0] = std::exp2 ((d[0] * nz + d[3] * au) / 12.0f);
+            incMul[1] = std::exp2 ((d[1] * nz + d[4] * au) / 12.0f);
+            cutMul    = std::exp2 ((d[2] * nz + d[5] * au) / 12.0f);
+        }
         // Oscillators. On the Rev2, sync resets oscillator 1 each time oscillator 2 wraps.
-        v.phase[1] += v.inc[1];
+        const float inc0 = juce::jmin (0.45f, v.inc[0] * incMul[0]), inc1 = juce::jmin (0.45f, v.inc[1] * incMul[1]);
+        v.phase[1] += inc1;
         bool wrapped = false;
         if (v.phase[1] >= 1.0f) { v.phase[1] -= 1.0f; wrapped = true; }
-        v.phase[0] += v.inc[0];
+        v.phase[0] += inc0;
         if (v.phase[0] >= 1.0f) v.phase[0] -= 1.0f;
         if (l.sync && wrapped)
-            v.phase[0] = juce::jmin (0.999f, v.phase[1] * v.inc[0] / v.inc[1]);
-        v.subPhase += v.inc[0] * 0.5f;
+            v.phase[0] = juce::jmin (0.999f, v.phase[1] * inc0 / inc1);
+        v.subPhase += inc0 * 0.5f;
         if (v.subPhase >= 1.0f) v.subPhase -= 1.0f;
 
-        const float o1 = oscillator (l.oscShape[0], v.phase[0], v.inc[0], v.pw[0]);
-        const float o2 = oscillator (l.oscShape[1], v.phase[1], v.inc[1], v.pw[1]);
+        const float o1 = oscillator (l.oscShape[0], v.phase[0], inc0, v.pw[0]);
+        const float o2 = oscillator (l.oscShape[1], v.phase[1], inc1, v.pw[1]);
         const float sub = v.subLevel > 0.0f ? (v.subPhase < 0.5f ? 1.0f : -1.0f) * v.subLevel : 0.0f;
         // white noise at the raised rate: most of its power lands above the host's band, so it
         // is louder here to keep the audible level the same at every rate
@@ -1091,9 +1126,9 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
 
         // Low-pass ladder (zero-delay feedback, one soft clip in the loop)
         v.g += gStep;
-        float g = v.g;
+        float g = fm ? juce::jlimit (0.0005f, 3.0f, v.g * cutMul) : v.g;
         if (v.audioMod > 0.0f)
-            g = juce::jlimit (0.0005f, 3.0f, g * (1.0f + o1 * v.audioMod));   // the chip's filter modulator reaches 2x the cutoff
+            g = juce::jlimit (0.0005f, 3.0f, g * juce::jmax (0.02f, 1.0f + o1 * v.audioModDepth));
         const float a = 1.0f / (1.0f + g), G = g * a;
         const float S = fourPole ? a * (G * G * G * v.s[0] + G * G * v.s[1] + G * v.s[2] + v.s[3])
                                  : a * (G * v.s[0] + v.s[1]);
@@ -1111,6 +1146,7 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
             x = vv + v.s[st];
             v.s[st] = x + vv;
         }
+        v.lastOut = x * v.resoGain * (1.0f / 0.35f);
 
         v.gain += gainStep;
         // 1.17: the soft synth came out 1.4 dB below the Rev2 in the CALIBRATE recordings
