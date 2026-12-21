@@ -937,7 +937,7 @@ void Rev2Engine::updateVoice (Voice& v)
     {
         const float n = juce::jlimit (0.0f, 1.0f, (float) l.noise / 127.0f + sum.noise) * 127.0f;
         const auto curve = [] (float x) { return 1.0f / (1.0f + std::exp (-(x - 58.0f) / 9.5f)); };
-        v.noiseLevel = n <= 0.0f ? 0.0f : 1.7f * (curve (n) - curve (0.0f)) / (curve (127.0f) - curve (0.0f));
+        v.noiseLevel = n <= 0.0f ? 0.0f : 1.17f * (curve (n) - curve (0.0f)) / (curve (127.0f) - curve (0.0f));
     }
 
     // Filter

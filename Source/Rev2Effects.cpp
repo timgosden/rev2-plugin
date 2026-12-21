@@ -10,15 +10,47 @@ namespace
 }
 
 //==============================================================================
-// Knob laws. All estimates until they are fitted to recordings of the hardware, except where the
-// user's guide gives a number (one second maximum delay, the clock sync table and its halving).
-float Rev2Effects::delaySeconds (float p1, bool sync, double bpm)
+// Knob laws. Where it says "measured", the numbers come from CALIBRATE recordings of a Rev2
+// (December 2026). The rest are estimates, apart from what the user's guide states (the clock
+// sync table and its halving).
+namespace
+{
+    // Straight-line interpolation in a table with equal steps along the knob.
+    template <size_t N>
+    float fromTable (const float (&table)[N], float position01)
+    {
+        const float x = juce::jlimit (0.0f, 1.0f, position01) * (float) (N - 1);
+        const int i = juce::jmin ((int) x, (int) N - 2);
+        return table[i] + (x - (float) i) * (table[i + 1] - table[i]);
+    }
+}
+
+// Measured on all three delays, the reverb, the ring mod and the distortion: up to half way the
+// knob brings the effect in under a full dry signal, and from there it takes the dry signal out
+// under a full effect. The dry signal is almost gone by 112.
+float Rev2Effects::mixWet (float mix01)   { return juce::jmin (1.0f, mix01 * (127.0f / 64.0f)); }
+float Rev2Effects::mixDry (float mix01)
+{
+    static const float table[] = { 1.0f, 0.94f, 0.6f, 0.032f, 0.0f };   // at 64, 80, 96, 112, 127
+    const float x = mix01 * 127.0f;
+    return x <= 64.0f ? 1.0f : fromTable (table, (x - 64.0f) / 63.0f);
+}
+
+float Rev2Effects::delaySeconds (float p1, bool sync, double bpm, int delayType)
 {
     if (! sync)
-        return juce::jlimit (0.001f, 1.0f, p1 / 255.0f);
+    {
+        // Measured: straight lines. Mono runs to 1.45 s, stereo to half that, and the
+        // bucket-brigade one from 0.19 s to 1.49 s.
+        if (delayType == 2) return juce::jmax (0.002f, 0.00284f * p1);
+        if (delayType == 3) return 0.190f + 0.0051f * p1;
+        return juce::jmax (0.003f, 0.00568f * p1);
+    }
 
     // Guide, in its order: whole, half dot, half, quarter dot, quarter, quarter triplet, 8th dot,
     // 8th, 8th triplet, 16th dot, 16th. Taken here from the short end at knob 0.
+    // (The recordings gave an 8th note at every knob position with sync on, which is not
+    // understood yet, so this stays as the guide has it.)
     static const float beats[] = { 0.25f, 0.375f, 1.0f / 3.0f, 0.5f, 0.75f, 2.0f / 3.0f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f };
     const int index = juce::jlimit (0, 10, (int) (p1 * 11.0f / 256.0f));
     float seconds = beats[index] * 60.0f / (float) juce::jlimit (30.0, 250.0, bpm);
@@ -28,19 +60,46 @@ float Rev2Effects::delaySeconds (float p1, bool sync, double bpm)
 }
 
 float Rev2Effects::lfoHz (float p1)              { return 0.05f * std::pow (200.0f, juce::jlimit (0.0f, 1.0f, p1 / 255.0f)); }
-float Rev2Effects::reverbSeconds (float p1)      { return 0.25f * std::pow (48.0f, juce::jlimit (0.0f, 1.0f, p1 / 255.0f)); }
-float Rev2Effects::reverbColourHz (float p2)     { return 900.0f * std::pow (18.0f, juce::jlimit (0.0f, 1.0f, p2 / 127.0f)); }
-float Rev2Effects::distortionGainDb (float p1)   { return 42.0f * juce::jlimit (0.0f, 1.0f, p1 / 255.0f); }
-float Rev2Effects::distortionToneHz (float p2)   { return 400.0f * std::pow (40.0f, juce::jlimit (0.0f, 1.0f, p2 / 127.0f)); }
-float Rev2Effects::highPassHz (float p1)         { return 20.0f * std::pow (500.0f, juce::jlimit (0.0f, 1.0f, p1 / 255.0f)); }
-float Rev2Effects::highPassQ (float p2)          { return 0.5f * std::pow (24.0f, juce::jlimit (0.0f, 1.0f, p2 / 127.0f)); }
 
+// Measured decay times (to -60 dB) at knob 0, 32, 64 ... 255.
+float Rev2Effects::reverbSeconds (float p1)
+{
+    static const float table[] = { 0.33f, 0.55f, 0.70f, 0.84f, 1.05f, 1.40f, 1.91f, 2.84f, 4.96f };
+    return fromTable (table, p1 / 255.0f);
+}
+
+// Measured: colour tilts the reverb. Below the middle it closes a low-pass on it, above the
+// middle it thins the bass out instead.
+float Rev2Effects::reverbColourHz (float p2)     { return 700.0f * std::pow (20000.0f / 700.0f, juce::jlimit (0.0f, 1.0f, p2 / 64.0f)); }
+float Rev2Effects::reverbLowCutHz (float p2)     { return juce::jmax (0.0f, 3000.0f * (p2 - 64.0f) / 63.0f); }
+
+// Measured level against the dry signal, in dB, every 15 steps of the knob. With one voice
+// playing it stays clean until about 170.
+float Rev2Effects::distortionGainDb (float p1)
+{
+    static const float table[] = { -7.6f, -8.8f, -9.7f, -8.4f, -7.0f, -5.6f, -4.6f, -4.1f, -2.6f, -0.8f, 1.3f, 5.9f, 9.4f, 9.4f, 9.0f, 8.7f, 8.5f, 8.4f };
+    return fromTable (table, p1 / 255.0f);
+}
+
+// Measured with noise: the tone low-pass at 0, 16, 32 ... 127.
+float Rev2Effects::distortionToneHz (float p2)
+{
+    static const float table[] = { 350.0f, 1200.0f, 3000.0f, 5500.0f, 8000.0f, 12000.0f, 16000.0f, 20000.0f, 20000.0f };
+    return fromTable (table, p2 / 127.0f);
+}
+
+// Measured roughly (the reference take was silent, so only the knee could be read).
+float Rev2Effects::highPassHz (float p1)         { return juce::jmax (10.0f, 1.83f * std::pow (juce::jmax (0.0f, p1), 1.4f)); }
+float Rev2Effects::highPassQ (float p2)          { return 0.7071f * std::pow (6.0f, juce::jlimit (0.0f, 1.0f, p2 / 127.0f)); }
+
+// Measured: a sine at 4 Hz per step of the knob, or with tracking on, the note's frequency
+// times the knob over 32 (so 32, 64, 96 ... land on its harmonics). Notes from the top two
+// octaves gave lower carriers than this, which is not worked out yet.
 float Rev2Effects::ringHz (float p1, bool track, float lowestNoteHz)
 {
-    const float x = juce::jlimit (0.0f, 1.0f, p1 / 255.0f);
     if (! track)
-        return 20.0f * std::pow (250.0f, x);                               // 20 Hz to 5 kHz
-    return juce::jlimit (1.0f, 12000.0f, lowestNoteHz * std::pow (2.0f, x * 6.0f - 2.0f));   // a ratio, 1/4 to 16
+        return 4.0f * p1;
+    return juce::jlimit (0.0f, 12000.0f, lowestNoteHz * p1 / 32.0f);
 }
 
 //==============================================================================
@@ -87,7 +146,7 @@ void Rev2Effects::prepare (double hostRate, int oversampling)
     clipBuffer.setSize (2, clipBlock);
 
     for (auto& l : line)
-        l.setSize ((int) (sr * 1.05) + 16);
+        l.setSize ((int) (sr * 1.55) + 16);
 
     // Reverb: eight delay lines of mutually prime lengths (41 to 93 ms), two chains of four
     // all-pass diffusers and a short pre-delay.
@@ -204,8 +263,8 @@ void Rev2Effects::processHost (float* left, float* right, int n)
 //==============================================================================
 void Rev2Effects::delayBlock (float* l, float* r, int n)
 {
-    REV2_FX_BEGIN (juce::jmax (3.0f, delaySeconds (target.p1, target.sync, target.bpm) * (float) sr),
-                   juce::jmin (0.97f, target.p2 / 127.0f))
+    REV2_FX_BEGIN (juce::jmax (3.0f, delaySeconds (target.p1, target.sync, target.bpm, type) * (float) sr),
+                   juce::jmin (0.985f, target.p2 / 127.0f))
     const bool bbd = type == 3, stereo = type == 2;
     // Delay time glides to a new setting, which bends the pitch of the repeats as a tape or
     // bucket-brigade delay does. The bucket-brigade one is slower about it.
@@ -217,6 +276,7 @@ void Rev2Effects::delayBlock (float* l, float* r, int n)
         a += timeCoef * (targetA - a);
         b += paramCoef * (targetB - b);
         mix += mixCoef * (mixTarget - mix);
+        const float wetG = mixWet (mix), dryG = mixDry (mix);
         REV2_FX_FADE_IN
         float wetL, wetR;
         if (stereo)
@@ -236,14 +296,15 @@ void Rev2Effects::delayBlock (float* l, float* r, int n)
                 const float lpCoef = lowPassCoef (juce::jlimit (1500.0f, 8000.0f, 2500.0f * std::sqrt (0.25f * (float) sr / a)), sr);
                 d = loopLp2[0].lp (loopLp[0].lp (d, lpCoef), lpCoef);
                 d -= loopHp[0].lp (d, hpCoef);
-                line[0].push (4.0f * std::tanh (0.25f * (inFade * 0.5f * (l[i] + r[i]) + b * d)));
+                // (The small lift: measured, its repeats die away no faster than the other delays' do.)
+                line[0].push (4.0f * std::tanh (0.25f * (inFade * 0.5f * (l[i] + r[i]) + b * (1.0f + 0.12f * b * b * b * b) * d)));
             }
             else
                 line[0].push (inFade * 0.5f * (l[i] + r[i]) + b * d);
             wetL = wetR = d;
         }
-        l[i] += mix * (wetL - l[i]);
-        r[i] += mix * (wetR - r[i]);
+        l[i] = dryG * l[i] + wetG * (wetL);
+        r[i] = dryG * r[i] + wetG * (wetR);
     }
 }
 
@@ -258,6 +319,7 @@ void Rev2Effects::chorusBlock (float* l, float* r, int n)
         a += paramCoef * (targetA - a);
         b += paramCoef * (targetB - b);
         mix += mixCoef * (mixTarget - mix);
+        const float wetG = mixWet (mix), dryG = mixDry (mix);
         lfoPhase += a / (float) sr;
         if (lfoPhase >= 1.0f) lfoPhase -= 1.0f;
         const float lfo = std::sin (2.0f * pi * lfoPhase);
@@ -268,8 +330,8 @@ void Rev2Effects::chorusBlock (float* l, float* r, int n)
         REV2_FX_FADE_IN
         line[0].push (inFade * l[i]);
         line[1].push (inFade * r[i]);
-        l[i] += mix * (wetL - l[i]);
-        r[i] += mix * (wetR - r[i]);
+        l[i] = dryG * l[i] + wetG * (wetL);
+        r[i] = dryG * r[i] + wetG * (wetR);
     }
 }
 
@@ -287,6 +349,7 @@ void Rev2Effects::phaserBlock (float* l, float* r, int n)
         a += paramCoef * (targetA - a);
         b += paramCoef * (targetB - b);
         mix += mixCoef * (mixTarget - mix);
+        const float wetG = mixWet (mix), dryG = mixDry (mix);
         lfoPhase += a / (float) sr;
         if (lfoPhase >= 1.0f) lfoPhase -= 1.0f;
         if ((controlCount++ & 7) == 0)
@@ -308,7 +371,7 @@ void Rev2Effects::phaserBlock (float* l, float* r, int n)
                 x = y;
             }
             phaserOut[c] = x;
-            *io[c] += mix * (x * wetGain - *io[c]);
+            *io[c] = dryG * *io[c] + wetG * (x * wetGain);
         }
     }
 }
@@ -328,6 +391,7 @@ void Rev2Effects::flangerBlock (float* l, float* r, int n)
         a += paramCoef * (targetA - a);
         b += paramCoef * (targetB - b);
         mix += mixCoef * (mixTarget - mix);
+        const float wetG = mixWet (mix), dryG = mixDry (mix);
         lfoPhase += a / (float) sr;
         if (lfoPhase >= 1.0f) lfoPhase -= 1.0f;
         const float lfo = std::sin (2.0f * pi * lfoPhase);
@@ -339,7 +403,7 @@ void Rev2Effects::flangerBlock (float* l, float* r, int n)
             const float moving = line[c].read (swept), still = line[c].read (3.0f + fixed);
             line[c].push (inFade * *io[c] + feedback * feedbackState[c]);
             feedbackState[c] = moving;
-            *io[c] += mix * (0.5f * (moving + still) - *io[c]);
+            *io[c] = dryG * *io[c] + wetG * (0.5f * (moving + still));
         }
     }
 }
@@ -353,16 +417,21 @@ void Rev2Effects::reverbBlock (float* l, float* r, int n)
     if (std::abs (a - reverbTimeSet) > 0.0005f * a)
     {
         for (int i = 0; i < numLines; ++i)
-            fdnGain[i] = std::pow (10.0f, -3.0f * fdnLength[i] / (a * (float) sr));
+            fdnGain[i] = std::pow (10.0f, -3.0f * fdnLength[i] / (a / 0.88f * (float) sr));   // 0.88: this network measures that much short
         reverbTimeSet = a;
     }
-    const float dampCoef = lowPassCoef (juce::jmin (b, 0.45f * (float) sr), sr);
+    // The tail itself loses a little top each time round; the colour knob shapes what comes out.
+    const float dampCoef = lowPassCoef (juce::jmin (14000.0f, 0.45f * (float) sr), sr);
+    const float toneCoef = lowPassCoef (juce::jmin (b, 0.45f * (float) sr), sr);
+    const float lowCut = reverbLowCutHz (target.p2);
+    const float lowCutCoef = lowCut > 1.0f ? lowPassCoef (lowCut, sr) : 0.0f;
     const float dcCoef = lowPassCoef (20.0f, sr);
     const float pre = 0.008f * (float) sr, wobble = 5.0f * (float) (sr / 48000.0);
 
     for (int s = 0; s < n; ++s)
     {
         mix += mixCoef * (mixTarget - mix);
+        const float wetG = mixWet (mix), dryG = mixDry (mix);
         reverbPhase += 0.61f / (float) sr;
         if (reverbPhase >= 1.0f) reverbPhase -= 1.0f;
 
@@ -400,28 +469,37 @@ void Rev2Effects::reverbBlock (float* l, float* r, int n)
         for (int i = 0; i < numLines; ++i)
             fdn[i].push ((out[i] - sum) * fdnGain[i] + in[i & 1] * ((i & 2) != 0 ? -0.5f : 0.5f));
 
-        const float wetL = 0.6f * (out[0] - out[2] + out[4] - out[6]);
-        const float wetR = 0.6f * (out[1] - out[3] + out[5] - out[7]);
-        l[s] += mix * (wetL - l[s]);
-        r[s] += mix * (wetR - r[s]);
+        // The low-pass never takes the top away entirely (measured: it levels off about 20 dB down).
+        float wetL = 0.45f * (out[0] - out[2] + out[4] - out[6]), wetR = 0.45f * (out[1] - out[3] + out[5] - out[7]);
+        wetL = 0.92f * wetLp[0].lp (wetL, toneCoef) + 0.08f * wetL;
+        wetR = 0.92f * wetLp[1].lp (wetR, toneCoef) + 0.08f * wetR;
+        if (lowCutCoef > 0.0f)
+        {
+            wetL -= loopHp[0].lp (wetL, lowCutCoef);
+            wetR -= loopHp[1].lp (wetR, lowCutCoef);
+        }
+        l[s] = dryG * l[s] + wetG * (wetL);
+        r[s] = dryG * r[s] + wetG * (wetR);
     }
 }
 
 //==============================================================================
 void Rev2Effects::ringBlock (float* l, float* r, int n)
 {
-    REV2_FX_BEGIN (ringHz (target.p1, target.p2 >= 64.0f, target.lowestNoteHz), 0.0f)
+    // (0.5: the Rev2 counts middle C as 130.8 Hz for this.)
+    REV2_FX_BEGIN (ringHz (target.p1, target.p2 >= 64.0f, 0.5f * target.lowestNoteHz), 0.0f)
     const float paramCoef = coefFor (0.01, osr);
 
     for (int i = 0; i < n; ++i)
     {
         a += paramCoef * (targetA - a);
         mix += mixCoefOs * (mixTarget - mix);
+        const float wetG = mixWet (mix), dryG = mixDry (mix);
         ringPhase += (double) a / osr;
         if (ringPhase >= 1.0) ringPhase -= 1.0;
         const float carrier = (float) std::sin (2.0 * 3.14159265358979 * ringPhase);
-        l[i] += mix * (l[i] * carrier - l[i]);
-        r[i] += mix * (r[i] * carrier - r[i]);
+        l[i] = dryG * l[i] + wetG * (l[i] * carrier);
+        r[i] = dryG * r[i] + wetG * (r[i] * carrier);
     }
 }
 
@@ -431,7 +509,11 @@ void Rev2Effects::distortionBlock (float* l, float* r, int total)
     const float paramCoef = coefFor (0.01, osr), dcCoef = lowPassCoef (12.0f, osr);
     // The voices reach the output stage about 10 dB over its nominal level, so the drive is set
     // against that, and the result is brought back up afterwards.
-    const float inScale = 0.32f, outScale = 0.42f / 0.32f, bias = 0.12f;
+    // Up to about 165 on the knob one voice passes clean and only the level changes; chords
+    // and the top of the knob push into the clipper. (Measured: the level. The hardware's
+    // harmonics above 180 grow without its peaks flattening, which a plain clipper does not do.)
+    const float push = 1.2f * std::pow (10.0f, juce::jmax (0.0f, target.p1 - 165.0f) * 0.006f);
+    const float inScale = push, outScale = std::pow (push / 1.2f, 0.75f) / push, bias = 0.0f;
 
     for (int start = 0; start < total; start += clipBlock)
     {
@@ -476,13 +558,14 @@ void Rev2Effects::distortionBlock (float* l, float* r, int total)
         {
             b += paramCoef * (targetB - b);
             mix += mixCoefOs * (mixTarget - mix);
+            const float wetG = mixWet (mix), dryG = mixDry (mix);
             const float toneCoef = (i & 15) == 0 || i == 0 ? (lastToneCoef = lowPassCoef (juce::jmin (b, 0.45f * (float) osr), osr)) : lastToneCoef;
             for (int c = 0; c < 2; ++c)
             {
                 float out = work[c][i];
                 out -= distDc[c].lp (out, dcCoef);
                 out = distTone[c].lp (out, toneCoef) * outScale;
-                io[c][i] += mix * (out - io[c][i]);
+                io[c][i] = dryG * io[c][i] + wetG * out;
             }
         }
     }
@@ -498,6 +581,7 @@ void Rev2Effects::highPassBlock (float* l, float* r, int n)
         a += paramCoef * (targetA - a);
         b += paramCoef * (targetB - b);
         mix += mixCoefOs * (mixTarget - mix);
+        const float wetG = mixWet (mix), dryG = mixDry (mix);
         if ((i & 15) == 0 || svfG == 0.0f)
         {
             svfG = std::tan (pi * juce::jmin (a, 0.45f * (float) osr) / (float) osr);
@@ -513,7 +597,7 @@ void Rev2Effects::highPassBlock (float* l, float* r, int n)
             const float v2 = svf2[c] + a2 * svf1[c] + a3 * v3;
             svf1[c] = 2.0f * v1 - svf1[c];
             svf2[c] = 2.0f * v2 - svf2[c];
-            *io[c] += mix * ((x - svfK * v1 - v2) - x);
+            *io[c] = dryG * x + wetG * (x - svfK * v1 - v2);
         }
     }
 }
