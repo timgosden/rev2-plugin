@@ -124,9 +124,16 @@ int main (int argc, char** argv)
             std::cout << (ok ? "ok   " : "FAIL ") << "gated seq: rest and reset" << std::endl;
             failures += ok ? 0 : 1;
         }
-        expect ("gated seq off without Play", ons (run (gated, false, { 60 }, 256, 1.0)), { 60 });
         {
-            const auto n = ons (run (gated, false, { 60 }, 256, 1.0));
+            // The gated sequencer has no Play button: it runs whenever a note is held.
+            const bool ok = ons (run (gated, false, { 60 }, 256, 1.0)).size() >= 5;
+            std::cout << (ok ? "ok   " : "FAIL ") << "gated seq runs without Play" << std::endl;
+            failures += ok ? 0 : 1;
+        }
+        {
+            auto plain = gated;
+            set (plain, 111, 0);     // no destination: the key just plays
+            const auto n = ons (run (plain, false, { 60 }, 256, 1.0));
             const bool once = n.size() == 1;
             std::cout << (once ? "ok   " : "FAIL ") << "key plays once when nothing is running" << std::endl;
             failures += once ? 0 : 1;

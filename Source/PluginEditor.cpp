@@ -731,7 +731,7 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
     followLed.onClick = [this] { processor.setFollowHardware (followLed.getToggleState()); };
     playLed.onClick = [this] { processor.playFromLogic = playLed.getToggleState(); };
     sendOnLoadLed.onClick = [this] { processor.sendOnLoad = sendOnLoadLed.getToggleState(); };
-    seqLed.onClick = [this] { processor.seqPlay = seqLed.getToggleState(); };
+    seqLed.onClick = [this] { processor.setSeqPlay (seqLed.getToggleState()); };
     addAndMakeVisible (seqLed);
 
     setupButton.onClick = [this]

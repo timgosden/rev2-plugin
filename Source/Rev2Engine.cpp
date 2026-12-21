@@ -264,7 +264,12 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
     v.age = ++clock;
     v.glideFrom = l.glideOn ? lastPitch[layer] : (float) note;
     v.pitch = v.glideFrom;
-    v.pan = l.panFixed ? ((int) (&v - voices) % 2 == 0 ? -1.0f : 1.0f) : (index % 2 == 0 ? -1.0f : 1.0f);
+    // Pan spread, from the guide: every other voice goes the other way, each by a different amount.
+    // The spacing between voices is an estimate until calibration.
+    {
+        const int slot = (int) (&v - voices);
+        v.pan = (slot % 2 == 0 ? -1.0f : 1.0f) * (float) (slot / 2 + 1) / (float) (maxVoices / 2);
+    }
 
     for (int o = 0; o < 2; ++o)
         if (l.oscReset[o] || ! wasActive)
@@ -338,8 +343,16 @@ void Rev2Engine::voiceOff (int layer, int note)
 Rev2Engine::Player::Mode Rev2Engine::modeFor (int layer) const
 {
     const auto& l = layers[layer];
-    if (l.arpOn)       return Player::arp;       // on the Rev2 the arpeggiator and the sequencer exclude each other
-    if (seqPlaying)    return l.seqType == 0 ? Player::gatedSeq : Player::polySeq;
+    // From the user's guide: the arpeggiator and the sequencer exclude each other. The poly
+    // sequencer runs while Play is on. The gated sequencer has no Play button: with the type set
+    // to Gated it runs whenever a note is held. Here it also needs a track with a destination,
+    // so a program that never set the gated sequencer up plays normally.
+    if (seqPlaying && l.seqType == 1)
+        return Player::polySeq;
+    if (l.arpOn)
+        return Player::arp;
+    if (l.seqType == 0 && (l.gatedDest[0] | l.gatedDest[1] | l.gatedDest[2] | l.gatedDest[3]) != 0)
+        return Player::gatedSeq;
     return Player::direct;
 }
 
@@ -348,7 +361,7 @@ Rev2Engine::Player::Mode Rev2Engine::modeFor (int layer) const
 // 10 thirty-second, 11 thirty-second triplet, 12 sixty-fourth triplet.
 double Rev2Engine::stepSamples (int layer, int stepIndex) const
 {
-    static const double beats[] = { 2.0, 1.0, 0.5, 0.5, 0.5, 1.0 / 3.0, 0.25, 0.25, 0.25, 1.0 / 6.0, 0.125, 1.0 / 12.0, 1.0 / 24.0 };
+    static const double beats[] = { 2.0, 1.0, 0.5, 0.5, 0.5, 1.0 / 3.0, 0.25, 0.25, 0.25, 1.0 / 6.0, 0.125, 1.0 / 12.0, 1.0 / 16.0 };   // the last is 64th notes (BPM x 16 in the guide)
     static const double swing[] = { 0, 0, 0, 0.167, 0.333, 0, 0, 0.167, 0.333, 0, 0, 0, 0 };
     const auto& l = layers[layer];
     const int div = juce::jlimit (0, 12, l.clockDiv);
@@ -702,9 +715,11 @@ void Rev2Engine::updateVoice (Voice& v)
         switch (lfo.shape)
         {
             case 0:  v.lfoValue[i] = 1.0f - 4.0f * std::abs (p - 0.5f); break;   // triangle
-            case 1:  v.lfoValue[i] = 2.0f * p - 1.0f; break;                     // sawtooth
-            case 2:  v.lfoValue[i] = 1.0f - 2.0f * p; break;                     // reverse saw
-            case 3:  v.lfoValue[i] = p < 0.5f ? 1.0f : -1.0f; break;             // square
+            // The guide: triangle and random swing both ways; sawtooth, reverse sawtooth and
+            // square only go positive (so a square gives a trill above the note).
+            case 1:  v.lfoValue[i] = p; break;                                   // sawtooth
+            case 2:  v.lfoValue[i] = 1.0f - p; break;                            // reverse saw
+            case 3:  v.lfoValue[i] = p < 0.5f ? 1.0f : 0.0f; break;              // square
             default: v.lfoValue[i] = v.lfoHold[i]; break;                        // random
         }
     }
@@ -865,7 +880,10 @@ void Rev2Engine::updateVoice (Voice& v)
         const float level = juce::jlimit (0.0f, 1.0f, (float) l.vcaLevel / 127.0f + aenv * envAmt + sum.vca);
         v.gainTarget = level * (float) l.volume / 127.0f;   // the chip's VCA is linear
 
-        const float pan = juce::jlimit (-1.0f, 1.0f, v.pan * (float) l.spread / 127.0f + sum.pan);
+        // Pan Mod Mode, from the guide: Alternate sends pan modulation to the spread (each voice moves
+        // further from or nearer to the centre); Fixed pans the whole program.
+        const float pan = l.panFixed ? juce::jlimit (-1.0f, 1.0f, v.pan * (float) l.spread / 127.0f + sum.pan)
+                                     : juce::jlimit (-1.0f, 1.0f, v.pan * juce::jlimit (-1.0f, 1.0f, (float) l.spread / 127.0f + sum.pan));
         const float angle = (pan + 1.0f) * juce::MathConstants<float>::pi * 0.25f;
         v.panL = std::cos (angle);
         v.panR = std::sin (angle);

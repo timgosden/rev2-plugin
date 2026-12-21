@@ -598,6 +598,17 @@ void Rev2LinkProcessor::setValue (const Rev2Params::Def& def, int layer, int val
     link.sendNow (juce::MidiMessage::controllerEvent (ch, 38, value & 0x7F));
 }
 
+void Rev2LinkProcessor::setSeqPlay (bool shouldPlay)
+{
+    seqPlay = shouldPlay;
+    // NRPN 1088 is the Rev2's sequencer Play/Stop (user's guide, Control NRPN Data).
+    const int ch = juce::jlimit (1, 16, midiChannel.load());
+    link.sendNow (juce::MidiMessage::controllerEvent (ch, 99, 1088 >> 7));
+    link.sendNow (juce::MidiMessage::controllerEvent (ch, 98, 1088 & 0x7F));
+    link.sendNow (juce::MidiMessage::controllerEvent (ch, 6, 0));
+    link.sendNow (juce::MidiMessage::controllerEvent (ch, 38, shouldPlay ? 1 : 0));
+}
+
 void Rev2LinkProcessor::sendPatch()
 {
     juce::MemoryBlock dump;
