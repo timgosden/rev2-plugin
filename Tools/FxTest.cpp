@@ -257,7 +257,7 @@ namespace
                 lo = juce::jmin (lo, last); hi = juce::jmax (hi, last);
             }
             const double sweepMs = (hi - lo) / (2.0 * pi * hz) * 1000.0;
-            check (std::abs (sweepMs - 10.0) < 0.6, "Chorus depth at full: delay sweeps 10 ms peak to peak", juce::String (sweepMs, 2) + " ms");
+            check (std::abs (sweepMs - 11.32) < 0.6, "Chorus depth at full: delay sweeps 11.3 ms peak to peak (measured)", juce::String (sweepMs, 2) + " ms");
         }
     }
 

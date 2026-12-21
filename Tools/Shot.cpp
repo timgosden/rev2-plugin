@@ -34,12 +34,22 @@ int main (int argc, char** argv)
         const int settle = (int) (0.25 * rate);
 
         juce::MemoryBlock base ((size_t) Rev2Params::dataSize, true);
-        auto set = [] (juce::MemoryBlock& d, const juce::String& id, int v)
+        auto set = [] (juce::MemoryBlock& d, const juce::String& name, int v)
         {
-            if (auto* def = Rev2Params::find (id))
+            const bool onlyA = name.startsWith ("a:"), onlyB = name.startsWith ("b:");   // one layer only
+            if (auto* def = Rev2Params::find (onlyA || onlyB ? name.substring (2) : name))
                 for (int layer = 0; layer < (def->global ? 1 : 2); ++layer)
-                    d[(size_t) (def->offset + layer * Rev2Params::layerBOffset)] = (char) v;
+                    if (! (onlyA && layer == 1) && ! (onlyB && layer == 0))
+                        d[(size_t) (def->offset + layer * Rev2Params::layerBOffset)] = (char) v;
         };
+        // The patch that was loaded when the run started, for "ownPatch" steps (EXTRA TESTS).
+        juce::MemoryBlock own;
+        {
+            juce::MemoryBlock syx;
+            juce::File (argv[2]).getSiblingFile ("patch-before-calibration.syx").loadFileAsData (syx);
+            if (syx.getSize() > 5)
+                own = Rev2Patch::unpack (static_cast<const juce::uint8*> (syx.getData()) + 4, (int) syx.getSize() - 5);
+        }
         if (auto* b = manifest["base"].getDynamicObject())
             for (auto& kv : b->getProperties())
                 set (base, kv.name.toString(), (int) kv.value);
@@ -53,7 +63,7 @@ int main (int argc, char** argv)
                 const auto file = st["file"].toString();
                 if (only.isNotEmpty() && ! file.contains (only))
                     continue;
-                auto prog = base;
+                auto prog = (bool) st["ownPatch"] && own.getSize() > 0 ? own : base;
                 if (auto* o = st["set"].getDynamicObject())
                     for (auto& kv : o->getProperties())
                         set (prog, kv.name.toString(), (int) kv.value);
@@ -74,11 +84,18 @@ int main (int argc, char** argv)
                     ev.push_back ({ on, 1, note, vel, {} });
                 }
                 ev.push_back ({ off, 2, note, 0, {} });
+                if (auto* chord = st["chord"].getArray())
+                    for (auto& n : *chord)
+                    {
+                        ev.push_back ({ on, 1, (int) n, vel, {} });
+                        ev.push_back ({ off, 2, (int) n, 0, {} });
+                    }
                 lengths[file] = (juce::int64) st["endSample"];
             }
 
         for (auto& [file, events] : files)
         {
+            std::stable_sort (events.begin(), events.end(), [] (const Ev& x, const Ev& y) { return x.at < y.at; });
             Rev2Engine engine;
             engine.prepare (rate);
             const int block = 64;

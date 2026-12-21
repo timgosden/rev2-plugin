@@ -42,7 +42,7 @@ namespace
     // Slop: each oscillator wanders slowly (it turns round every 10 to 40 seconds), far more
     // at high settings than a linear knob would suggest. Spread (standard deviation) in cents,
     // measured from single notes and from 16-voice unison stacks.
-    constexpr float slopCents[] = { 0.0f, 2.5f, 8.0f, 24.0f, 58.0f, 85.0f, 112.0f, 138.0f, 160.0f };
+    constexpr float slopCents[] = { 0.0f, 1.4f, 2.0f, 10.0f, 36.0f, 60.0f, 85.0f, 108.0f, 125.0f };   // refit 21 Dec on 8 s single notes, 8 per setting
     // Glide, measured over two octaves: a constant rate (Fixed Rate modes) or a fixed time
     // (Fixed Time modes). Seconds for 24 semitones, or seconds for any glide.
     constexpr float glideRate24[] = { 0.001f, 0.012f, 0.03f, 0.044f, 0.06f, 0.09f, 0.13f, 0.53f, 2.2f };
@@ -61,8 +61,9 @@ namespace
     //   Saw:        sawtooth; Shape Mod adds a step down of 0.6, (1 - width) into the cycle.
     //   Saw + tri:  0.4 saw + 0.76 triangle; with Shape Mod, 0.6 saw + 0.5 triangle and a
     //               step up of 0.25 for the last `width` of the cycle.
-    //   Triangle:   triangle with its low point at the saw's reset; Shape Mod adds the pulse
-    //               at its full level (1.19 peak to peak) for the first `width` of the cycle.
+    //   Triangle:   triangle with its low point at the saw's reset, plus a touch of saw; Shape
+    //               Mod adds the pulse at its full level (1.19 peak to peak) for the first
+    //               `width` of the cycle, still there (thin) at 99.
     //   Pulse:      1.24 peak to peak, high for `width` of the cycle; it thins out to almost
     //               nothing at 0 and 99.
     // Every shape is centred on zero, as it is after the chip's coupling capacitor.
@@ -83,7 +84,10 @@ namespace
             case 1: return modded ? 0.9f * saw() + 0.6f * rect (0.0f, juce::jmin (0.999f, 1.04f - width)) : saw();
             case 2: return modded ? 0.6f * saw() + 0.5f * tri() + 0.25f * rect (wrap (1.03f - width), width)
                                   : 0.4f * saw() + 0.76f * tri();
-            case 3: return 0.97f * tri() + (modded ? 1.19f * rect (0.0f, width) : 0.0f);
+            // Measured: a little even-harmonic lean (2nd harmonic about -27 dB), and at Shape Mod
+            // 99 a thin pulse is still there (flat harmonics around -25 dB), where the pulse wave
+            // itself thins out to nothing.
+            case 3: return 0.97f * tri() + 0.11f * saw() + (width > 0.004f ? 1.19f * rect (0.0f, juce::jmin (width, 0.985f)) : 0.0f);
             case 4: return 1.24f * rect (0.0f, juce::jlimit (0.004f, 0.99f, width));
             default: return 0.0f;
         }
@@ -299,9 +303,12 @@ float Rev2Engine::EnvState::advance (const Env& e, float dt, bool repeat, float 
 //==============================================================================
 Rev2Engine::Voice* Rev2Engine::findVoice (int layer)
 {
-    // In stack and split modes each layer gets half the voices, as on the hardware.
-    const int first = layerMode == 0 ? 0 : layer * (maxVoices / 2);
-    const int count = layerMode == 0 ? maxVoices : maxVoices / 2;
+    // In stack and split modes each layer gets half the voices, as on the hardware (the Prophet
+    // '08 guide: layer A on voices 1-4, B on 5-8, measured the same on Tim's 8-voice Rev2). Each
+    // layer steps round its own voices, so pan spread alternates sides within a layer.
+    const int first = layerMode == 0 ? 0 : layer * (polyphony / 2);
+    const int count = layerMode == 0 ? polyphony : polyphony / 2;
+    auto& roundRobin = layerRobin[layer];
 
     Voice* oldest = nullptr;
     for (int i = 0; i < count; ++i)
@@ -337,7 +344,7 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
         // Measured: at full Pan Spread the first voice sits about half way to the right (8 dB
         // between left and right). The recordings only show the first voice; the others are
         // taken to alternate sides at the same distance, as the guide describes.
-        v.pan = (slot % 2 == 0 ? 0.52f : -0.52f);
+        v.pan = ((slot - (layerMode == 0 ? 0 : layer * (polyphony / 2))) % 2 == 0 ? 0.52f : -0.52f);
     }
 
     if (! v.driftStarted)
@@ -390,9 +397,10 @@ void Rev2Engine::voiceOn (int layer, int note, float velocity)
     if (l.unison)
     {
         // Mono: every unison voice moves to the new note.
-        const int n = juce::jmin (l.unisonVoices, layerMode == 0 ? maxVoices : maxVoices / 2);
-        const int first = layerMode == 0 ? 0 : layer * (maxVoices / 2);
-        for (int i = 0; i < (layerMode == 0 ? maxVoices : maxVoices / 2); ++i)
+        // Measured (EXTRA TESTS, 8-voice Rev2): unison stops at 4 voices; 5 to 8 sound as 4.
+        const int n = juce::jmin (l.unisonVoices, polyphony / 2);
+        const int first = layerMode == 0 ? 0 : layer * (polyphony / 2);
+        for (int i = 0; i < (layerMode == 0 ? polyphony : polyphony / 2); ++i)
             if (i >= n && voices[first + i].layer == layer)
                 voices[first + i].active = false;
         // Measured: the voices sit in pairs either side of the note, at 1, 2, 3 ... times the
@@ -913,12 +921,15 @@ void Rev2Engine::updateVoice (Voice& v)
                 continue;
             }
             const int src = m.source == 20 ? 0 : 1;
-            // Audio Out at the old full depth was far too strong (Tim's A/B: a noisy hash on Sitcom
-            // Piano). A quarter is a guess until CALIBRATE measures it.
+            // Fitted to EXTRA TESTS (21 Dec 2026, Audio Out and Noise into osc 1, osc 2 and cutoff
+            // at 7 amounts): Audio Out to pitch a quarter of the old depth, Audio Out to cutoff
+            // much weaker again; Noise 0.7 of the old depth to both.
             const float x = (float) m.amount / 127.0f * (m.source == 22 ? 0.25f : 1.0f);
-            if (m.dest == 1 || m.dest == 3) v.fmDepth[src * 3 + 0] += x * 63.5f;
-            if (m.dest == 2 || m.dest == 3) v.fmDepth[src * 3 + 1] += x * 63.5f;
-            if (m.dest == 10)               v.fmDepth[src * 3 + 2] += x * 163.0f;
+            const float ps = src == 0 ? 0.7f : 1.0f;
+            const float cs = src == 0 ? 0.7f : 0.15f;
+            if (m.dest == 1 || m.dest == 3) v.fmDepth[src * 3 + 0] += x * 63.5f * ps;
+            if (m.dest == 2 || m.dest == 3) v.fmDepth[src * 3 + 1] += x * 63.5f * ps;
+            if (m.dest == 10)               v.fmDepth[src * 3 + 2] += x * 163.0f * cs;
         }
     for (const auto* m : { &l.wheel, &l.pressure, &l.velocity })
         if (m->dest != 0 && m->amount != 0)
@@ -1096,12 +1107,15 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
 
     for (int i = 0; i < n; ++i)
     {
-        // Audio-rate modulation: white noise, or the voice's own output from the last sample
-        // (scaled so a plain full-level oscillator swings about +/-1). Depth is not measured yet.
+        // Audio-rate modulation: stepped noise, or the voice's own output from the last sample
+        // (scaled so a plain full-level oscillator swings about +/-1).
         float incMul[2] = { 1.0f, 1.0f }, cutMul = 1.0f;
         if (fm)
         {
-            const float nz = random.nextFloat() * 2.0f - 1.0f, au = juce::jlimit (-1.5f, 1.5f, v.lastOut);
+            // Measured: the Rev2's Noise mod source is stepped, a new random value about 2,000
+            // times a second, not smooth white noise (EXTRA TESTS: 7.7 dB error smooth, ~3 dB stepped).
+            if ((v.nzCount -= 2000.0f / (float) osr) <= 0.0f) { v.nzHeld = random.nextFloat() * 2.0f - 1.0f; v.nzCount += 1.0f; }
+            const float nz = v.nzHeld, au = juce::jlimit (-1.5f, 1.5f, v.lastOut);
             const float* d = v.fmDepth;
             incMul[0] = std::exp2 ((d[0] * nz + d[3] * au) / 12.0f);
             incMul[1] = std::exp2 ((d[1] * nz + d[4] * au) / 12.0f);

@@ -30,6 +30,7 @@ public:
 
 private:
     static constexpr int maxVoices = 16, tick = 16;
+    int polyphony = 8;   // Tim's Rev2 is the 8-voice model
 
     struct Lfo  { int rate, shape, amount, dest; bool sync, keySync; };
     struct Slot { int source, amount, dest; };
@@ -97,6 +98,7 @@ private:
         bool driftStarted = false;
         float inc[2] = {}, pw[2] = { 0.5f, 0.5f };
         float mixA = 0.5f, mixB = 0.5f, subLevel = 0.0f, noiseLevel = 0.0f;
+        float nzHeld = 0.0f, nzCount = 0.0f;
         float g = 0.1f, gTarget = 0.1f, k = 0.0f, resoGain = 1.0f, audioMod = 0.0f, audioModDepth = 0.0f, s[4] = {};
         float gain = 0.0f, gainTarget = 0.0f, panL = 0.7f, panR = 0.7f;
         EnvState fenv, aenv, env3;
@@ -145,7 +147,7 @@ private:
     float bend = 0.0f, modWheel = 0.0f, pressure = 0.0f;
     bool sustainPedal = false;
     float lastPitch[2] = { 60.0f, 60.0f };
-    int roundRobin = 0;
+    int layerRobin[2] = { 0, 0 };
     juce::Random random;
     std::vector<int> offsets;
     Player players[2];
