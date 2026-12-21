@@ -49,22 +49,22 @@ namespace PresetTags
         return it != words.end() ? it->second : untyped;
     }
 
-    // From the name alone. "AML Divine BA Rolling" and "Warm Pad" both work; the first word
-    // that says something wins, so "Bass Pluck" is a bass. Short codes count when written in
-    // capitals or as the first or second word, so "Back to the Future" doesn't become a bass.
+    // From the name alone. Codes in capitals are read first, left to right ("AML Divine BA
+    // Rolling", "PD Moody"); then whole words from the end, since the sound is usually
+    // the last word ("Warm Pad", "Pluck Bass", "Sub Kick"). "Back to the Future" stays untyped.
     inline int guessFromName (const juce::String& name)
     {
         juce::StringArray tokens;
         tokens.addTokens (name, " _-.:/()[]+,", "");
         tokens.removeEmptyStrings();
-        for (int i = 0; i < tokens.size(); ++i)
-        {
-            const auto w = tokens[i].toUpperCase();
-            if (w.length() <= 3 && i > 1 && tokens[i] != w)
-                continue;
-            if (const auto t = typeForWord (w); t != untyped)
-                return t;
-        }
+        for (auto& token : tokens)
+            if (token.length() <= 3 && token == token.toUpperCase() && token.containsAnyOf ("ABCDEFGHIJKLMNOPQRSTUVWXYZ"))
+                if (const auto t = typeForWord (token); t != untyped)
+                    return t;
+        for (int i = tokens.size(); --i >= 0;)
+            if (tokens[i].length() >= 3)
+                if (const auto t = typeForWord (tokens[i].toUpperCase()); t != untyped)
+                    return t;
         // Words run together, like "SubBass" or "DreamPad"
         const auto upper = name.toUpperCase();
         for (auto [word, t] : std::initializer_list<std::pair<const char*, int>> {
