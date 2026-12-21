@@ -71,7 +71,8 @@ private:
     juce::Rectangle<int> setupBox;
     juce::ToggleButton followLed { "FOLLOW" }, playLed { "PLAY" }, sendOnLoadLed { "AUTO SEND" }, seqLed { "SEQ" };
     juce::ToggleButton layerA { "A" }, layerB { "B" };
-    juce::Slider latencyKnob;
+    juce::Slider latencyKnob, volumeKnob;
+    juce::Rectangle<int> volumeLabel;
     juce::Rectangle<int> meterArea;
     juce::OwnedArray<juce::ToggleButton> lfoButtons, modButtons;
     juce::StringArray outIds, inIds;

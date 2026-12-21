@@ -9,7 +9,7 @@ offsets, the same ones Source/Rev2Params.cpp uses.
 """
 import sys
 
-O = dict(osc1freq=12, osc2freq=13, osc1fine=2, osc2fine=3, osc1shape=4, osc2shape=5, osc1shapemod=6, osc2shapemod=7,
+O = dict(osc1freq=0, osc2freq=1, osc1fine=2, osc2fine=3, osc1shape=4, osc2shape=5, osc1shapemod=6, osc2shapemod=7,
          osc1glide=8, osc2glide=9, osc1key=10, osc2key=11, osc1reset=12, osc2reset=13, mix=14, sub=15, noise=16, sync=17,
          glidemode=18, glide=19, bendrange=20, slop=21, cutoff=22, reso=23, keyamt=24, audiomod=25, poles=26, vcalevel=27,
          volume=28, spread=29, env3dest=30, env3repeat=31, fenvamt=32, aenvamt=33, env3amt=34, fenvvel=35, aenvvel=36,

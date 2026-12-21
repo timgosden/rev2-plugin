@@ -576,6 +576,7 @@ namespace
           { "PRINT",          { "#print*2", "#take*2" } },
           { "LAYER",          { "#layerA", "#layerB", "layermode*2", "splitpoint" } },
           { "CLOCK",          { "bpm", "clockdiv*2" } },
+          { "OUTPUT",         { "#volume" } },
           { " ",              { "#setup*2" } } },
 
         { { "OSCILLATOR 1",   { "osc1freq", "osc1fine", "osc1shape", "osc1shapemod", "osc1glide", "osc1key", "osc1reset" } },
@@ -733,6 +734,20 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
     latencyKnob.setRange (0.0, 100.0, 0.1);
     latencyKnob.onValueChange = [this] { processor.setLatencyMs (latencyKnob.getValue()); };
 
+    volumeKnob.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+    volumeKnob.setTextBoxStyle (juce::Slider::NoTextBox, true, 0, 0);
+    volumeKnob.setRotaryParameters (juce::degreesToRadians (225.0f), juce::degreesToRadians (495.0f), true);
+    volumeKnob.setNormalisableRange ({ -60.0, 12.0, 0.1, 2.0 });
+    volumeKnob.setDoubleClickReturnValue (true, 0.0);
+    volumeKnob.onDragStart = [this] { processor.getVolume().beginChangeGesture(); };
+    volumeKnob.onDragEnd = [this] { processor.getVolume().endChangeGesture(); };
+    volumeKnob.onValueChange = [this]
+    {
+        processor.getVolume().setValueNotifyingHost (processor.getVolume().convertTo0to1 ((float) volumeKnob.getValue()));
+        repaint (volumeLabel);
+    };
+    addAndMakeVisible (volumeKnob);
+
     for (juce::Component* c : std::initializer_list<juce::Component*> { &grabButton, &sendButton, &presetsButton, &setupButton, &printButton, &varyButton,
                                                                         &prevButton, &nextButton, &layerA, &layerB })
         addAndMakeVisible (c);
@@ -837,6 +852,11 @@ void Rev2Panel::buildLayout()
                     gph->setBounds (cell.reduced (4, 0));
                     addAndMakeVisible (gph);
                 }
+                else if (item == "#volume")
+                {
+                    volumeKnob.setBounds (cell.withTrimmedBottom (24).withSizeKeepingCentre (44, 44));
+                    volumeLabel = cell.withTop (cell.getBottom() - 24);
+                }
                 else if (item == "#presets") presetsButton.setBounds (button);
                 else if (item == "#grab")    grabButton.setBounds (button);
                 else if (item == "#send")    sendButton.setBounds (button);
@@ -936,6 +956,11 @@ void Rev2Panel::refreshOptions()
     sendOnLoadLed.setToggleState (processor.sendOnLoad, juce::dontSendNotification);
     seqLed.setToggleState (processor.seqPlay, juce::dontSendNotification);
     latencyKnob.setValue (processor.getLatencyMs(), juce::dontSendNotification);
+    if (! volumeKnob.isMouseButtonDown() && std::abs ((float) volumeKnob.getValue() - processor.getVolume().get()) > 0.04f)
+    {
+        volumeKnob.setValue (processor.getVolume().get(), juce::dontSendNotification);   // Logic's automation moves it
+        repaint (volumeLabel);
+    }
 }
 
 void Rev2Panel::selectLayer (int l)
@@ -998,6 +1023,11 @@ void Rev2Panel::changeListenerCallback (juce::ChangeBroadcaster*)
 
 void Rev2Panel::timerCallback()
 {
+    if (! volumeKnob.isMouseButtonDown() && std::abs ((float) volumeKnob.getValue() - processor.getVolume().get()) > 0.04f)
+    {
+        volumeKnob.setValue (processor.getVolume().get(), juce::dontSendNotification);   // Logic's automation moves it
+        repaint (volumeLabel);
+    }
     if (setupOverlay->isVisible())
         setupOverlay->repaint (meterArea.expanded (2));
     {
@@ -1053,6 +1083,13 @@ void Rev2Panel::paintSetup (juce::Graphics& g, juce::Rectangle<int>)
 void Rev2Panel::paint (juce::Graphics& g)
 {
     g.fillAll (panel);
+    const auto paintVolumeLabel = [this, &g]
+    {
+        const auto db = volumeKnob.getValue();
+        g.setColour (legend);
+        g.setFont (Rev2Look::legendFont());
+        g.drawFittedText (db <= -59.9 ? "OFF" : (db > 0.04 ? "+" : "") + juce::String (db, 1) + " DB", volumeLabel, juce::Justification::centredTop, 1);
+    };
 
     // Wooden end cheeks
     for (auto side : { 0, panelWidth - cheek })
@@ -1129,6 +1166,7 @@ void Rev2Panel::paint (juce::Graphics& g)
         const auto line = touchedAt != 0 ? (touchedLabel.toUpperCase() + "   " + touchedValue) : processor.getStatus();
         g.drawFittedText (line, inner, juce::Justification::centredLeft, 1);
     }
+    paintVolumeLabel();
 }
 
 void Rev2Panel::resized() {}

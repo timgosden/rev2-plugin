@@ -7,6 +7,12 @@ Rev2LinkProcessor::Rev2LinkProcessor()
                         .withInput ("Rev2 Audio In", juce::AudioChannelSet::stereo(), true)
                         .withOutput ("Output", juce::AudioChannelSet::stereo(), true))
 {
+    // Output volume for whatever the plugin is passing on: the Rev2's audio or the soft synth.
+    // A host parameter, so Logic can automate it.
+    addParameter (volumeParam = new juce::AudioParameterFloat (juce::ParameterID { "volume", 1 }, "Volume",
+                                                               juce::NormalisableRange<float> (-60.0f, 12.0f, 0.1f, 2.0f), 0.0f,
+                                                               juce::AudioParameterFloatAttributes().withLabel ("dB")));
+
     link.onPatchReceived = [this] (const juce::MemoryBlock& dump)
     {
         loadEditBufferDump (dump);
@@ -60,6 +66,8 @@ bool Rev2LinkProcessor::isBusesLayoutSupported (const BusesLayout& layouts) cons
 
 void Rev2LinkProcessor::prepareToPlay (double sr, int)
 {
+    volumeGain.reset (sr, 0.02);
+    volumeGain.setCurrentAndTargetValue (volumeParam->get() <= -59.9f ? 0.0f : juce::Decibels::decibelsToGain (volumeParam->get()));
     if (audioDevice.isNotEmpty() && (std::abs (sr - sampleRate) > 1.0 || ! audioIn.isOpen()))
     {
         audioNeedsOpen = true;
@@ -257,6 +265,20 @@ void Rev2LinkProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         link.sendBlock (out, sampleRate);
     }
     midi.clear();
+
+    // Output volume, last of all, so PRINT, CALIBRATE and the latency measurement see the
+    // level that came in. The bottom of the knob is silence.
+    const float db = volumeParam->get();
+    volumeGain.setTargetValue (db <= -59.9f ? 0.0f : juce::Decibels::decibelsToGain (db));
+    if (volumeGain.isSmoothing() || std::abs (volumeGain.getTargetValue() - 1.0f) > 1.0e-6f)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            const float g = volumeGain.getNextValue();
+            for (int c = 0; c < outChannels; ++c)
+                buffer.getWritePointer (c)[i] *= g;
+        }
+    }
 }
 
 //==============================================================================
@@ -992,6 +1014,7 @@ void Rev2LinkProcessor::getStateInformation (juce::MemoryBlock& destData)
     xml.setAttribute ("follow", follow.load());
     xml.setAttribute ("sendOnLoad", sendOnLoad.load());
     xml.setAttribute ("latencyMs", latencyMs);
+    xml.setAttribute ("volumeDb", (double) volumeParam->get());
     xml.setAttribute ("sound", soundMode.load());
     xml.setAttribute ("seq", seqPlay.load());
     xml.setAttribute ("audioDevice", audioDevice);
@@ -1010,6 +1033,7 @@ void Rev2LinkProcessor::setStateInformation (const void* data, int sizeInBytes)
     setFollowHardware (xml->getBoolAttribute ("follow", true));
     sendOnLoad = xml->getBoolAttribute ("sendOnLoad", true);
     latencyMs = xml->getDoubleAttribute ("latencyMs", 0.0);
+    *volumeParam = (float) xml->getDoubleAttribute ("volumeDb", 0.0);
     soundMode = juce::jlimit (0, 2, xml->getIntAttribute ("sound", 0));
     seqPlay = xml->getBoolAttribute ("seq", false);
     setLatencySamples (juce::roundToInt (latencyMs * sampleRate / 1000.0));
