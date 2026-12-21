@@ -342,6 +342,38 @@ juce::String Rev2Calibrator::start (const juce::MemoryBlock& baseProgram, double
         }
     }
 
+    // Top-up: runs recorded before format 2 had the Rev2's sequencer gating every held note
+    // (half a second on, half a second off), which spoiled the tests that need a long note.
+    // If the newest finished run is one of those, record only those sections again, into the
+    // same folder, and keep the rest.
+    topUp = false;
+    if (resumeFolder == juce::File())
+    {
+        juce::Time newest;
+        for (const auto& f : root.findChildFiles (juce::File::findDirectories, false))
+        {
+            const auto m = f.getChildFile ("manifest.json");
+            if (! m.existsAsFile() || m.getLastModificationTime() < newest
+                || juce::Time::getCurrentTime() - m.getLastModificationTime() > juce::RelativeTime::days (7))
+                continue;
+            const auto v = juce::JSON::parse (m);
+            const auto* list = v["steps"].getArray();
+            if (list == nullptr || ! (bool) v["complete"] || (int) v["format"] >= 2
+                || (int) v["stepsPlanned"] != (int) steps.size() || std::abs ((double) v["sampleRate"] - sampleRate) > 0.5)
+                continue;
+            newest = m.getLastModificationTime();
+            resumeFolder = f;
+            topUp = true;
+            done.clear();
+            for (auto& e : *list)
+                if (! needsLongNotes (e["section"].toString()))
+                    done.add (e);
+        }
+        if (topUp)
+            while (resumeIndex < (int) steps.size() && ! needsLongNotes (steps[(size_t) resumeIndex].section))
+                ++resumeIndex;
+    }
+
     folder = resumeFolder != juce::File() ? resumeFolder
                                           : root.getChildFile (juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H%M"));
     if (! folder.createDirectory())
@@ -360,7 +392,8 @@ juce::String Rev2Calibrator::start (const juce::MemoryBlock& baseProgram, double
     for (auto& p : std::vector<std::pair<juce::String, int>> {
              { "osc1freq", 24 }, { "osc2freq", 24 }, { "osc1shape", 1 }, { "osc1key", 1 }, { "osc2key", 1 }, { "osc1reset", 1 },
              { "cutoff", 164 }, { "poles", 1 }, { "aenvamt", 127 }, { "aenvsustain", 127 }, { "volume", 127 },
-             { "bendrange", 2 }, { "bpm", 120 }, { "panmode", 1 } })
+             { "bendrange", 2 }, { "bpm", 120 }, { "panmode", 1 },
+             { "seqmode", 2 } })   // No Gate: a running sequencer must not chop the test notes
         setParam (base, p.first, p.second);
     for (int layer = 0; layer < 2; ++layer)
         for (int offset : { 111, 112, 113, 114, 116 })   // gated sequencer destinations and FX on/off
@@ -376,8 +409,17 @@ juce::String Rev2Calibrator::start (const juce::MemoryBlock& baseProgram, double
             backup.replaceWithData (syx.getData(), syx.getSize());
     }
 
+    // Stop the Rev2's sequencer (global NRPN 1088, Seq Play/Stop) on every channel.
+    for (int ch = 1; ch <= 16; ++ch)
+    {
+        link.sendNow (juce::MidiMessage::controllerEvent (ch, 99, 1088 >> 7));
+        link.sendNow (juce::MidiMessage::controllerEvent (ch, 98, 1088 & 127));
+        link.sendNow (juce::MidiMessage::controllerEvent (ch, 6, 0));
+        link.sendNow (juce::MidiMessage::controllerEvent (ch, 38, 0));
+    }
+
     index = resumeIndex;
-    sectionFile = resumeFile;
+    juce::ignoreUnused (resumeFile);
     currentSection.clear();
     if (! thread.isThreadRunning())
         thread.startThread();
@@ -401,11 +443,28 @@ void Rev2Calibrator::stop (const juce::String& reason)
     if (onFinished) onFinished();
 }
 
+bool Rev2Calibrator::needsLongNotes (const juce::String& section)
+{
+    return section.contains ("envelope") || section == "lfo" || section == "mods" || section == "slop" || section == "voices"
+        || section == "fx-chorus" || section.startsWith ("fx-phaser") || section.startsWith ("fx-flanger");
+}
+
+double Rev2Calibrator::topUpMinutes()
+{
+    Rev2Link dummyLink;
+    Rev2Calibrator c (dummyLink);
+    double seconds = 0.0;
+    for (auto& s : c.steps)
+        if (needsLongNotes (s.section))
+            seconds += settleSeconds + s.hold + s.release + gapSeconds + (s.firstNote >= 0 ? 0.5 : 0.0);
+    return seconds / 60.0;
+}
+
 juce::String Rev2Calibrator::getProgress() const
 {
     if (! running)
         return {};
-    return "Calibrating " + juce::String (index + 1) + " of " + juce::String ((int) steps.size()) + ": " + currentSection;
+    return juce::String (topUp ? "Top-up " : "Calibrating ") + juce::String (index + 1) + " of " + juce::String ((int) steps.size()) + ": " + currentSection;
 }
 
 juce::MemoryBlock Rev2Calibrator::programFor (const Step& s) const
@@ -425,7 +484,13 @@ void Rev2Calibrator::openSection (const juce::String& section)
 {
     closeWriter();
     currentSection = section;
-    currentFile = juce::String (++sectionFile).paddedLeft ('0', 2) + "-" + section + ".flac";
+    // The file number is the section's place in the full test list, so a resumed or top-up
+    // run writes the same file names as a run from the start.
+    int number = 1;
+    for (int i = 1; i <= index && i < (int) steps.size(); ++i)
+        if (steps[(size_t) i].section != steps[(size_t) i - 1].section)
+            ++number;
+    currentFile = juce::String (number).paddedLeft ('0', 2) + "-" + section + ".flac";
     const auto file = folder.getChildFile (currentFile);
     file.deleteFile();   // a cut-short take from an earlier run is recorded again from its start
     if (auto stream = file.createOutputStream())
@@ -542,7 +607,10 @@ void Rev2Calibrator::timerCallback()
             o->setProperty ("set", juce::var (set));
             done.add (juce::var (o));
 
-            if (++index >= (int) steps.size())
+            ++index;
+            while (topUp && index < (int) steps.size() && ! needsLongNotes (steps[(size_t) index].section))
+                ++index;
+            if (index >= (int) steps.size())
             {
                 stop ("Calibration finished. The recordings are in Music > Rev2 Link Calibration.");
                 return;
@@ -556,9 +624,9 @@ void Rev2Calibrator::timerCallback()
 void Rev2Calibrator::writeManifest (bool complete)
 {
     auto* root = new juce::DynamicObject();
-    root->setProperty ("format", 1);
+    root->setProperty ("format", complete || ! topUp ? 2 : 1);
     root->setProperty ("sampleRate", rate);
-    root->setProperty ("complete", complete);
+    root->setProperty ("complete", complete || topUp);
     root->setProperty ("stepsPlanned", (int) steps.size());
     root->setProperty ("settleSeconds", settleSeconds);
     auto* b = new juce::DynamicObject();

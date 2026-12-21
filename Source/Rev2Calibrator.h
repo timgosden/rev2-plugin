@@ -20,6 +20,7 @@ public:
     juce::String getProgress() const;
     juce::File getFolder() const { return folder; }
     static double estimateMinutes();
+    static double topUpMinutes();   // the sections a top-up records again
 
     // Audio thread: the Rev2's audio for this block.
     void process (const float* left, const float* right, int numSamples);
@@ -40,6 +41,7 @@ private:
 
     void timerCallback() override;
     void buildSteps();
+    static bool needsLongNotes (const juce::String& section);
     void beginStep();
     void openSection (const juce::String& section);
     void closeWriter();
@@ -53,7 +55,8 @@ private:
     juce::File folder;
     juce::var manifest;
     juce::Array<juce::var> done;
-    int channel = 1, index = 0, sectionFile = 0;
+    int channel = 1, index = 0;
+    bool topUp = false;
     double rate = 48000.0;
     bool running = false;
     Phase phase = Phase::settle;

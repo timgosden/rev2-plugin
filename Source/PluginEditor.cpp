@@ -3,6 +3,20 @@
 
 using namespace Rev2Colours;
 
+// A button that keeps the keyboard after a click is pressed again by Enter, so Enter in
+// Logic would step to another patch. Buttons here never take the keyboard.
+static void stopButtonsTakingKeys (juce::Component& c)
+{
+    if (dynamic_cast<juce::Button*> (&c) != nullptr)
+    {
+        c.setWantsKeyboardFocus (false);
+        c.setMouseClickGrabsKeyboardFocus (false);
+    }
+    for (auto* child : c.getChildren())
+        stopButtonsTakingKeys (*child);
+}
+
+
 //==============================================================================
 // One knob, LED switch or selector, bound to a Rev2 parameter. The id can hold
 // {l} (selected LFO) or {m} (selected mod slot), so one set of controls edits
@@ -736,11 +750,13 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
         }
         varyOverlay = std::make_unique<VariationsBox> (*this);
         addAndMakeVisible (*varyOverlay);
+        stopButtonsTakingKeys (*varyOverlay);
     };
     stepsButton.onClick = [this]
     {
         seqOverlay = std::make_unique<SeqEditor> (*this);
         addAndMakeVisible (*seqOverlay);
+        stopButtonsTakingKeys (*seqOverlay);
     };
     addAndMakeVisible (stepsButton);
     followLed.onClick = [this] { processor.setFollowHardware (followLed.getToggleState()); };
@@ -760,6 +776,7 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
     {
         presetOverlay = std::make_unique<PresetBrowser> (*this);
         addAndMakeVisible (*presetOverlay);
+        stopButtonsTakingKeys (*presetOverlay);
     };
 
     layerA.onClick = [this] { selectLayer (0); };
@@ -885,6 +902,7 @@ void Rev2Panel::buildLayout()
                     takeChip = std::make_unique<TakeChip> (*this);
                     takeChip->setBounds (button);
                     addAndMakeVisible (*takeChip);
+        stopButtonsTakingKeys (*takeChip);
                 }
                 else if (item == "#setup")   setupButton.setBounds (secBounds.withSizeKeepingCentre (secBounds.getWidth() - 16, 28));
                 else if (item == "#steps")   stepsButton.setBounds (button);
@@ -1191,6 +1209,8 @@ Rev2LinkEditor::Rev2LinkEditor (Rev2LinkProcessor& p)
                      Rev2Panel::panelWidth * 2, Rev2Panel::panelHeight * 2);
     getConstrainer()->setFixedAspectRatio ((double) Rev2Panel::panelWidth / Rev2Panel::panelHeight);
     setSize (Rev2Panel::panelWidth * 9 / 10, Rev2Panel::panelHeight * 9 / 10);
+
+    stopButtonsTakingKeys (*this);
 }
 
 Rev2LinkEditor::~Rev2LinkEditor() = default;
