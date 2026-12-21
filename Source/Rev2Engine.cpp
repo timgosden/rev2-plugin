@@ -68,7 +68,7 @@ namespace
     //   Pulse:      1.24 peak to peak, high for `width` of the cycle; it thins out to almost
     //               nothing at 0 and 99.
     // Every shape is centred on zero, as it is after the chip's coupling capacitor.
-    inline float oscillator (int shape, float phase, float inc, float width)
+    inline float oscillator (int shape, float phase, float inc, float width, float triSaw = 0.0f, float triHf = 1.0f)
     {
         const auto wrap = [] (float p) { return p - std::floor (p); };
         const auto saw = [&] { return 2.0f * phase - 1.0f - polyBlep (phase, inc); };
@@ -97,17 +97,28 @@ namespace
                 // a small falling saw of its own. Shape Mod slides the triangle part back against
                 // the saw, right round the cycle. Fits each recorded cycle to about -20 dB.
                 const auto lopsided = [] (float q) { return q < 0.6667f ? -1.0f + 3.0f * q : 1.0f - 6.0f * (q - 0.6667f); };
+                // Its triangle part turns saw-like at high pitch, like the triangle below (assumed
+                // the same: only the plain triangle was measured up there).
+                const auto part = [&] (float q)
+                {
+                    return triSaw <= 0.0f ? lopsided (q)
+                                          : (1.0f - triSaw) * lopsided (q) + triSaw * 1.26f * triHf * (2.0f * q - 1.0f - polyBlep (q, inc));
+                };
                 if (width <= 0.004f || width > 0.945f)
-                    return (width > 0.945f ? 0.58f : 0.52f) * saw() + 0.70f * lopsided (phase);
+                    return (width > 0.945f ? 0.58f : 0.52f) * saw() + 0.70f * part (phase);
                 const float q = wrap (phase + 0.93f * width + 0.08f * width * width);
-                return 0.69f * saw() + 0.70f * lopsided (q) - 0.14f * (2.0f * q - 1.0f - polyBlep (q, inc));
+                return 0.69f * saw() + 0.70f * part (q) - 0.14f * (2.0f * q - 1.0f - polyBlep (q, inc));
             }
             // Measured: a little even-harmonic lean (the late peak), and at Shape Mod
             // 99 a thin pulse is still there (flat harmonics around -25 dB), where the pulse wave
             // itself thins out to nothing.
             // Measured cycle by cycle (round 2, 15 Shape Mod steps): the added pulse stands 1.3 high
             // and is a little narrower than the knob at low settings; at 99 a sliver is left.
-            case 3: return 0.97f * skewTri() + (width > 0.004f ? 1.3f * rect (0.0f, juce::jmin (0.93f * width + 0.08f * width * width, 0.99f)) : 0.0f);
+            // At high pitch the Rev2's triangle stops being one (CALIBRATE, mods test): a clean
+            // triangle at 830 Hz, but at 2.1 kHz its harmonics are a sawtooth's (20 dB stronger
+            // than a triangle's) and by 5 kHz it is 10 dB quieter as well. Between 830 Hz and
+            // 2.1 kHz is not measured yet: a straight cross-fade until EXTRA TESTS round 4 is in.
+            case 3: return 0.97f * (triSaw <= 0.0f ? skewTri() : (1.0f - triSaw) * skewTri() + triSaw * 1.26f * triHf * saw()) + (width > 0.004f ? 1.3f * rect (0.0f, juce::jmin (0.93f * width + 0.08f * width * width, 0.99f)) : 0.0f);
             case 4: return 1.24f * rect (0.0f, juce::jlimit (0.004f, 0.99f, width));
             default: return 0.0f;
         }
@@ -1063,7 +1074,19 @@ void Rev2Engine::updateVoice (Voice& v)
         const float base = l.oscKey[o] ? v.pitch : 60.0f;
         const float semis = base + (float) (l.oscFreq[o] - 36) + ((float) l.oscFine[o] - 50.0f) * 0.0078f   // measured: 0.78 cents a step
                           + bend * (float) l.bendRange + (v.detuneCents + driftCents) / 100.0f + sum.osc[o];
-        v.inc[o] = juce::jlimit (0.000005f, 0.45f, semitonesToHz (semis) / (float) osr);
+        // Measured: the oscillators stop at about 16.3 Hz and 8.37 kHz (C0 and C9) however far
+        // the pitch is pushed.
+        v.inc[o] = juce::jlimit (0.000005f, 0.45f, semitonesToHz (juce::jlimit (12.0f, 120.0f, semis)) / (float) osr);
+        {
+            // Measured (CALIBRATE, osc freq and mods tests): every wave loses level at high pitch,
+            // nothing at 830 Hz, 2.3 dB by 2.1 kHz and 3.2 dB by 8.4 kHz, with its harmonics
+            // unchanged, so it is the oscillator and not the filter.
+            const float oct = std::log2 (juce::jmax (1.0f, v.inc[o] * (float) osr) / 523.25f);
+            const float droopDb = oct <= 0.667f ? 0.0f : oct <= 2.0f ? -1.725f * (oct - 0.667f) : -2.3f - 0.45f * (oct - 2.0f);
+            v.hfGain[o] = std::pow (10.0f, droopDb / 20.0f);
+            v.triSaw[o] = juce::jlimit (0.0f, 1.0f, (oct - 0.78f) / 1.22f);                    // 900 Hz to 2.1 kHz
+            v.triHf[o] = oct <= 2.0f ? 1.0f : std::pow (10.0f, -7.7f * (oct - 2.0f) / 20.0f);  // 10 dB down at 5.1 kHz
+        }
         const float width = (float) l.oscShapeMod[o] / 99.0f + sum.pw[o];
         v.pw[o] = juce::jlimit (0.0f, 1.0f, width);
         // Measured (EXTRA TESTS rounds 2 and 3): at Shape Mod 99 voices 1 to 4 leave a 1.5%
@@ -1225,8 +1248,8 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
         v.subPhase += inc0 * 0.5f;
         if (v.subPhase >= 1.0f) v.subPhase -= 1.0f;
 
-        const float o1 = oscillator (l.oscShape[0], v.phase[0], inc0, v.pw[0]);
-        const float o2 = oscillator (l.oscShape[1], v.phase[1], inc1, v.pw[1]);
+        const float o1 = v.hfGain[0] * oscillator (l.oscShape[0], v.phase[0], inc0, v.pw[0], v.triSaw[0], v.triHf[0]);
+        const float o2 = v.hfGain[1] * oscillator (l.oscShape[1], v.phase[1], inc1, v.pw[1], v.triSaw[1], v.triHf[1]);
         const float sub = v.subLevel > 0.0f ? (v.subPhase < 0.5f ? 1.0f : -1.0f) * v.subLevel : 0.0f;
         // white noise at the raised rate: most of its power lands above the host's band, so it
         // is louder here to keep the audible level the same at every rate

@@ -100,6 +100,7 @@ private:
         float drift[2] = {}, driftMid[2] = {}, driftTarget[2] = {};
         bool driftStarted = false;
         float inc[2] = {}, pw[2] = { 0.5f, 0.5f };
+        float hfGain[2] = { 1.0f, 1.0f }, triSaw[2] = {}, triHf[2] = { 1.0f, 1.0f };   // how the oscillators change at high pitch
         float mixA = 0.5f, mixB = 0.5f, subLevel = 0.0f, noiseLevel = 0.0f;
         float nzHeld = 0.0f, nzCount = 0.0f;
         float g = 0.1f, gTarget = 0.1f, k = 0.0f, resoGain = 1.0f, audioMod = 0.0f, audioModDepth = 0.0f, s[4] = {};

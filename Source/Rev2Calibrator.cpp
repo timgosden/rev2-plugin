@@ -406,6 +406,16 @@ void Rev2Calibrator::buildExtraSteps()
                      { { "osc1shape", shape }, { "osc2shape", shape }, { "osc1freq", 24 }, { "osc2freq", 30 }, { "mix", mix } },
                      note, 0.5f, 0.12f);
 
+    // 3b. Each wave at high pitch. CALIBRATE showed the triangle is clean at 830 Hz but a
+    //     sawtooth at 2.1 kHz, with nothing measured between: every 2 semitones from 523 Hz to
+    //     6.6 kHz, by the oscillator's own frequency and, for the triangle, by the key as well.
+    for (int shape : { 3, 2, 1, 4 })
+        for (int freq = 48; freq <= 92; freq += 2)
+            add ("high-pitch", shape == 3 ? "triangle" : shape == 2 ? "saw-tri" : shape == 1 ? "saw" : "pulse",
+                 { { "osc1shape", shape }, { "osc1freq", freq }, { "osc1shapemod", shape == 4 ? 50 : 0 } }, 60, 0.3f, 0.08f);
+    for (int note = 72; note <= 108; note += 2)
+        add ("high-pitch", "triangle-by-key", { { "osc1shape", 3 }, { "osc1freq", 36 } }, note, 0.3f, 0.08f);
+
     // 4. The same notes five times over: how much the Rev2 differs from one take to the next.
     for (int pass = 1; pass <= 5; ++pass)
     {
