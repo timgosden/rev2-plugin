@@ -7,7 +7,7 @@ An AU instrument (and VST3) that makes a Sequential Prophet Rev2 behave like a p
 - **Preset browser**: point it at a folder of `.syx` files and audition programs. Only the Rev2's edit buffer is written, never a saved program.
 - **Instrument mode**: MIDI from the Logic track is sent to the Rev2, and its audio comes back through the plugin's side chain input with latency compensation.
 - **Soft synth**: when the Rev2 is off or unplugged, or the host is bouncing offline, a built-in engine plays the same program, including the arpeggiator and both sequencers (SEQ is the Play button). It follows published measurements and the voice chip's datasheet, and is an approximation until CALIBRATE has been run.
-- **CALIBRATE** (in SETUP): plays about 40 minutes of test patches on the Rev2 and records them in stereo to `~/Music/Rev2 Link Calibration`, for fitting the soft synth to the hardware.
+- **CALIBRATE** (in SETUP): plays about 80 minutes of test patches on the Rev2 (synth, then each effect) and records them in stereo to `~/Music/Rev2 Link Calibration`, for fitting the soft synth to the hardware. If a run stops part way, pressing CALIBRATE again within a week carries on from the last finished recording (delete the folder to start afresh).
 - **PRINT, VARY, COPY FROM SYNTH**: record the Rev2 in time with the transport, make variations of a patch, and copy all saved programs off the synth into the preset folder.
 
 ## Checks

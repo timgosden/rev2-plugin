@@ -54,6 +54,20 @@ void Rev2Link::openPorts (const juce::String& wantedOut, const juce::String& wan
         online = output != nullptr;
     }
 
+    if (output != nullptr)
+    {
+        // Patches travel as SysEx, which the Rev2 only accepts on the port its global
+        // "MIDI Sysex Cable" names. Set that to USB (global NRPN 4104 = 1, user's guide).
+        // The Rev2's channel isn't known here, so say it on every channel.
+        for (int ch = 1; ch <= 16; ++ch)
+        {
+            output->sendMessageNow (juce::MidiMessage::controllerEvent (ch, 99, 4104 >> 7));
+            output->sendMessageNow (juce::MidiMessage::controllerEvent (ch, 98, 4104 & 0x7F));
+            output->sendMessageNow (juce::MidiMessage::controllerEvent (ch, 6, 0));
+            output->sendMessageNow (juce::MidiMessage::controllerEvent (ch, 38, 1));
+        }
+    }
+
     if (output == nullptr)
         status ("Rev2 not found. Check the USB cable and pick the port.");
     else if (input == nullptr)

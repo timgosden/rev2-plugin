@@ -20,6 +20,8 @@ static const juce::StringArray seqTypes { "Gated", "Poly" };
 static const juce::StringArray seqModes { "Normal", "No Reset", "No Gate", "No Gate/Reset", "Key Step" };
 static const juce::StringArray unisonModes { "1 Voice", "2 Voices", "3 Voices", "4 Voices", "5 Voices", "6 Voices", "7 Voices", "8 Voices",
                                              "9 Voices", "10 Voices", "11 Voices", "12 Voices", "13 Voices", "14 Voices", "15 Voices", "16 Voices", "Chord" };
+static const juce::StringArray fxTypes { "Off", "Delay Mono", "DDL Stereo", "BBD Delay", "Chorus", "Phaser High", "Phaser Low",
+                                          "Phaser Mst", "Flanger 1", "Flanger 2", "Reverb", "Ring Mod", "Distortion", "HP Filter" };
 static const juce::StringArray modSources { "Off", "Seq 1", "Seq 2", "Seq 3", "Seq 4", "LFO 1", "LFO 2", "LFO 3", "LFO 4",
                                             "Filter Env", "Amp Env", "Env 3", "Pitch Bend", "Mod Wheel", "Pressure", "Breath",
                                             "Foot", "Expression", "Velocity", "Note Number", "Noise", "DC", "Audio Out" };
@@ -114,6 +116,14 @@ static std::vector<Def> build()
         { "seqmode",     "Seq Mode", 182, 138, 0, 4,   D::Choice, &seqModes },
         { "layermode",   "Layers",   163, 231, 0, 2,   D::Choice, &layerModes, true },
         { "splitpoint",  "Split",    171, 232, 0, 120, D::Note, nullptr, true },
+
+        // Effect (one per layer)
+        { "fxon",        "On",       153, 116, 0, 1,   D::OnOff },
+        { "fxtype",      "Effect",   154, 115, 0, 13,  D::Choice, &fxTypes },
+        { "fxmix",       "Mix",      155, 117, 0, 127, D::Number },
+        { "fxp1",        "Param 1",  156, 118, 0, 255, D::Number },
+        { "fxp2",        "Param 2",  157, 119, 0, 127, D::Number },
+        { "fxsync",      "Clk Sync", 158, 120, 0, 1,   D::OnOff },
 
         // Mod wheel and other fixed sources
         { "wheelamt",    "Wheel Amt",116, 101, 0, 254, D::Signed127 },

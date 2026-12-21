@@ -1,4 +1,5 @@
 #pragma once
+#include "Rev2Effects.h"
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_dsp/juce_dsp.h>
 
@@ -52,6 +53,7 @@ private:
         bool arpOn; int arpMode, arpRange, arpRepeats, clockDiv;
         int seqType, seqMode;                 // type: 0 gated, 1 poly
         int gatedDest[4]; juce::uint8 gated[4][16];
+        bool fxOn, fxSync; int fxType, fxMix, fxP1, fxP2;
         juce::uint8 polyNote[6][64], polyVel[6][64];
     };
 
@@ -94,7 +96,7 @@ private:
         float drift[2] = {}, driftTarget[2] = {};
         float inc[2] = {}, pw[2] = { 0.5f, 0.5f };
         float mixA = 0.5f, mixB = 0.5f, subLevel = 0.0f, noiseLevel = 0.0f;
-        float g = 0.1f, gTarget = 0.1f, k = 0.0f, audioMod = 0.0f, s[4] = {};
+        float g = 0.1f, gTarget = 0.1f, k = 0.0f, resoGain = 1.0f, audioMod = 0.0f, s[4] = {};
         float gain = 0.0f, gainTarget = 0.0f, panL = 0.7f, panR = 0.7f;
         EnvState fenv, aenv, env3;
         float lfoPhase[4] = {}, lfoValue[4] = {}, lfoHold[4] = {};
@@ -122,8 +124,14 @@ private:
 
     double sr = 44100.0, osr = 88200.0, hostBpm = 0.0;
     static constexpr int osChunk = 1024;
-    std::unique_ptr<juce::dsp::Oversampling<float>> oversampler;
-    juce::AudioBuffer<float> hostChunk;
+    // One bus per layer: each layer has its own effect.
+    std::unique_ptr<juce::dsp::Oversampling<float>> oversampler[2];
+    juce::AudioBuffer<float> hostChunk[2];
+    Rev2Effects effects[2];
+    float fxMod[2][3] = {};                        // modulation of FX mix, param 1 and param 2, per layer
+    juce::uint32 newestAge[2] = {};
+    float lowestHz[2] = { 261.63f, 261.63f };
+    void updateEffects();
     int latency = 0, osFactor = 2;
     float noiseScale = 1.0f;
     Layer layers[2] {};

@@ -89,7 +89,7 @@ def rev2_lfo_shape(wave):
 
 def tune(p, prefix, semis, transpose):
     whole = round(semis)
-    p[prefix + "freq"] = clamp(24 + transpose + whole, 0, 120)
+    p[prefix + "freq"] = clamp(36 + transpose + whole, 0, 120)
     p[prefix + "fine"] = clamp(50 + (semis - whole) * 100, 0, 100)
 
 

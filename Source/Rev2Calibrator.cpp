@@ -177,6 +177,105 @@ void Rev2Calibrator::buildSteps()
                  juce::jlimit (1.0f, 10.0f, guess (rate) * 1.5f + 0.6f));
             steps.back().firstNote = 48;
         }
+
+    // 9. Effects. One effect at a time, with a test sound chosen for what is being measured:
+    // a short pluck for delays and reverb (echo spacing, feedback, decay), a steady triangle for
+    // pitch sweeps and added harmonics, and noise for notches, combs and filter curves.
+    const Set pluck { { "aenvdecay", 28 }, { "aenvsustain", 0 }, { "aenvrelease", 28 }, { "cutoff", 120 } };
+    const Set burst = withExtra (noiseOnly, { { "aenvdecay", 20 }, { "aenvsustain", 0 }, { "aenvrelease", 20 } });
+    const Set tri   { { "osc1shape", 3 } };
+    auto fx = [] (int type, int mix, int p1, int p2, int sync = 0)
+    {
+        return Set { { "fxon", 1 }, { "fxtype", type }, { "fxmix", mix }, { "fxp1", p1 }, { "fxp2", p2 }, { "fxsync", sync } };
+    };
+    const int knob255[] = { 0, 32, 64, 96, 128, 160, 192, 224, 255 };
+    const int knob127[] = { 0, 32, 64, 96, 127 };
+
+    for (int type = 1; type <= 3; ++type)
+    {
+        const juce::String sec = type == 1 ? "fx-delay-mono" : type == 2 ? "fx-delay-stereo" : "fx-delay-bbd";
+        for (int t : knob255)
+            add (sec, "time", withExtra (pluck, fx (type, 64, t, 0)), 60, 0.15f, 1.6f);
+        for (int fb : knob127)
+            add (sec, "feedback", withExtra (pluck, fx (type, 64, 64, fb)), 60, 0.15f, 5.0f);
+        for (int t = 0; t <= 255; t += 15)      // finds where each of the synced values sits on the knob
+            add (sec, "sync", withExtra (pluck, withExtra (fx (type, 64, t, 0, 1), { { "bpm", 120 } })), 60, 0.15f, 1.6f);
+        for (int bpm : { 60, 90, 150, 240 })
+            add (sec, "sync-tempo", withExtra (pluck, withExtra (fx (type, 64, 128, 0, 1), { { "bpm", bpm } })), 60, 0.15f, 1.6f);
+        for (int mix : { 0, 16, 32, 48, 64, 80, 96, 112, 127 })
+            add (sec, "mix", withExtra (pluck, fx (type, mix, 96, 0)), 60, 0.15f, 1.0f);
+        add (sec, "tone", withExtra (burst, fx (type, 64, 128, 110)), 60, 0.15f, 6.0f);   // how each repeat darkens
+    }
+
+    for (int type = 4; type <= 9; ++type)
+    {
+        static const char* names[] = { "fx-chorus", "fx-phaser-high", "fx-phaser-low", "fx-phaser-mst", "fx-flanger-1", "fx-flanger-2" };
+        const juce::String sec = names[type - 4];
+        const int mix = type >= 8 ? 127 : 64;
+        for (int r : knob255)
+        {
+            const float len = juce::jlimit (3.0f, 22.0f, 2.2f / (0.05f * std::pow (200.0f, (float) r / 255.0f)));
+            add (sec, "rate-noise", withExtra (noiseOnly, fx (type, mix, r, 127)), 60, len, 0.3f);
+            add (sec, "rate-tone",  withExtra (tri, fx (type, mix, r, 127)), 72, len, 0.3f);
+        }
+        for (int d : knob127)
+        {
+            add (sec, "depth-noise", withExtra (noiseOnly, fx (type, mix, 110, d)), 60, 5.0f, 0.3f);
+            add (sec, "depth-tone",  withExtra (tri, fx (type, mix, 110, d)), 72, 5.0f, 0.3f);
+        }
+        for (int m : knob127)
+            add (sec, "mix", withExtra (noiseOnly, fx (type, m, 110, 100)), 60, 4.0f, 0.3f);
+        add (sec, "wet-only-tone", withExtra (tri, fx (type, 127, 110, 127)), 72, 5.0f, 0.3f);
+    }
+
+    for (int t : knob255)
+    {
+        const float tail = juce::jlimit (1.5f, 20.0f, 0.25f * std::pow (48.0f, (float) t / 255.0f) * 1.6f + 1.0f);
+        add ("fx-reverb", "time", withExtra (burst, fx (10, 127, t, 64)), 60, 0.15f, tail);
+        add ("fx-reverb", "time-pluck", withExtra (pluck, fx (10, 64, t, 64)), 60, 0.15f, tail);
+    }
+    for (int c : knob127)
+        for (int t : { 96, 192 })
+            add ("fx-reverb", "color", withExtra (burst, fx (10, 127, t, c)), 60, 0.15f, t == 96 ? 4.0f : 10.0f);
+    for (int mix : { 0, 16, 32, 48, 64, 80, 96, 112, 127 })
+        add ("fx-reverb", "mix", withExtra (noiseOnly, fx (10, mix, 128, 64)), 60, 2.0f, 4.0f);
+    for (int rep = 0; rep < 4; ++rep)             // repeats, to see how much the tail varies by itself
+        add ("fx-reverb", "repeat", withExtra (burst, fx (10, 127, 160, 64)), 60, 0.15f, 8.0f);
+
+    for (int t = 0; t <= 255; t += 15)
+        add ("fx-ring-mod", "tuning", withExtra (tri, fx (11, 127, t, 0)), 60, 1.0f);
+    for (int note : { 36, 60, 84 })
+        for (int t : knob255)
+            add ("fx-ring-mod", "tracking", withExtra (tri, fx (11, 127, t, 127)), note, 1.0f);
+    for (int tr : { 0, 32, 63, 64, 96, 127 })     // where tracking switches on
+        add ("fx-ring-mod", "track-switch", withExtra (tri, fx (11, 127, 128, tr)), 72, 1.0f);
+    for (int mix : knob127)
+        add ("fx-ring-mod", "mix", withExtra (tri, fx (11, mix, 128, 0)), 60, 1.0f);
+
+    for (int gain = 0; gain <= 255; gain += 15)
+        add ("fx-distortion", "gain", withExtra (tri, fx (12, 127, gain, 127)), 48, 1.0f);
+    for (int vel : { 20, 50, 80, 127 })
+        for (int gain : { 64, 128, 255 })
+            add ("fx-distortion", "gain-level", withExtra (tri, withExtra (fx (12, 127, gain, 127), { { "aenvvel", 127 } })), 48, 1.0f, 0.25f, vel);
+    for (int tone = 0; tone <= 127; tone += 16)
+    {
+        add ("fx-distortion", "tone-noise", withExtra (noiseOnly, fx (12, 127, 40, tone)), 60, 1.5f);
+        add ("fx-distortion", "tone-saw", fx (12, 127, 160, tone), 36, 1.0f);
+    }
+    for (int mix : knob127)
+        add ("fx-distortion", "mix", withExtra (tri, fx (12, mix, 128, 127)), 48, 1.0f);
+
+    for (int reso : { 0, 64, 127 })
+        for (int cutoff = 0; cutoff <= 255; cutoff += 15)
+            add ("fx-hp-filter", "response", withExtra (noiseOnly, fx (13, 127, cutoff, reso)), 60, 1.5f, 0.15f);
+    for (int reso : knob127)
+        add ("fx-hp-filter", "resonance", withExtra (noiseOnly, fx (13, 127, 128, reso)), 60, 1.5f, 0.15f);
+
+    // Effect modulation: how far a full-scale constant moves the mix and the two knobs.
+    for (int dest = 50; dest <= 52; ++dest)
+        for (int amt : { 0, 64, 127, 191, 254 })
+            add ("fx-mods", "dc-to-fx", withExtra (pluck, withExtra (fx (1, 48, 96, 48), { { "mod1src", 21 }, { "mod1amt", amt }, { "mod1dest", dest } })),
+                 60, 0.15f, 3.0f);
 }
 
 double Rev2Calibrator::estimateMinutes()
@@ -193,6 +292,26 @@ double Rev2Calibrator::estimateMinutes()
     return minutes;
 }
 
+juce::MemoryBlock Rev2Calibrator::plainProgram (const juce::MemoryBlock& from)
+{
+    // A plain starting patch: one saw, filter open, no modulation, no effects, one layer.
+    // (The effect sections switch one effect on per step.)
+    auto base = from;
+    for (auto& d : Rev2Params::all())
+        setParam (base, d.id, d.display == Rev2Params::Display::Signed127 ? 127
+                            : d.display == Rev2Params::Display::Centre50 ? 50 : d.min);
+    for (auto& p : std::vector<std::pair<juce::String, int>> {
+             { "osc1freq", 24 }, { "osc2freq", 24 }, { "osc1shape", 1 }, { "osc1key", 1 }, { "osc2key", 1 }, { "osc1reset", 1 },
+             { "cutoff", 164 }, { "poles", 1 }, { "aenvamt", 127 }, { "aenvsustain", 127 }, { "volume", 127 },
+             { "bendrange", 2 }, { "bpm", 120 }, { "panmode", 1 },
+             { "seqmode", 2 } })   // No Gate: a running sequencer must not chop the test notes
+        setParam (base, p.first, p.second);
+    for (int layer = 0; layer < 2; ++layer)
+        for (int offset : { 111, 112, 113, 114, 116 })   // gated sequencer destinations and FX on/off
+            base[(size_t) (offset + layer * Rev2Params::layerBOffset)] = 0;
+    return base;
+}
+
 //==============================================================================
 juce::String Rev2Calibrator::start (const juce::MemoryBlock& baseProgram, double sampleRate, int midiChannel)
 {
@@ -203,9 +322,80 @@ juce::String Rev2Calibrator::start (const juce::MemoryBlock& baseProgram, double
     if ((int) baseProgram.getSize() < Rev2Params::dataSize)
         return "Press GRAB first, so the current patch can be restored afterwards.";
 
-    folder = juce::File::getSpecialLocation (juce::File::userMusicDirectory)
-                 .getChildFile ("Rev2 Link Calibration")
-                 .getChildFile (juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H%M"));
+    const auto root = juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Rev2 Link Calibration");
+
+    // Carry on from a run that stopped part way (same test list, same sample rate, last few
+    // days): keep every recording file that was finished and start again at the one that wasn't.
+    done.clear();
+    int resumeIndex = 0, resumeFile = 0;
+    juce::File resumeFolder;
+    {
+        juce::Time newest;
+        for (const auto& f : root.findChildFiles (juce::File::findDirectories, false))
+        {
+            const auto m = f.getChildFile ("manifest.json");
+            if (! m.existsAsFile() || m.getLastModificationTime() < newest
+                || juce::Time::getCurrentTime() - m.getLastModificationTime() > juce::RelativeTime::days (7))
+                continue;
+            const auto v = juce::JSON::parse (m);
+            const auto* list = v["steps"].getArray();
+            if (list == nullptr || list->isEmpty() || (bool) v["complete"] || (int) v["stepsPlanned"] != (int) steps.size()
+                || std::abs ((double) v["sampleRate"] - sampleRate) > 0.5)
+                continue;
+
+            const auto lastFile = list->getLast()["file"].toString();
+            juce::Array<juce::var> kept;
+            for (auto& e : *list)
+                if (e["file"].toString() != lastFile)   // the last file may have been cut short
+                    kept.add (e);
+            if (kept.isEmpty())
+                continue;
+            const int next = (int) kept.getLast()["index"] + 1;
+            const auto keptFile = kept.getLast()["file"].toString();
+            if (next <= 0 || next >= (int) steps.size() || ! f.getChildFile (keptFile).existsAsFile())
+                continue;
+            newest = m.getLastModificationTime();
+            resumeFolder = f;
+            resumeIndex = next;
+            resumeFile = keptFile.upToFirstOccurrenceOf ("-", false, false).getIntValue();
+            done = kept;
+        }
+    }
+
+    // Top-up: runs recorded before format 2 had the Rev2's sequencer gating every held note
+    // (half a second on, half a second off), which spoiled the tests that need a long note.
+    // If the newest finished run is one of those, record only those sections again, into the
+    // same folder, and keep the rest.
+    topUp = false;
+    if (resumeFolder == juce::File())
+    {
+        juce::Time newest;
+        for (const auto& f : root.findChildFiles (juce::File::findDirectories, false))
+        {
+            const auto m = f.getChildFile ("manifest.json");
+            if (! m.existsAsFile() || m.getLastModificationTime() < newest
+                || juce::Time::getCurrentTime() - m.getLastModificationTime() > juce::RelativeTime::days (7))
+                continue;
+            const auto v = juce::JSON::parse (m);
+            const auto* list = v["steps"].getArray();
+            if (list == nullptr || ! (bool) v["complete"] || (int) v["format"] >= 2
+                || (int) v["stepsPlanned"] != (int) steps.size() || std::abs ((double) v["sampleRate"] - sampleRate) > 0.5)
+                continue;
+            newest = m.getLastModificationTime();
+            resumeFolder = f;
+            topUp = true;
+            done.clear();
+            for (auto& e : *list)
+                if (! needsLongNotes (e["section"].toString()))
+                    done.add (e);
+        }
+        if (topUp)
+            while (resumeIndex < (int) steps.size() && ! needsLongNotes (steps[(size_t) resumeIndex].section))
+                ++resumeIndex;
+    }
+
+    folder = resumeFolder != juce::File() ? resumeFolder
+                                          : root.getChildFile (juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H%M"));
     if (! folder.createDirectory())
         return "Couldn't create " + folder.getFullPathName();
 
@@ -213,31 +403,29 @@ juce::String Rev2Calibrator::start (const juce::MemoryBlock& baseProgram, double
     rate = sampleRate;
     channel = midiChannel;
 
-    // A plain starting patch: one saw, filter open, no modulation, no effects, one layer.
-    base = baseProgram;
-    for (auto& d : Rev2Params::all())
-        setParam (base, d.id, d.display == Rev2Params::Display::Signed127 ? 127
-                            : d.display == Rev2Params::Display::Centre50 ? 50 : d.min);
-    for (auto& p : std::vector<std::pair<juce::String, int>> {
-             { "osc1freq", 24 }, { "osc2freq", 24 }, { "osc1shape", 1 }, { "osc1key", 1 }, { "osc2key", 1 }, { "osc1reset", 1 },
-             { "cutoff", 164 }, { "poles", 1 }, { "aenvamt", 127 }, { "aenvsustain", 127 }, { "volume", 127 },
-             { "bendrange", 2 }, { "bpm", 120 }, { "panmode", 1 } })
-        setParam (base, p.first, p.second);
-    for (int layer = 0; layer < 2; ++layer)
-        for (int offset : { 111, 112, 113, 114, 116 })   // gated sequencer destinations and FX on/off
-            base[(size_t) (offset + layer * Rev2Params::layerBOffset)] = 0;
+    base = plainProgram (baseProgram);
 
     {
         juce::MemoryBlock syx;
         const juce::uint8 f0 = 0xF0, f7 = 0xF7;
         const auto dump = Rev2Patch::makeEditBufferDump (static_cast<const juce::uint8*> (original.getData()), (int) original.getSize());
         syx.append (&f0, 1);  syx.append (dump.getData(), dump.getSize());  syx.append (&f7, 1);
-        folder.getChildFile ("patch-before-calibration.syx").replaceWithData (syx.getData(), syx.getSize());
+        const auto backup = folder.getChildFile ("patch-before-calibration.syx");
+        if (resumeIndex == 0 || ! backup.existsAsFile())
+            backup.replaceWithData (syx.getData(), syx.getSize());
     }
 
-    done.clear();
-    index = 0;
-    sectionFile = 0;
+    // Stop the Rev2's sequencer (global NRPN 1088, Seq Play/Stop) on every channel.
+    for (int ch = 1; ch <= 16; ++ch)
+    {
+        link.sendNow (juce::MidiMessage::controllerEvent (ch, 99, 1088 >> 7));
+        link.sendNow (juce::MidiMessage::controllerEvent (ch, 98, 1088 & 127));
+        link.sendNow (juce::MidiMessage::controllerEvent (ch, 6, 0));
+        link.sendNow (juce::MidiMessage::controllerEvent (ch, 38, 0));
+    }
+
+    index = resumeIndex;
+    juce::ignoreUnused (resumeFile);
     currentSection.clear();
     if (! thread.isThreadRunning())
         thread.startThread();
@@ -261,11 +449,28 @@ void Rev2Calibrator::stop (const juce::String& reason)
     if (onFinished) onFinished();
 }
 
+bool Rev2Calibrator::needsLongNotes (const juce::String& section)
+{
+    return section.contains ("envelope") || section == "lfo" || section == "mods" || section == "slop" || section == "voices"
+        || section == "fx-chorus" || section.startsWith ("fx-phaser") || section.startsWith ("fx-flanger");
+}
+
+double Rev2Calibrator::topUpMinutes()
+{
+    Rev2Link dummyLink;
+    Rev2Calibrator c (dummyLink);
+    double seconds = 0.0;
+    for (auto& s : c.steps)
+        if (needsLongNotes (s.section))
+            seconds += settleSeconds + s.hold + s.release + gapSeconds + (s.firstNote >= 0 ? 0.5 : 0.0);
+    return seconds / 60.0;
+}
+
 juce::String Rev2Calibrator::getProgress() const
 {
     if (! running)
         return {};
-    return "Calibrating " + juce::String (index + 1) + " of " + juce::String ((int) steps.size()) + ": " + currentSection;
+    return juce::String (topUp ? "Top-up " : "Calibrating ") + juce::String (index + 1) + " of " + juce::String ((int) steps.size()) + ": " + currentSection;
 }
 
 juce::MemoryBlock Rev2Calibrator::programFor (const Step& s) const
@@ -285,8 +490,15 @@ void Rev2Calibrator::openSection (const juce::String& section)
 {
     closeWriter();
     currentSection = section;
-    currentFile = juce::String (++sectionFile).paddedLeft ('0', 2) + "-" + section + ".flac";
+    // The file number is the section's place in the full test list, so a resumed or top-up
+    // run writes the same file names as a run from the start.
+    int number = 1;
+    for (int i = 1; i <= index && i < (int) steps.size(); ++i)
+        if (steps[(size_t) i].section != steps[(size_t) i - 1].section)
+            ++number;
+    currentFile = juce::String (number).paddedLeft ('0', 2) + "-" + section + ".flac";
     const auto file = folder.getChildFile (currentFile);
+    file.deleteFile();   // a cut-short take from an earlier run is recorded again from its start
     if (auto stream = file.createOutputStream())
     {
         std::unique_ptr<juce::AudioFormatWriter> w (juce::FlacAudioFormat().createWriterFor (stream.get(), rate, 2, 24, {}, 5));
@@ -401,7 +613,10 @@ void Rev2Calibrator::timerCallback()
             o->setProperty ("set", juce::var (set));
             done.add (juce::var (o));
 
-            if (++index >= (int) steps.size())
+            ++index;
+            while (topUp && index < (int) steps.size() && ! needsLongNotes (steps[(size_t) index].section))
+                ++index;
+            if (index >= (int) steps.size())
             {
                 stop ("Calibration finished. The recordings are in Music > Rev2 Link Calibration.");
                 return;
@@ -415,9 +630,9 @@ void Rev2Calibrator::timerCallback()
 void Rev2Calibrator::writeManifest (bool complete)
 {
     auto* root = new juce::DynamicObject();
-    root->setProperty ("format", 1);
+    root->setProperty ("format", complete || ! topUp ? 2 : 1);
     root->setProperty ("sampleRate", rate);
-    root->setProperty ("complete", complete);
+    root->setProperty ("complete", complete || topUp);
     root->setProperty ("stepsPlanned", (int) steps.size());
     root->setProperty ("settleSeconds", settleSeconds);
     auto* b = new juce::DynamicObject();

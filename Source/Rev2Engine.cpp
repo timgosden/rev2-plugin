@@ -21,6 +21,10 @@ namespace
     }
     // Sound On Sound's Rev2 review: delay tops out near 6 s, attack and decay near 25 s, release near 40 s.
     constexpr float delayScale = 0.25f, releaseScale = 1.6f;
+    // Measured on Tim's Rev2 (CALIBRATE, December 2026) for knob values up to 64, the range
+    // the recordings could show: attack takes 0.52 of the table's time, decay 0.75 and
+    // release 0.85, and the envelope delay is about 4 ms a step at the low end.
+    constexpr float attackFit = 0.52f, decayFit = 0.75f, releaseFit = 0.85f;
     inline float semitonesToHz (float s)  { return 8.1758f * std::pow (2.0f, s / 12.0f); }
 
     inline float polyBlep (float t, float dt)
@@ -30,34 +34,35 @@ namespace
         return 0.0f;
     }
 
+    // Wave shapes as measured on a Rev2 (CALIBRATE recordings, December 2026), in units where
+    // the plain sawtooth swings between -1 and +1.
+    //   Saw:        sawtooth; Shape Mod adds a step down of 0.6, (1 - width) into the cycle.
+    //   Saw + tri:  0.4 saw + 0.76 triangle; with Shape Mod, 0.6 saw + 0.5 triangle and a
+    //               step up of 0.25 for the last `width` of the cycle.
+    //   Triangle:   triangle with its low point at the saw's reset; Shape Mod adds the pulse
+    //               at its full level (1.19 peak to peak) for the first `width` of the cycle.
+    //   Pulse:      1.24 peak to peak, high for `width` of the cycle; it thins out to almost
+    //               nothing at 0 and 99.
+    // Every shape is centred on zero, as it is after the chip's coupling capacitor.
     inline float oscillator (int shape, float phase, float inc, float width)
     {
+        const auto wrap = [] (float p) { return p - std::floor (p); };
         const auto saw = [&] { return 2.0f * phase - 1.0f - polyBlep (phase, inc); };
-        const auto tri = [&] { return 4.0f * std::abs (phase - 0.5f) - 1.0f; };
-        const auto pulse = [&]
+        const auto tri = [&] { return 1.0f - 4.0f * std::abs (phase - 0.5f); };
+        // 1 from `start` for `length` of the cycle, 0 elsewhere, less its average
+        const auto rect = [&] (float start, float length)
         {
-            float p2 = phase + 1.0f - width;
-            if (p2 >= 1.0f) p2 -= 1.0f;
-            return (phase < width ? 1.0f : -1.0f) + polyBlep (phase, inc) - polyBlep (p2, inc);
+            const float p = wrap (phase - start);
+            return (p < length ? 1.0f : 0.0f) + 0.5f * (polyBlep (p, inc) - polyBlep (wrap (p - length), inc)) - length;
         };
-        // The voice chip (a Curtis CEM3397 relative; see the AS3397 datasheet) makes every
-        // shape from one sawtooth: a slope shaper for saw and triangle, and a comparator for
-        // the pulse, which can be switched in together. Shape Mod sets the comparator's
-        // width, so on a saw or triangle it adds a pulse of that width: on a saw that is the
-        // same as a second, phase-shifted saw. At 0 nothing is added. The mix level is a
-        // guess until it is measured.
-        const auto withShapeMod = [&] (float base)
-        {
-            if (width < 0.005f || width > 0.995f)
-                return base;
-            return (base + 0.5f * (pulse() - (2.0f * width - 1.0f))) * 0.8f;
-        };
+        const bool modded = width > 0.004f && width < 0.996f;
         switch (shape)
         {
-            case 1: return withShapeMod (saw());
-            case 2: return withShapeMod (0.5f * (saw() + tri()));
-            case 3: return withShapeMod (tri());
-            case 4: return pulse();
+            case 1: return modded ? 0.9f * saw() + 0.6f * rect (0.0f, juce::jmin (0.999f, 1.04f - width)) : saw();
+            case 2: return modded ? 0.6f * saw() + 0.5f * tri() + 0.25f * rect (wrap (1.03f - width), width)
+                                  : 0.4f * saw() + 0.76f * tri();
+            case 3: return 0.97f * tri() + (modded ? 1.19f * rect (0.0f, width) : 0.0f);
+            case 4: return 1.24f * rect (0.0f, juce::jlimit (0.004f, 0.99f, width));
             default: return 0.0f;
         }
     }
@@ -106,12 +111,16 @@ void Rev2Engine::prepare (double sampleRate)
     // as is at 176.4/192k), so the filter and oscillators sound the same at every rate.
     osFactor = sampleRate < 70000.0 ? 4 : sampleRate < 140000.0 ? 2 : 1;
     osr = osFactor * sampleRate;
-    oversampler = std::make_unique<juce::dsp::Oversampling<float>> (2, (size_t) (osFactor == 4 ? 2 : osFactor == 2 ? 1 : 0),
+    for (int bus = 0; bus < 2; ++bus)
+    {
+    oversampler[bus] = std::make_unique<juce::dsp::Oversampling<float>> (2, (size_t) (osFactor == 4 ? 2 : osFactor == 2 ? 1 : 0),
                                                                      juce::dsp::Oversampling<float>::filterHalfBandPolyphaseIIR, true, false);
-    oversampler->initProcessing ((size_t) osChunk);
-    hostChunk.setSize (2, osChunk);
+    oversampler[bus]->initProcessing ((size_t) osChunk);
+    hostChunk[bus].setSize (2, osChunk);
+    effects[bus].prepare (sampleRate, osFactor);
+    }
     noiseScale = std::sqrt ((float) osFactor);         // same in-band noise level as at the host rate
-    latency = juce::roundToInt (oversampler->getLatencyInSamples());
+    latency = juce::roundToInt (oversampler[0]->getLatencyInSamples());
     reset();
 }
 
@@ -126,8 +135,13 @@ void Rev2Engine::reset()
     tickPos = 0;
     // Same notes in, same audio out: bounces match real time and tests can null.
     random.setSeed (0x5265763211LL);
-    if (oversampler != nullptr)
-        oversampler->reset();
+    for (int bus = 0; bus < 2; ++bus)
+    {
+        if (oversampler[bus] != nullptr)
+            oversampler[bus]->reset();
+        effects[bus].reset();
+        for (auto& m : fxMod[bus]) m = 0.0f;
+    }
 }
 
 void Rev2Engine::decodeLayer (Layer& l, const juce::uint8* data, int base) const
@@ -178,6 +192,8 @@ void Rev2Engine::decodeLayer (Layer& l, const juce::uint8* data, int base) const
     l.clockDiv = data[base + 131];    l.arpMode = data[base + 132];   l.arpRange = data[base + 133];
     l.arpRepeats = data[base + 134];  l.arpOn = data[base + 136] != 0;
     l.seqMode = data[base + 138];     l.seqType = data[base + 139];
+    l.fxType = data[base + 115];      l.fxOn = data[base + 116] != 0;  l.fxMix = data[base + 117];
+    l.fxP1 = data[base + 118];        l.fxP2 = data[base + 119];       l.fxSync = data[base + 120] != 0;
     for (int t = 0; t < 4; ++t)
     {
         l.gatedDest[t] = data[base + 111 + t];
@@ -217,17 +233,17 @@ float Rev2Engine::EnvState::advance (const Env& e, float dt, bool repeat)
     {
         case delay:
             time += dt;
-            if (e.delay == 0 || time >= knobToSeconds (e.delay) * delayScale)
+            if (e.delay == 0 || time >= juce::jmax (0.004f * (float) e.delay, knobToSeconds (e.delay) * delayScale))
                 stage = attack;
             break;
         case attack:
-            level += dt / knobToSeconds (modKnob (e.attack, knobAdd[0]));
+            level += dt / (knobToSeconds (modKnob (e.attack, knobAdd[0])) * attackFit);
             if (level >= 1.0f) { level = 1.0f; stage = decay; }
             break;
         case decay:
         {
             const float target = (float) e.sustain / 127.0f;
-            level = target + (level - target) * std::exp (-dt / (knobToSeconds (modKnob (e.decay, knobAdd[1])) * 0.25f));
+            level = target + (level - target) * std::exp (-dt / (knobToSeconds (modKnob (e.decay, knobAdd[1])) * 0.25f * decayFit));
             if (level - target < 0.001f)
             {
                 level = target;
@@ -240,7 +256,7 @@ float Rev2Engine::EnvState::advance (const Env& e, float dt, bool repeat)
             level = (float) e.sustain / 127.0f;
             break;
         case release:
-            level *= std::exp (-dt / (knobToSeconds (modKnob (e.release, knobAdd[2])) * releaseScale * 0.25f));
+            level *= std::exp (-dt / (knobToSeconds (modKnob (e.release, knobAdd[2])) * releaseScale * 0.25f * releaseFit));
             if (level < 0.0005f) { level = 0.0f; stage = off; }
             break;
         case off:
@@ -280,13 +296,17 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
         v.seq[t] = players[layer].seqValue[t];
     v.layer = layer;  v.note = note;  v.velocity = velocity;  v.detuneCents = detune;  v.index = index;
     v.age = ++clock;
+    newestAge[layer] = v.age;
     v.glideFrom = l.glideOn ? lastPitch[layer] : (float) note;
     v.pitch = v.glideFrom;
     // Pan spread, from the guide: every other voice goes the other way, each by a different amount.
     // The spacing between voices is an estimate until calibration.
     {
         const int slot = (int) (&v - voices);
-        v.pan = (slot % 2 == 0 ? -1.0f : 1.0f) * (float) (slot / 2 + 1) / (float) (maxVoices / 2);
+        // Measured: at full Pan Spread the first voice sits about half way to the right (8 dB
+        // between left and right). The recordings only show the first voice; the others are
+        // taken to alternate sides at the same distance, as the guide describes.
+        v.pan = (slot % 2 == 0 ? 0.52f : -0.52f);
     }
 
     for (int o = 0; o < 2; ++o)
@@ -301,7 +321,9 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
     v.fenv.noteOn();  v.aenv.noteOn();  v.env3.noteOn();
     // A key press nudges the filter, which is enough to start it self-oscillating when nothing is
     // fed into it. No noise is added to the signal.
-    v.s[0] += 0.002f;
+    // (On the synth the filter runs all the time, so when it self-oscillates it is already
+    // going at full level before the note; start it there.)
+    v.s[0] += v.k > 4.0f ? 0.3f : 0.002f;
     for (int i = 0; i < 4; ++i)
         if (l.lfo[i].keySync)
             v.lfoPhase[i] = 0.0f;
@@ -758,6 +780,7 @@ void Rev2Engine::updateVoice (Voice& v)
         float osc[2] = {}, mix = 0, noise = 0, sub = 0, pw[2] = {}, cutoff = 0, reso = 0, audioMod = 0, vca = 0, pan = 0;
         float lfoFreq[4] = {}, lfoAmt[4] = {}, fenvAmt = 0, aenvAmt = 0, env3Amt = 0;
         float envTime[3][3] = {};              // [filter, amp, env 3][attack, decay, release]
+        float fx[3] = {};                      // FX mix, param 1, param 2
     } sum;
 
     // Pitch depth, measured on a real Rev2 (presetpatch.com): an LFO amount of 8 is one
@@ -776,7 +799,7 @@ void Rev2Engine::updateVoice (Voice& v)
             case 7:  sum.pw[0] += x * 0.5f; break;
             case 8:  sum.pw[1] += x * 0.5f; break;
             case 9:  sum.pw[0] += x * 0.5f; sum.pw[1] += x * 0.5f; break;
-            case 10: sum.cutoff += x * 100.0f; break;
+            case 10: sum.cutoff += x * 163.0f; break;   // measured: same reach as the filter envelope
             case 11: sum.reso += x; break;
             case 12: sum.audioMod += x; break;
             case 13: sum.vca += x; break;
@@ -799,6 +822,7 @@ void Rev2Engine::updateVoice (Voice& v)
             case 32: case 36: case 40:
                 for (auto& e : sum.envTime) e[(dest - 29) / 4] -= x * 127.0f;
                 break;
+            case 50: case 51: case 52: sum.fx[dest - 50] += x; break;
             default: break;
         }
     };
@@ -875,6 +899,10 @@ void Rev2Engine::updateVoice (Voice& v)
         v.lfoFreqMul[i] = std::pow (2.0f, sum.lfoFreq[i] * 4.0f);
         v.lfoAmtAdd[i] = sum.lfoAmt[i];
     }
+    // The effect belongs to the layer, not to a voice: it follows the newest voice's modulation.
+    if (v.age == newestAge[v.layer])
+        for (int i = 0; i < 3; ++i)
+            fxMod[v.layer][i] = sum.fx[i];
 
     // Pitch
     if (l.glideOn)
@@ -892,35 +920,55 @@ void Rev2Engine::updateVoice (Voice& v)
         v.drift[o] += (v.driftTarget[o] - v.drift[o]) * dt * 2.0f;
 
         const float base = l.oscKey[o] ? v.pitch : 60.0f;
-        const float semis = base + (float) (l.oscFreq[o] - 24) + ((float) l.oscFine[o] - 50.0f) / 100.0f
+        const float semis = base + (float) (l.oscFreq[o] - 36) + ((float) l.oscFine[o] - 50.0f) * 0.0078f   // measured: 0.78 cents a step
                           + bend * (float) l.bendRange + (v.detuneCents + v.drift[o]) / 100.0f + sum.osc[o];
         v.inc[o] = juce::jlimit (0.000005f, 0.45f, semitonesToHz (semis) / (float) osr);
         const float width = (float) l.oscShapeMod[o] / 99.0f + sum.pw[o];
-        v.pw[o] = l.oscShape[o] == 4 ? juce::jlimit (0.03f, 0.97f, width) : juce::jlimit (0.0f, 1.0f, width);
+        v.pw[o] = juce::jlimit (0.0f, 1.0f, width);
     }
 
     const float mix = juce::jlimit (0.0f, 1.0f, (float) l.mix / 127.0f + sum.mix);
-    v.mixA = 1.0f - mix;
+    // Measured: oscillator 1 fades a little faster than a straight line, the sub oscillator
+    // is linear and quiet (a quarter of the saw at full), and noise comes up in an S curve
+    // (almost nothing at 32, most of the way by 64).
+    v.mixA = std::pow (1.0f - mix, 1.2f);
     v.mixB = mix;
-    v.subLevel = juce::jlimit (0.0f, 1.0f, (float) l.sub / 127.0f + sum.sub);
-    v.noiseLevel = juce::jlimit (0.0f, 1.0f, (float) l.noise / 127.0f + sum.noise);
+    v.subLevel = 0.25f * juce::jlimit (0.0f, 1.0f, (float) l.sub / 127.0f + sum.sub);
+    {
+        const float n = juce::jlimit (0.0f, 1.0f, (float) l.noise / 127.0f + sum.noise) * 127.0f;
+        const auto curve = [] (float x) { return 1.0f / (1.0f + std::exp (-(x - 58.0f) / 9.5f)); };
+        v.noiseLevel = n <= 0.0f ? 0.0f : 1.17f * (curve (n) - curve (0.0f)) / (curve (127.0f) - curve (0.0f));
+    }
 
     // Filter
     {
         const float envAmt = juce::jlimit (-1.0f, 1.0f, (float) l.fenv.amount / 127.0f + sum.fenvAmt
                                                          + (float) l.fenv.velocity / 127.0f * v.velocity);
-        // Measured on a real Rev2 (presetpatch.com): cutoff moves in semitones, 96 is middle C
-        // (0 is about 1 Hz), and a key amount of 64 tracks the keyboard 1:1, counted from an
-        // octave below MIDI note 0, so cutoff 24 with key amount 64 plays in tune.
-        const float semis = (float) l.cutoff + (v.pitch + 12.0f) * (float) l.keyAmt / 64.0f
-                          + fenv * envAmt * 164.0f + sum.cutoff;
-        const float hz = juce::jlimit (4.0f, (float) osr * 0.45f, semitonesToHz (semis - 36.0f));
+        // Measured on Tim's Rev2 from the self-oscillating filter (CALIBRATE, December 2026):
+        // cutoff moves in semitones and 84 is middle C (262 Hz); a key amount of 64 tracks the
+        // keyboard 1:1, counted from MIDI note 0; the envelope at full amount moves it 163
+        // semitones; and above about 1 kHz it runs a little sharp (17% at 14 kHz).
+        float semis = (float) l.cutoff + v.pitch * (float) l.keyAmt / 64.0f
+                    + fenv * envAmt * 163.0f + sum.cutoff;
+        if (semis > 108.0f)
+            semis += 0.06f * (semis - 108.0f);
+        const float hz = juce::jlimit (4.0f, (float) osr * 0.45f, semitonesToHz (semis - 24.0f));
         v.gTarget = std::tan (juce::MathConstants<float>::pi * hz / (float) osr);
         const float reso = juce::jlimit (0.0f, 1.0f, (float) l.reso / 127.0f + sum.reso);
-        // A four-pole ladder starts to self-oscillate at a feedback of 4. The Rev2's manual says its
-        // filter self-oscillates in 4-pole mode near the top of the resonance range, and not in 2-pole.
-        // Exactly where it starts is an estimate until calibration.
-        v.k = reso * (l.fourPole ? 4.3f : 2.6f);
+        // A four-pole ladder self-oscillates at a feedback of 4. Measured with noise through the
+        // filter: the resonant peak is already about 5 dB at 32 and 9 dB at 64, and the filter
+        // is oscillating at full level by 96, at any cutoff, so the knob rises fast and then
+        // flattens. 2-pole mode only shows a small bump.
+        if (l.fourPole)
+        {
+            const float k = 4.6f * (1.0f - std::exp (-reso * 127.0f / 40.0f));
+            v.k = k + 3.0f * juce::jmax (0.0f, k - 4.0f);   // firmly past the threshold once it is crossed
+        }
+        else
+            v.k = reso * 2.6f;
+        // The pass band drops about 7 dB as soon as there is some resonance and then holds
+        // (measured), where a plain ladder would keep falling.
+        v.resoGain = juce::Decibels::decibelsToGain (-8.5f * (1.0f - std::exp (-reso * 127.0f / 25.0f)) - 3.0f * reso * reso * reso * reso) * (1.0f + v.k);
         v.audioMod = juce::jlimit (0.0f, 1.0f, (float) l.audioMod / 127.0f + sum.audioMod);
     }
 
@@ -928,8 +976,17 @@ void Rev2Engine::updateVoice (Voice& v)
     {
         const float envAmt = juce::jlimit (0.0f, 1.0f, (float) l.aenv.amount / 127.0f + sum.aenvAmt
                                                         + (float) l.aenv.velocity / 127.0f * v.velocity);
-        const float level = juce::jlimit (0.0f, 1.0f, (float) l.vcaLevel / 127.0f + aenv * envAmt + sum.vca);
-        v.gainTarget = level * (float) l.volume / 127.0f;   // the chip's VCA is linear
+        // Measured (CALIBRATE, December 2026), in units where the envelope at full amount is 1:
+        // envelope amount and VCA Level both follow the knob to the power 1.15, VCA Level at
+        // full is 2.95 (9 dB louder than the envelope), the sum tops out near 4.3, and the
+        // program Volume follows the square of the knob.
+        const float vcaLevel = 2.95f * std::pow ((float) l.vcaLevel / 127.0f, 1.15f);
+        const float level = juce::jlimit (0.0f, 4.3f, vcaLevel + aenv * std::pow (envAmt, 1.15f) + sum.vca * 4.4f);
+        // Volume, measured at 0, 32, 64, 96 and 127: silent, -22.6, -12.6, -3.2 and 0 dB.
+        static constexpr float volumeGain[] = { 0.0f, 0.074f, 0.234f, 0.692f, 1.0f };
+        const float vpos = juce::jlimit (0.0f, 3.999f, (float) l.volume / 127.0f * 4.0f);
+        const int vi = (int) vpos;
+        v.gainTarget = level * (volumeGain[vi] + (vpos - (float) vi) * (volumeGain[vi + 1] - volumeGain[vi]));
 
         // Pan Mod Mode, from the guide: Alternate sends pan modulation to the spread (each voice moves
         // further from or nearer to the centre); Fixed pans the whole program.
@@ -969,7 +1026,7 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
         // white noise at the raised rate: most of its power lands above the host's band, so it
         // is louder here to keep the audible level the same at every rate
         const float noise = v.noiseLevel > 0.0f ? (random.nextFloat() * 2.0f - 1.0f) * v.noiseLevel * noiseScale : 0.0f;
-        const float in = (o1 * v.mixA + o2 * v.mixB + sub + noise) * 0.5f;
+        const float in = (o1 * v.mixA + o2 * v.mixB + sub + noise) * 0.35f;
 
         // Low-pass ladder (zero-delay feedback, one soft clip in the loop)
         v.g += gStep;
@@ -980,7 +1037,12 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
         const float S = fourPole ? a * (G * G * G * v.s[0] + G * G * v.s[1] + G * v.s[2] + v.s[3])
                                  : a * (G * v.s[0] + v.s[1]);
         const float feedbackGain = fourPole ? G * G * G * G : G * G;
-        float x = std::tanh ((in - v.k * S) / (1.0f + v.k * feedbackGain));
+        // The resonance path has its own limiter (as the chip's resonance VCA does), so the
+        // filter keeps oscillating at the same level whatever is fed into it: measured, full
+        // noise does not quieten the self-oscillation. The signal path stays nearly clean.
+        const float yLinear = (in * feedbackGain + S) / (1.0f + v.k * feedbackGain);
+        constexpr float limit = 0.12f;
+        float x = std::tanh (in) - v.k * limit * std::tanh (yLinear / limit);
         const int stages = fourPole ? 4 : 2;
         for (int st = 0; st < stages; ++st)
         {
@@ -990,9 +1052,9 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
         }
 
         v.gain += gainStep;
-        // The chip holds its output level steady as resonance rises ("constant output vs
-        // resonance" in the datasheet), unlike a plain ladder, which loses its low end.
-        const float out = x * v.gain * (1.0f + v.k * 0.6f);
+        // 1.17: the soft synth came out 1.4 dB below the Rev2 in the CALIBRATE recordings
+        // (Tim's unit and interface gain, December 2026).
+        const float out = x * v.gain * v.resoGain * 1.17f;
         left[i] += out * v.panL;
         right[i] += out * v.panR;
     }
@@ -1001,9 +1063,35 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
         v.s[0] = v.s[1] = v.s[2] = v.s[3] = 0.0f;
 }
 
+void Rev2Engine::updateEffects()
+{
+    for (int layer = 0; layer < 2; ++layer)
+    {
+        const auto& l = layers[layer];
+        const auto& p = players[layer];
+        if (p.numKeys > 0)
+        {
+            int lowest = 127;
+            for (int i = 0; i < p.numKeys; ++i)
+                lowest = juce::jmin (lowest, p.keyNote[i]);
+            lowestHz[layer] = 440.0f * std::pow (2.0f, ((float) lowest - 69.0f) / 12.0f);
+        }
+        Rev2Effects::Settings s;
+        s.on = hasProgram && l.fxOn;
+        s.type = l.fxType;
+        s.sync = l.fxSync;
+        s.mix = juce::jlimit (0.0f, 127.0f, (float) l.fxMix + fxMod[layer][0] * 127.0f);
+        s.p1 = juce::jlimit (0.0f, 255.0f, (float) l.fxP1 + fxMod[layer][1] * 255.0f);
+        s.p2 = juce::jlimit (0.0f, 127.0f, (float) l.fxP2 + fxMod[layer][2] * 127.0f);
+        s.bpm = hostBpm > 0.0 ? hostBpm : (double) l.bpm;
+        s.lowestNoteHz = lowestHz[layer];
+        effects[layer].set (s);
+    }
+}
+
 void Rev2Engine::render (juce::AudioBuffer<float>& buffer, const juce::MidiBuffer& midi, int numSamples)
 {
-    if (buffer.getNumChannels() < 2 || oversampler == nullptr)
+    if (buffer.getNumChannels() < 2 || oversampler[0] == nullptr)
         return;
     auto* left = buffer.getWritePointer (0);
     auto* right = buffer.getWritePointer (1);
@@ -1015,12 +1103,19 @@ void Rev2Engine::render (juce::AudioBuffer<float>& buffer, const juce::MidiBuffe
     for (int chunkStart = 0; chunkStart < numSamples; chunkStart += osChunk)
     {
         const int chunk = juce::jmin (osChunk, numSamples - chunkStart);
-        hostChunk.clear();
-        juce::dsp::AudioBlock<float> hostBlock (hostChunk.getArrayOfWritePointers(), 2, (size_t) chunk);
-        auto up = oversampler->processSamplesUp (hostBlock);
-        up.clear();
-        float* upL = up.getChannelPointer (0);
-        float* upR = up.getChannelPointer (1);
+        const int buses = layerMode == 0 ? 1 : 2;
+        float* upL[2] = {};
+        float* upR[2] = {};
+        for (int bus = 0; bus < buses; ++bus)
+        {
+            hostChunk[bus].clear();
+            juce::dsp::AudioBlock<float> hostBlock (hostChunk[bus].getArrayOfWritePointers(), 2, (size_t) chunk);
+            auto up = oversampler[bus]->processSamplesUp (hostBlock);
+            up.clear();
+            upL[bus] = up.getChannelPointer (0);
+            upR[bus] = up.getChannelPointer (1);
+        }
+        updateEffects();
 
         for (int pos = 0; pos < chunk;)
         {
@@ -1042,15 +1137,33 @@ void Rev2Engine::render (juce::AudioBuffer<float>& buffer, const juce::MidiBuffe
                 if (control)
                     updateVoice (v);
                 if (v.active)
-                    renderVoice (v, upL + osFactor * pos, upR + osFactor * pos, osFactor * n, osFactor * (tick - tickPos));
+                {
+                    const int bus = buses == 1 ? 0 : v.layer;
+                    renderVoice (v, upL[bus] + osFactor * pos, upR[bus] + osFactor * pos, osFactor * n, osFactor * (tick - tickPos));
+                }
             }
             tickPos = (tickPos + n) % tick;
             pos += n;
             sampleTime += n;
         }
-        oversampler->processSamplesDown (hostBlock);
-        std::memcpy (left + chunkStart, hostChunk.getReadPointer (0), sizeof (float) * (size_t) chunk);
-        std::memcpy (right + chunkStart, hostChunk.getReadPointer (1), sizeof (float) * (size_t) chunk);
+        std::memset (left + chunkStart, 0, sizeof (float) * (size_t) chunk);
+        std::memset (right + chunkStart, 0, sizeof (float) * (size_t) chunk);
+        for (int bus = 0; bus < buses; ++bus)
+        {
+            // Ring mod, distortion and the high-pass run up here, the other effects after the
+            // voices are back at the host rate.
+            effects[bus].processOversampled (upL[bus], upR[bus], osFactor * chunk);
+            juce::dsp::AudioBlock<float> hostBlock (hostChunk[bus].getArrayOfWritePointers(), 2, (size_t) chunk);
+            oversampler[bus]->processSamplesDown (hostBlock);
+            float* busL = hostChunk[bus].getWritePointer (0);
+            float* busR = hostChunk[bus].getWritePointer (1);
+            effects[bus].processHost (busL, busR, chunk);
+            for (int i = 0; i < chunk; ++i)
+            {
+                left[chunkStart + i] += busL[i];
+                right[chunkStart + i] += busR[i];
+            }
+        }
     }
     for (; event != midi.cend(); ++event)
         handleMidi ((*event).getMessage());

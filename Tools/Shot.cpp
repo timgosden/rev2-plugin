@@ -1,4 +1,5 @@
 // Renders the panel to a PNG with a made-up patch, so the look can be checked without a host.
+int runFxTests();   // Tools/FxTest.cpp
 #include "../Source/Rev2Variations.h"
 #include "../Source/PluginEditor.h"
 #include "../Source/Rev2Patch.h"
@@ -18,6 +19,106 @@ int main (int argc, char** argv)
     for (int i = 0; i < Rev2Params::nameLength; ++i)
         data[Rev2Params::nameOffset + i] = (char) name[i];
     proc.loadEditBufferDump (Rev2Patch::makeEditBufferDump (static_cast<const juce::uint8*> (data.getData()), (int) data.getSize()));
+
+    if (argc > 3 && juce::String (argv[1]) == "calrender")
+    {
+        // Plays a CALIBRATE manifest through the soft synth and writes one WAV per recording
+        // file with every note at the same sample position, so the same analysis can be run
+        // on the Rev2's recordings and on the engine. Optional 4th argument: only files
+        // whose name contains it.
+        const auto manifest = juce::JSON::parse (juce::File (argv[2]));
+        const juce::File outDir (argv[3]);
+        outDir.createDirectory();
+        const juce::String only (argc > 4 ? argv[4] : "");
+        const double rate = manifest["sampleRate"];
+        const int settle = (int) (0.25 * rate);
+
+        juce::MemoryBlock base ((size_t) Rev2Params::dataSize, true);
+        auto set = [] (juce::MemoryBlock& d, const juce::String& id, int v)
+        {
+            if (auto* def = Rev2Params::find (id))
+                for (int layer = 0; layer < (def->global ? 1 : 2); ++layer)
+                    d[(size_t) (def->offset + layer * Rev2Params::layerBOffset)] = (char) v;
+        };
+        if (auto* b = manifest["base"].getDynamicObject())
+            for (auto& kv : b->getProperties())
+                set (base, kv.name.toString(), (int) kv.value);
+
+        struct Ev { juce::int64 at; int kind; int note, vel; juce::MemoryBlock prog; };   // 0 program, 1 on, 2 off
+        std::map<juce::String, std::vector<Ev>> files;
+        std::map<juce::String, juce::int64> lengths;
+        if (auto* list = manifest["steps"].getArray())
+            for (auto& st : *list)
+            {
+                const auto file = st["file"].toString();
+                if (only.isNotEmpty() && ! file.contains (only))
+                    continue;
+                auto prog = base;
+                if (auto* o = st["set"].getDynamicObject())
+                    for (auto& kv : o->getProperties())
+                        set (prog, kv.name.toString(), (int) kv.value);
+                const juce::int64 on = (juce::int64) st["noteOnSample"], off = (juce::int64) st["noteOffSample"];
+                const int note = st["note"], vel = st["velocity"];
+                auto& ev = files[file];
+                if (st.hasProperty ("firstNote"))
+                {
+                    const juce::int64 first = on - (juce::int64) (0.5 * rate);
+                    ev.push_back ({ first - settle, 0, 0, 0, prog });
+                    ev.push_back ({ first, 1, (int) st["firstNote"], vel, {} });
+                    ev.push_back ({ on, 1, note, vel, {} });
+                    ev.push_back ({ on + 1, 2, (int) st["firstNote"], 0, {} });
+                }
+                else
+                {
+                    ev.push_back ({ on - settle, 0, 0, 0, prog });
+                    ev.push_back ({ on, 1, note, vel, {} });
+                }
+                ev.push_back ({ off, 2, note, 0, {} });
+                lengths[file] = (juce::int64) st["endSample"];
+            }
+
+        for (auto& [file, events] : files)
+        {
+            Rev2Engine engine;
+            engine.prepare (rate);
+            const int block = 64;
+            const auto total = lengths[file] + block;
+            juce::AudioBuffer<float> out (2, (int) total), buffer (2, block);
+            out.clear();
+            size_t next = 0;
+            for (juce::int64 pos = 0; pos + block <= total; pos += block)
+            {
+                juce::MidiBuffer midi;
+                while (next < events.size() && events[next].at < pos + block)
+                {
+                    auto& e = events[next++];
+                    const int offset = (int) juce::jlimit ((juce::int64) 0, (juce::int64) block - 1, e.at - pos);
+                    if (e.kind == 0)
+                    {
+                        if (! (file.contains ("pan") || file.contains ("slop")))   // those need the voices to keep rotating
+                            engine.reset();   // a new patch on the Rev2 also cuts what was sounding
+                        engine.setProgram (static_cast<const juce::uint8*> (e.prog.getData()), (int) e.prog.getSize());
+                    }
+                    else if (e.kind == 1) midi.addEvent (juce::MidiMessage::noteOn (1, e.note, (juce::uint8) e.vel), offset);
+                    else                  midi.addEvent (juce::MidiMessage::noteOff (1, e.note), offset);
+                }
+                buffer.clear();
+                engine.render (buffer, midi, block);
+                for (int c = 0; c < 2; ++c)
+                    out.copyFrom (c, (int) pos, buffer, c, 0, block);
+            }
+            const auto wav = outDir.getChildFile (file).withFileExtension ("wav");
+            wav.deleteFile();
+            if (auto stream = wav.createOutputStream())
+                if (auto w = std::unique_ptr<juce::AudioFormatWriter> (juce::WavAudioFormat().createWriterFor (stream.release(), rate, 2, 24, {}, 0)))
+                    w->writeFromAudioSampleBuffer (out, 0, out.getNumSamples());
+            std::cout << file << " " << events.size() << " events" << std::endl;
+        }
+        return 0;
+    }
+
+    if (argc > 1 && juce::String (argv[1]) == "fxtest")
+        return runFxTests();
 
     if (argc > 1 && juce::String (argv[1]) == "selftest")
     {
@@ -285,7 +386,7 @@ int main (int argc, char** argv)
         return 0;
     }
 
-    std::cout << "calibration: " << Rev2Calibrator::estimateMinutes() << " minutes" << std::endl;
+    std::cout << "calibration: " << Rev2Calibrator::estimateMinutes() << " minutes, top-up " << Rev2Calibrator::topUpMinutes() << " minutes" << std::endl;
     Rev2Panel panel (proc);
     if (argc > 2 && juce::String (argv[2]) == "setup")
         panel.showSetupForScreenshot();

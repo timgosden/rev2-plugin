@@ -64,13 +64,14 @@ private:
     juce::TextButton grabButton { "GRAB" }, sendButton { "SEND" }, measureButton { "MEASURE" };
     juce::TextButton presetsButton { "PRESETS" }, setupButton { "SETUP" }, prevButton { "<" }, nextButton { ">" }, stepsButton { "STEPS" };
     std::unique_ptr<juce::Component> setupOverlay, presetOverlay, varyOverlay, seqOverlay, takeChip;
-    juce::TextButton varyButton { "VARY" }, calibrateButton { "CALIBRATE" };
+    juce::TextButton varyButton { "VARY" }, calibrateButton { "CALIBRATE" }, matchButton { "MATCH" };
     juce::TextButton printButton { "PRINT" };
     void refreshPrint();
     juce::Rectangle<int> setupBox;
     juce::ToggleButton followLed { "FOLLOW" }, playLed { "PLAY" }, sendOnLoadLed { "AUTO SEND" }, seqLed { "SEQ" };
     juce::ToggleButton layerA { "A" }, layerB { "B" };
-    juce::Slider latencyKnob;
+    juce::Slider latencyKnob, volumeKnob;
+    juce::Rectangle<int> volumeLabel;
     juce::Rectangle<int> meterArea;
     juce::OwnedArray<juce::ToggleButton> lfoButtons, modButtons;
     juce::StringArray outIds, inIds;
