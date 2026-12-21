@@ -207,7 +207,10 @@ private:
     juce::int64 matchCount = 0;
     double matchSumL = 0.0, matchSumR = 0.0;
     juce::int64 matchSamples = 0;
-    std::atomic<float> softTrimDb { 0.0f }, balanceDb { 0.0f };   // balance: positive lifts the left
+    // Balance: positive lifts the left. The default is what CALIBRATE measured on Tim's Rev2 and
+    // interface (the right came back 1.9 dB louder); MATCH replaces it with this computer's value.
+    static constexpr float defaultBalanceDb = 1.9f;
+    std::atomic<float> softTrimDb { 0.0f }, balanceDb { defaultBalanceDb };
     static juce::File matchFile();
     void loadMatch();
     void saveMatch() const;

@@ -603,7 +603,7 @@ void Rev2LinkProcessor::loadMatch()
     if (const auto xml = juce::parseXML (matchFile()))
     {
         softTrimDb = juce::jlimit (-12.0f, 12.0f, (float) xml->getDoubleAttribute ("softTrimDb", 0.0));
-        balanceDb = juce::jlimit (-6.0f, 6.0f, (float) xml->getDoubleAttribute ("balanceDb", 0.0));
+        balanceDb = juce::jlimit (-6.0f, 6.0f, (float) xml->getDoubleAttribute ("balanceDb", (double) defaultBalanceDb));
     }
 }
 

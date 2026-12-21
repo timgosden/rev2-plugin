@@ -39,7 +39,7 @@ private:
     {
         int oscFreq[2], oscFine[2], oscShape[2], oscShapeMod[2], oscGlide[2];
         bool oscKey[2], oscReset[2];
-        bool sync, glideOn;
+        bool sync, glideOn; int glideMode;
         int slop, mix, noise, sub;
         int cutoff, reso, keyAmt, audioMod; bool fourPole;
         Env fenv, aenv, env3; int env3Dest; bool env3Repeat;
@@ -81,7 +81,7 @@ private:
         float knobAdd[3] = {};                 // modulation of attack, decay and release, in knob steps
         void noteOn()  { stage = delay; time = 0.0f; }
         void noteOff() { if (stage != off) stage = release; }
-        float advance (const Env&, float dt, bool repeat);
+        float advance (const Env&, float dt, bool repeat, float timeScale = 1.0f);
     };
 
     struct Voice
@@ -93,7 +93,8 @@ private:
         juce::uint32 age = 0;
         float pitch = 60.0f, glideFrom = 60.0f;        // in semitones
         float phase[2] = {}, subPhase = 0.0f;
-        float drift[2] = {}, driftTarget[2] = {};
+        float drift[2] = {}, driftMid[2] = {}, driftTarget[2] = {};
+        bool driftStarted = false;
         float inc[2] = {}, pw[2] = { 0.5f, 0.5f };
         float mixA = 0.5f, mixB = 0.5f, subLevel = 0.0f, noiseLevel = 0.0f;
         float g = 0.1f, gTarget = 0.1f, k = 0.0f, resoGain = 1.0f, audioMod = 0.0f, s[4] = {};

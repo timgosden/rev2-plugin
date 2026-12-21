@@ -5,26 +5,48 @@ namespace
 {
     constexpr float twoPi = juce::MathConstants<float>::twoPi;
 
-    // Knob value (0-127) to seconds: about 1 ms up to about 10 s.
-    // Envelope knob to seconds. Attack times measured on a real Rev2 by presetpatch.com
-    // ("Prophet Rev2 Technical Details - Appendix"): 0 = 3 ms, 15 = 31 ms, 31 = 135 ms,
-    // 63 = 605 ms, 95 = 1.83 s, 119 = 14.2 s, 127 = 24.7 s. Interpolated in the log domain.
-    inline float knobToSeconds (float v)
+    // Log-domain interpolation in a table of 9 points, at knob 0, 16, 32 ... 112 and 127.
+    inline float knobTable (const float* t, float v)
     {
-        static const float knob[] = { 0, 15, 31, 63, 95, 119, 127 };
-        static const float secs[] = { 0.003f, 0.031f, 0.135f, 0.605f, 1.83f, 14.22f, 24.66f };
+        static const float knob[] = { 0, 16, 32, 48, 64, 80, 96, 112, 127 };
         const float x = juce::jlimit (0.0f, 127.0f, v);
         int i = 0;
-        while (i < 5 && x > knob[i + 1]) ++i;
-        const float t = (x - knob[i]) / (knob[i + 1] - knob[i]);
-        return secs[i] * std::pow (secs[i + 1] / secs[i], t);
+        while (i < 7 && x > knob[i + 1]) ++i;
+        const float f = (x - knob[i]) / (knob[i + 1] - knob[i]);
+        if (t[i] <= 0.0f)
+            return t[i + 1] * f;
+        return t[i] * std::pow (t[i + 1] / t[i], f);
     }
-    // Sound On Sound's Rev2 review: delay tops out near 6 s, attack and decay near 25 s, release near 40 s.
-    constexpr float delayScale = 0.25f, releaseScale = 1.6f;
-    // Measured on Tim's Rev2 (CALIBRATE, December 2026) for knob values up to 64, the range
-    // the recordings could show: attack takes 0.52 of the table's time, decay 0.75 and
-    // release 0.85, and the envelope delay is about 4 ms a step at the low end.
-    constexpr float attackFit = 0.52f, decayFit = 0.75f, releaseFit = 0.85f;
+
+    // Envelopes, measured on Tim's Rev2 (CALIBRATE top-up, December 2026), the amp envelope
+    // from its level and the filter envelope from the pitch of the self-oscillating filter.
+    // Every stage is an RC-style curve: the attack heads for 102% and stops at full, decay and
+    // release head for 2% below their target and stop on it. All three envelopes share one
+    // time constant law; the attack is 1.1 times the decay's, the release twice it.
+    // Time constants for the decay, in seconds:
+    constexpr float envTau[] = { 0.0008f, 0.0055f, 0.027f, 0.053f, 0.125f, 0.201f, 0.395f, 1.27f, 4.75f };
+    constexpr float attackTauScale = 1.1f, releaseTauScale = 2.0f, envOvershoot = 0.02f;
+    // The filter envelope measured about 9% slower than the amp envelope, at every setting.
+    constexpr float filterEnvTimeScale = 1.09f;
+    // The delay stage, in seconds (a step of about 4 ms up to 48, then much longer).
+    constexpr float envDelay[] = { 0.0f, 0.071f, 0.133f, 0.200f, 0.601f, 1.316f, 2.594f, 3.871f, 5.988f };
+    // LFO rate below 90 (Hz), measured as tremolo; from 90 up it steps in semitones.
+    inline float lfoHz (int rate)
+    {
+        static const float hz[] = { 0.033f, 0.130f, 0.403f, 0.903f, 1.501f, 2.419f, 3.383f, 4.449f, 5.818f, 8.128f };
+        if (rate >= 90)
+            return 8.1758f * std::pow (2.0f, (float) (rate - 90) / 12.0f);
+        const int i = juce::jlimit (0, 8, rate / 10);
+        return hz[i] * std::pow (hz[i + 1] / hz[i], (float) (rate - i * 10) / 10.0f);
+    }
+    // Slop: each oscillator wanders slowly (it turns round every 10 to 40 seconds), far more
+    // at high settings than a linear knob would suggest. Spread (standard deviation) in cents,
+    // measured from single notes and from 16-voice unison stacks.
+    constexpr float slopCents[] = { 0.0f, 2.5f, 8.0f, 24.0f, 58.0f, 85.0f, 112.0f, 138.0f, 160.0f };
+    // Glide, measured over two octaves: a constant rate (Fixed Rate modes) or a fixed time
+    // (Fixed Time modes). Seconds for 24 semitones, or seconds for any glide.
+    constexpr float glideRate24[] = { 0.001f, 0.012f, 0.03f, 0.044f, 0.06f, 0.09f, 0.13f, 0.53f, 2.2f };
+    constexpr float glideTime[]   = { 0.001f, 0.018f, 0.045f, 0.064f, 0.085f, 0.12f, 0.17f, 0.71f, 2.97f };
     inline float semitonesToHz (float s)  { return 8.1758f * std::pow (2.0f, s / 12.0f); }
 
     inline float polyBlep (float t, float dt)
@@ -70,7 +92,7 @@ namespace
     // The ids the engine reads, resolved once to byte offsets.
     const char* const ids[] = {
         "osc1freq", "osc2freq", "osc1fine", "osc2fine", "osc1shape", "osc2shape", "osc1shapemod", "osc2shapemod",
-        "osc1glide", "osc2glide", "osc1key", "osc2key", "osc1reset", "osc2reset", "sync", "glide", "slop", "mix", "noise", "sub",
+        "osc1glide", "osc2glide", "osc1key", "osc2key", "osc1reset", "osc2reset", "sync", "glide", "glidemode", "slop", "mix", "noise", "sub",
         "cutoff", "reso", "keyamt", "audiomod", "poles",
         "fenvamt", "fenvvel", "fenvdelay", "fenvattack", "fenvdecay", "fenvsustain", "fenvrelease",
         "aenvamt", "aenvvel", "aenvdelay", "aenvattack", "aenvdecay", "aenvsustain", "aenvrelease",
@@ -79,7 +101,7 @@ namespace
         "wheelamt", "wheeldest", "pressamt", "pressdest", "velamt", "veldest", "layermode", "splitpoint" };
     enum Id {
         osc1freq, osc2freq, osc1fine, osc2fine, osc1shape, osc2shape, osc1shapemod, osc2shapemod,
-        osc1glide, osc2glide, osc1key, osc2key, osc1reset, osc2reset, syncId, glideId, slopId, mixId, noiseId, subId,
+        osc1glide, osc2glide, osc1key, osc2key, osc1reset, osc2reset, syncId, glideId, glidemodeId, slopId, mixId, noiseId, subId,
         cutoffId, resoId, keyamt, audiomodId, poles,
         fenvamt, fenvvel, fenvdelay, fenvattack, fenvdecay, fenvsustain, fenvrelease,
         aenvamt, aenvvel, aenvdelay, aenvattack, aenvdecay, aenvsustain, aenvrelease,
@@ -155,7 +177,7 @@ void Rev2Engine::decodeLayer (Layer& l, const juce::uint8* data, int base) const
         l.oscGlide[o] = get (osc1glide + o);       l.oscKey[o] = get (osc1key + o) != 0;
         l.oscReset[o] = get (osc1reset + o) != 0;
     }
-    l.sync = get (syncId) != 0;   l.glideOn = get (glideId) != 0;
+    l.sync = get (syncId) != 0;   l.glideOn = get (glideId) != 0;   l.glideMode = get (glidemodeId);
     l.slop = get (slopId);        l.mix = get (mixId);   l.noise = get (noiseId);   l.sub = get (subId);
     l.cutoff = get (cutoffId);    l.reso = get (resoId); l.keyAmt = get (keyamt);   l.audioMod = get (audiomodId);
     l.fourPole = get (poles) != 0;
@@ -226,25 +248,31 @@ void Rev2Engine::setProgram (const juce::uint8* data, int size)
 
 //==============================================================================
 static float modKnob (int knob, float add) { return juce::jlimit (0.0f, 127.0f, (float) knob + add); }
+// Measured on the amp envelope: sustain follows the knob to the power 1.15 (32 is -14 dB).
+static float sustainLevel (int knob) { return std::pow ((float) knob / 127.0f, 1.15f); }
 
-float Rev2Engine::EnvState::advance (const Env& e, float dt, bool repeat)
+float Rev2Engine::EnvState::advance (const Env& e, float dt, bool repeat, float timeScale)
 {
     switch (stage)
     {
         case delay:
             time += dt;
-            if (e.delay == 0 || time >= juce::jmax (0.004f * (float) e.delay, knobToSeconds (e.delay) * delayScale))
+            if (e.delay == 0 || time >= knobTable (envDelay, (float) e.delay) * timeScale)
                 stage = attack;
             break;
         case attack:
-            level += dt / (knobToSeconds (modKnob (e.attack, knobAdd[0])) * attackFit);
+        {
+            const float tau = knobTable (envTau, modKnob (e.attack, knobAdd[0])) * attackTauScale * timeScale;
+            level += (1.0f + envOvershoot - level) * (1.0f - std::exp (-dt / tau));
             if (level >= 1.0f) { level = 1.0f; stage = decay; }
             break;
+        }
         case decay:
         {
-            const float target = (float) e.sustain / 127.0f;
-            level = target + (level - target) * std::exp (-dt / (knobToSeconds (modKnob (e.decay, knobAdd[1])) * 0.25f * decayFit));
-            if (level - target < 0.001f)
+            const float target = sustainLevel (e.sustain);
+            const float tau = knobTable (envTau, modKnob (e.decay, knobAdd[1])) * timeScale;
+            level += (target - envOvershoot - level) * (1.0f - std::exp (-dt / tau));
+            if (level <= target)
             {
                 level = target;
                 stage = sustain;
@@ -253,12 +281,15 @@ float Rev2Engine::EnvState::advance (const Env& e, float dt, bool repeat)
             break;
         }
         case sustain:
-            level = (float) e.sustain / 127.0f;
+            level = sustainLevel (e.sustain);
             break;
         case release:
-            level *= std::exp (-dt / (knobToSeconds (modKnob (e.release, knobAdd[2])) * releaseScale * 0.25f * releaseFit));
-            if (level < 0.0005f) { level = 0.0f; stage = off; }
+        {
+            const float tau = knobTable (envTau, modKnob (e.release, knobAdd[2])) * releaseTauScale * timeScale;
+            level += (-envOvershoot - level) * (1.0f - std::exp (-dt / tau));
+            if (level <= 0.0f) { level = 0.0f; stage = off; }
             break;
+        }
         case off:
             break;
     }
@@ -309,6 +340,16 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
         v.pan = (slot % 2 == 0 ? 0.52f : -0.52f);
     }
 
+    if (! v.driftStarted)
+    {
+        // Each voice has been wandering since the synth was switched on.
+        for (int o = 0; o < 2; ++o)
+        {
+            v.driftTarget[o] = (random.nextFloat() * 2.0f - 1.0f) * 2.2f;
+            v.driftMid[o] = v.drift[o] = (random.nextFloat() * 2.0f - 1.0f) * 1.6f;
+        }
+        v.driftStarted = true;
+    }
     for (int o = 0; o < 2; ++o)
         if (l.oscReset[o] || ! wasActive)
             v.phase[o] = l.oscReset[o] ? 0.0f : random.nextFloat();
@@ -353,9 +394,14 @@ void Rev2Engine::voiceOn (int layer, int note, float velocity)
         for (int i = 0; i < (layerMode == 0 ? maxVoices : maxVoices / 2); ++i)
             if (i >= n && voices[first + i].layer == layer)
                 voices[first + i].active = false;
+        // Measured: the voices sit in pairs either side of the note, at 1, 2, 3 ... times the
+        // Detune knob in cents (4 voices at 16: -32, -16, +16, +32). An odd one out stays on the note.
         for (int i = 0; i < n; ++i)
-            startVoice (voices[first + i], layer, note, velocity,
-                        ((float) i - (float) (n - 1) * 0.5f) * (float) l.unisonDetune * 1.6f, i);
+        {
+            const int pair = i / 2 + 1;
+            const float side = (n % 2 == 1 && i == n - 1) ? 0.0f : (i % 2 == 0 ? -1.0f : 1.0f);
+            startVoice (voices[first + i], layer, note, velocity, side * (float) pair * (float) l.unisonDetune, i);
+        }
     }
     else if (auto* v = findVoice (layer))
     {
@@ -732,7 +778,7 @@ void Rev2Engine::updateVoice (Voice& v)
     const auto& l = layers[v.layer];
     const float dt = (float) tick / (float) sr;
 
-    const float fenv = v.fenv.advance (l.fenv, dt, false);
+    const float fenv = v.fenv.advance (l.fenv, dt, false, filterEnvTimeScale);
     const float aenv = v.aenv.advance (l.aenv, dt, false);
     const float env3 = v.env3.advance (l.env3, dt, l.env3Repeat);
     if (v.aenv.stage == EnvState::off)
@@ -752,8 +798,8 @@ void Rev2Engine::updateVoice (Voice& v)
         float hz = lfo.sync ? (float) (bpm / 60.0 * 4.0) / steps[juce::jlimit (0, 15, lfo.rate)]
                             // DSI's manuals for this engine family: 0 is one cycle in 30 s, rising to
                             // 8 Hz at 89; from 90 it steps in semitones, 8.18 Hz up to 261.6 Hz at 150.
-                            : lfo.rate >= 90 ? semitonesToHz ((float) (lfo.rate - 90))
-                                             : 0.0333f * std::pow (240.0f, (float) lfo.rate / 89.0f);
+                            // Measured on Tim's Rev2 (see lfoHz).
+                            : lfoHz (lfo.rate);
         hz *= v.lfoFreqMul[i];
         v.lfoPhase[i] += hz * dt;
         if (v.lfoPhase[i] >= 1.0f)
@@ -764,7 +810,8 @@ void Rev2Engine::updateVoice (Voice& v)
         const float p = v.lfoPhase[i];
         switch (lfo.shape)
         {
-            case 0:  v.lfoValue[i] = 1.0f - 4.0f * std::abs (p - 0.5f); break;   // triangle
+            // Measured: the triangle swings half as far each way, so every shape covers the same range.
+            case 0:  v.lfoValue[i] = 0.5f - 2.0f * std::abs (p - 0.5f); break;   // triangle
             // The guide: triangle and random swing both ways; sawtooth, reverse sawtooth and
             // square only go positive (so a square gives a trill above the note).
             case 1:  v.lfoValue[i] = p; break;                                   // sawtooth
@@ -907,21 +954,29 @@ void Rev2Engine::updateVoice (Voice& v)
     // Pitch
     if (l.glideOn)
     {
-        const float time = knobToSeconds (juce::jmax (l.oscGlide[0], l.oscGlide[1])) * 0.3f;
-        v.pitch += ((float) v.note - v.pitch) * (1.0f - std::exp (-dt / juce::jmax (0.001f, time)));
+        // Measured: the pitch moves in a straight line. Fixed Rate modes (0, 1) at a set number
+        // of semitones a second; Fixed Time modes (2, 3) take the same time whatever the interval.
+        const float knob = (float) juce::jmax (l.oscGlide[0], l.oscGlide[1]);
+        const float rate = l.glideMode >= 2 ? std::abs ((float) v.note - v.glideFrom) / knobTable (glideTime, knob)
+                                            : 24.0f / knobTable (glideRate24, knob);
+        const float step = rate * dt, gap = (float) v.note - v.pitch;
+        v.pitch = std::abs (gap) <= step ? (float) v.note : v.pitch + std::copysign (step, gap);
     }
     else
         v.pitch = (float) v.note;
 
     for (int o = 0; o < 2; ++o)
     {
-        if (random.nextFloat() < dt * 3.0f)
-            v.driftTarget[o] = (random.nextFloat() * 2.0f - 1.0f) * (float) l.slop * 0.25f; // cents
-        v.drift[o] += (v.driftTarget[o] - v.drift[o]) * dt * 2.0f;
+        // Slow wander, smoothed twice so it turns round gently; in units of the spread.
+        if (random.nextFloat() < dt / 20.0f)
+            v.driftTarget[o] = (random.nextFloat() * 2.0f - 1.0f) * 2.2f;
+        v.driftMid[o] += (v.driftTarget[o] - v.driftMid[o]) * dt / 3.5f;
+        v.drift[o] += (v.driftMid[o] - v.drift[o]) * dt / 3.5f;
+        const float driftCents = v.drift[o] * knobTable (slopCents, (float) l.slop);
 
         const float base = l.oscKey[o] ? v.pitch : 60.0f;
         const float semis = base + (float) (l.oscFreq[o] - 36) + ((float) l.oscFine[o] - 50.0f) * 0.0078f   // measured: 0.78 cents a step
-                          + bend * (float) l.bendRange + (v.detuneCents + v.drift[o]) / 100.0f + sum.osc[o];
+                          + bend * (float) l.bendRange + (v.detuneCents + driftCents) / 100.0f + sum.osc[o];
         v.inc[o] = juce::jlimit (0.000005f, 0.45f, semitonesToHz (semis) / (float) osr);
         const float width = (float) l.oscShapeMod[o] / 99.0f + sum.pw[o];
         v.pw[o] = juce::jlimit (0.0f, 1.0f, width);
@@ -942,8 +997,11 @@ void Rev2Engine::updateVoice (Voice& v)
 
     // Filter
     {
+        // Velocity into the filter envelope is close to a square law (measured: velocity 32 with
+        // amount 64 adds 5 semitones, where a straight line would add 21); the amp's is linear.
+        const float velCurve = v.velocity * v.velocity + (1.0f - v.velocity) / 127.0f;
         const float envAmt = juce::jlimit (-1.0f, 1.0f, (float) l.fenv.amount / 127.0f + sum.fenvAmt
-                                                         + (float) l.fenv.velocity / 127.0f * v.velocity);
+                                                         + (float) l.fenv.velocity / 127.0f * velCurve);
         // Measured on Tim's Rev2 from the self-oscillating filter (CALIBRATE, December 2026):
         // cutoff moves in semitones and 84 is middle C (262 Hz); a key amount of 64 tracks the
         // keyboard 1:1, counted from MIDI note 0; the envelope at full amount moves it 163
@@ -981,7 +1039,10 @@ void Rev2Engine::updateVoice (Voice& v)
         // full is 2.95 (9 dB louder than the envelope), the sum tops out near 4.3, and the
         // program Volume follows the square of the knob.
         const float vcaLevel = 2.95f * std::pow ((float) l.vcaLevel / 127.0f, 1.15f);
-        const float level = juce::jlimit (0.0f, 4.3f, vcaLevel + aenv * std::pow (envAmt, 1.15f) + sum.vca * 4.4f);
+        // Modulation into the VCA (LFO or mod matrix) measured: full amount adds 3.0, and the
+        // total stops near 2.9 (about where VCA Level at full sits).
+        const float base = juce::jmin (4.3f, vcaLevel + aenv * std::pow (envAmt, 1.15f));
+        const float level = juce::jlimit (0.0f, juce::jmax (2.9f, base), base + sum.vca * 3.0f);
         // Volume, measured at 0, 32, 64, 96 and 127: silent, -22.6, -12.6, -3.2 and 0 dB.
         static constexpr float volumeGain[] = { 0.0f, 0.074f, 0.234f, 0.692f, 1.0f };
         const float vpos = juce::jlimit (0.0f, 3.999f, (float) l.volume / 127.0f * 4.0f);
