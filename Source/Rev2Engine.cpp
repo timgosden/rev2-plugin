@@ -24,7 +24,7 @@ namespace
     // release head for 2% below their target and stop on it. All three envelopes share one
     // time constant law; the attack is 1.1 times the decay's, the release twice it.
     // Time constants for the decay, in seconds:
-    constexpr float envTau[] = { 0.0008f, 0.0055f, 0.027f, 0.053f, 0.125f, 0.201f, 0.395f, 1.27f, 4.75f };
+    constexpr float envTau[] = { 0.00035f, 0.0055f, 0.027f, 0.053f, 0.125f, 0.201f, 0.395f, 1.27f, 4.75f };
     constexpr float attackTauScale = 1.1f, releaseTauScale = 2.0f, envOvershoot = 0.02f;
     // The filter envelope measured about 9% slower than the amp envelope, at every setting.
     constexpr float filterEnvTimeScale = 1.09f;
@@ -1199,6 +1199,13 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
             x = vv + v.s[st];
             v.s[st] = x + vv;
         }
+        // A little of what goes into the filter gets past it however far it is closed
+        // (measured on Sitcom Piano's layer A, round 2: with the filter nearly shut the patch's
+        // noise and oscillators still show above 2 kHz, about 50 dB under the note; with the
+        // patch's noise off the Rev2 adds nothing there). Only the mixer's signal leaks: no
+        // hiss is added.
+        x += 0.008f * (in - v.leakLp);
+        v.leakLp += 0.05f * (in - v.leakLp);
         v.lastOut = x * v.resoGain * (1.0f / 0.35f);
 
         v.gain += gainStep;
