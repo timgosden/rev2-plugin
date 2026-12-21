@@ -165,6 +165,7 @@ void Rev2Engine::reset()
         p = Player();
     bend = modWheel = pressure = 0.0f;
     sustainPedal = false;
+    layerRobin[0] = layerRobin[1] = 0;
     tickPos = 0;
     // Same notes in, same audio out: bounces match real time and tests can null.
     random.setSeed (0x5265763211LL);
@@ -312,24 +313,34 @@ Rev2Engine::Voice* Rev2Engine::findVoice (int layer)
 {
     // In stack and split modes each layer gets half the voices, as on the hardware (the Prophet
     // '08 guide: layer A on voices 1-4, B on 5-8, measured the same on Tim's 8-voice Rev2).
-    // Measured (EXTRA TESTS round 2, December 2026): notes played one after another all come
-    // from the same voice, even while its last note is still dying away - the synth takes the
-    // first voice whose key is up, not the next one round. So a new note cuts the old tail and
-    // its envelopes carry on from wherever the release had got to, which is why a patch with
-    // long releases speaks at once on the hardware.
+    // Each layer steps round its own voices, so release tails ring on and pan spread alternates
+    // sides. The next voice in turn is taken if its key is up, even while its last note is
+    // still dying away (measured, EXTRA TESTS rounds 2 and 3): its envelopes then carry on from
+    // where the release had got to.
     const int first = layerMode == 0 ? 0 : layer * (polyphony / 2);
     const int count = layerMode == 0 ? polyphony : polyphony / 2;
+    auto& roundRobin = layerRobin[layer];
 
     Voice* oldest = nullptr;
     for (int i = 0; i < count; ++i)
     {
-        auto& v = voices[first + i];
+        auto& v = voices[first + (roundRobin + i) % count];
         if (! v.active || ! (v.held || v.sustained))
+        {
+            roundRobin = (roundRobin + i + 1) % count;
             return &v;
+        }
         if (oldest == nullptr || v.age < oldest->age)
             oldest = &v;
     }
     return oldest;
+}
+
+void Rev2Engine::resetVoiceOrder()
+{
+    // Loading a program on the Rev2 starts the voice order again at the first voice (measured:
+    // every CALIBRATE step, which reloads the patch, plays on the same voice).
+    layerRobin[0] = layerRobin[1] = 0;
 }
 
 void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, float detune, int index)
@@ -351,7 +362,10 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
         // Measured: at full Pan Spread the first voice sits about half way to the right (8 dB
         // between left and right). The recordings only show the first voice; the others are
         // taken to alternate sides at the same distance, as the guide describes.
-        v.pan = ((slot - (layerMode == 0 ? 0 : layer * (polyphony / 2))) % 2 == 0 ? 0.52f : -0.52f);
+        // Round 3 measured each voice: 1 right 8 dB, 2 left 8 dB, 3 right 16 dB, 4 left 16 dB,
+        // then the same again for 5 to 8.
+        const int inLayer = slot - (layerMode == 0 ? 0 : layer * (polyphony / 2));
+        v.pan = (inLayer % 2 == 0 ? 1.0f : -1.0f) * ((inLayer / 2) % 2 == 0 ? 0.52f : 0.79f);
         // Measured (round 2): layer B's first voice sits to the left where layer A's sits right.
         if (layerMode != 0 && layer == 1)
             v.pan = -v.pan;
@@ -1019,15 +1033,11 @@ void Rev2Engine::updateVoice (Voice& v)
         v.inc[o] = juce::jlimit (0.000005f, 0.45f, semitonesToHz (semis) / (float) osr);
         const float width = (float) l.oscShapeMod[o] / 99.0f + sum.pw[o];
         v.pw[o] = juce::jlimit (0.0f, 1.0f, width);
-        // The analogue shape circuit differs a little from voice to voice. Measured on Tim's
-        // Rev2 at Shape Mod 99: voice 1 leaves a 1.5% pulse on the triangle, voice 5 (layer B's
-        // first voice in a stack) about 6%. Only those two were measured; the others are set
-        // between them.
-        {
-            static constexpr float shapeTrim[8] = { 0.0f, 0.03f, 0.015f, 0.04f, 0.05f, 0.02f, 0.035f, 0.01f };
-            const int slot = (int) (&v - voices);
-            v.pw[o] -= shapeTrim[slot & 7] * juce::jlimit (0.0f, 1.0f, (v.pw[o] - 0.9f) / 0.09f);
-        }
+        // Measured (EXTRA TESTS rounds 2 and 3): at Shape Mod 99 voices 1 to 4 leave a 1.5%
+        // pulse on the triangle, but layer B's first voice in a stack (voice 5) leaves about 6%.
+        // Voices 6 to 8 were not measured and are left alone.
+        if ((int) (&v - voices) == 4)
+            v.pw[o] -= 0.05f * juce::jlimit (0.0f, 1.0f, (v.pw[o] - 0.9f) / 0.09f);
     }
 
     const float mix = juce::jlimit (0.0f, 1.0f, (float) l.mix / 127.0f + sum.mix);
@@ -1080,7 +1090,7 @@ void Rev2Engine::updateVoice (Voice& v)
         // (measured), where a plain ladder would keep falling.
         v.resoGain = juce::Decibels::decibelsToGain (-8.5f * (1.0f - std::exp (-reso * 127.0f / 25.0f)) - 3.0f * reso * reso * reso * reso) * (1.0f + v.k);
         v.audioMod = juce::jlimit (0.0f, 1.0f, (float) l.audioMod / 127.0f + sum.audioMod);
-        // Osc 1 moves the cutoff in a straight line (the filter closes on its low half). The
+        // Osc 1 moves the cutoff in a straight line (the filter opens on its low half). The
         // CALIBRATE audio mod steps fit best at 1.5 x the square root of the knob, but Tim's two
         // Sitcom Piano A/B pairs put the real patch between the old guess and that: 1.15 sits
         // between them (December 2026).
@@ -1167,8 +1177,11 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
         // Low-pass ladder (zero-delay feedback, one soft clip in the loop)
         v.g += gStep;
         float g = fm ? juce::jlimit (0.0005f, 3.0f, v.g * cutMul) : v.g;
+        // Osc 1 pushes the cutoff the other way up: the filter opens on the low half of the
+        // wave (measured, round 3: with a saw or the triangle's thin pulse as the source, the
+        // other polarity came out 10 dB too dark; a plain triangle cannot tell the two apart).
         if (v.audioMod > 0.0f)
-            g = juce::jlimit (0.0005f, 3.0f, g * juce::jmax (0.02f, 1.0f + o1 * v.audioModDepth));
+            g = juce::jlimit (0.0005f, 3.0f, g * juce::jmax (0.02f, 1.0f - o1 * v.audioModDepth));
         const float a = 1.0f / (1.0f + g), G = g * a;
         const float S = fourPole ? a * (G * G * G * v.s[0] + G * G * v.s[1] + G * v.s[2] + v.s[3])
                                  : a * (G * v.s[0] + v.s[1]);

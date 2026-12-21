@@ -113,8 +113,13 @@ int main (int argc, char** argv)
                     const int offset = (int) juce::jlimit ((juce::int64) 0, (juce::int64) block - 1, e.at - pos);
                     if (e.kind == 0)
                     {
-                        if (! (file.contains ("pan") || file.contains ("slop") || file.contains ("own")))   // the grabbed patch: its long envelopes carry over (measured)
-                            engine.reset();   // a new patch on the Rev2 also cuts what was sounding
+                        // A new patch on the Rev2 cuts what was sounding and starts the voice order
+                        // again. Slop needs the drift to carry on, and the grabbed patch's long
+                        // envelopes were measured carrying over from one test note to the next.
+                        if (file.contains ("pan") || file.contains ("slop") || file.contains ("own"))
+                            engine.resetVoiceOrder();
+                        else
+                            engine.reset();
                         engine.setProgram (static_cast<const juce::uint8*> (e.prog.getData()), (int) e.prog.getSize());
                     }
                     else if (e.kind == 1) midi.addEvent (juce::MidiMessage::noteOn (1, e.note, (juce::uint8) e.vel), offset);

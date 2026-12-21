@@ -24,6 +24,7 @@ public:
     void setSequencerPlaying (bool shouldPlay) { seqPlaying = shouldPlay; }
     void render (juce::AudioBuffer<float>& buffer, const juce::MidiBuffer& midi, int numSamples); // overwrites L/R
     void reset();
+    void resetVoiceOrder();   // the next note starts again at the first voice, as after a program load
 
     // For tests: called for every note the engine starts or releases (sample time, layer, note, on).
     std::function<void (juce::int64, int, int, bool)> noteLog;
@@ -147,6 +148,7 @@ private:
     float bend = 0.0f, modWheel = 0.0f, pressure = 0.0f;
     bool sustainPedal = false;
     float lastPitch[2] = { 60.0f, 60.0f };
+    int layerRobin[2] = { 0, 0 };
     juce::Random random;
     std::vector<int> offsets;
     Player players[2];
