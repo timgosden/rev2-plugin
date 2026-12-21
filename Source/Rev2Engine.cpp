@@ -285,6 +285,9 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
         v.fenv.level = v.aenv.level = v.env3.level = 0.0f;
     }
     v.fenv.noteOn();  v.aenv.noteOn();  v.env3.noteOn();
+    // A key press nudges the filter, which is enough to start it self-oscillating when nothing is
+    // fed into it. No noise is added to the signal.
+    v.s[0] += 0.002f;
     for (int i = 0; i < 4; ++i)
         if (l.lfo[i].keySync)
             v.lfoPhase[i] = 0.0f;
@@ -773,11 +776,14 @@ void Rev2Engine::updateVoice (Voice& v)
             case 27: sum.env3Amt += x; break;
             case 28: sum.fenvAmt += x; sum.aenvAmt += x; sum.env3Amt += x; break;
             // Envelope times, in knob steps. 29-32 attack, 33-36 decay, 37-40 release; each group is
-            // filter, amp, env 3, all. The depth is an estimate until it is measured on the synth.
+            // filter, amp, env 3, all. A positive amount makes the stage faster: all 35 factory
+            // programs that send velocity to an attack use a positive amount (plucks, claviers,
+            // brass), and all 16 that send it to a decay use a negative one. The depth is an
+            // estimate until it is measured on the synth.
             case 29: case 30: case 31: case 33: case 34: case 35: case 37: case 38: case 39:
-                sum.envTime[(dest - 29) % 4][(dest - 29) / 4] += x * 127.0f; break;
+                sum.envTime[(dest - 29) % 4][(dest - 29) / 4] -= x * 127.0f; break;
             case 32: case 36: case 40:
-                for (auto& e : sum.envTime) e[(dest - 29) / 4] += x * 127.0f;
+                for (auto& e : sum.envTime) e[(dest - 29) / 4] -= x * 127.0f;
                 break;
             default: break;
         }
@@ -945,10 +951,7 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n)
         const float o2 = oscillator (l.oscShape[1], v.phase[1], v.inc[1], v.pw[1]);
         const float sub = v.subLevel > 0.0f ? (v.subPhase < 0.5f ? 1.0f : -1.0f) * v.subLevel : 0.0f;
         const float noise = v.noiseLevel > 0.0f ? (random.nextFloat() * 2.0f - 1.0f) * v.noiseLevel : 0.0f;
-        // A trace of circuit noise, as in the hardware: it is what lets the filter start to
-        // self-oscillate when nothing is fed into it.
-        const float hiss = (random.nextFloat() - 0.5f) * 0.0004f;
-        const float in = (o1 * v.mixA + o2 * v.mixB + sub + noise) * 0.5f + hiss;
+        const float in = (o1 * v.mixA + o2 * v.mixB + sub + noise) * 0.5f;
 
         // Low-pass ladder (zero-delay feedback, one soft clip in the loop)
         v.g += gStep;
