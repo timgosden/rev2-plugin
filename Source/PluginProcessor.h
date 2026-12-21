@@ -116,8 +116,10 @@ public:
     juce::File getLastPrint() const { return lastPrint; }
 
     // CALIBRATE: records the real Rev2 playing a long set of test patches.
-    void toggleCalibration (bool extra = false);
+    void toggleCalibration (bool extra = false, bool bank = false);
     bool isExtraCalibration() const { return calibrator.isRunning() && calibrator.isExtraRun(); }
+    bool isBankCalibration() const { return calibrator.isRunning() && calibrator.isBankRun(); }
+    int bankTestCount() const;                     // patches a BANK TEST would play now
     bool isCalibrating() const { return calibrator.isRunning(); }
 
     // Where the sound comes from: 0 = automatic (the built-in soft synth when the Rev2

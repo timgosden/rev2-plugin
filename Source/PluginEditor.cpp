@@ -619,7 +619,7 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
     buildLayout();
 
     // Setup box: connection and instrument settings, tucked away so the panel stays clear.
-    setupBox = juce::Rectangle<int> (560, 386).withCentre ({ panelWidth / 2, panelHeight / 2 });
+    setupBox = juce::Rectangle<int> (560, 420).withCentre ({ panelWidth / 2, panelHeight / 2 });
     {
         auto* o = new Overlay (*this, "SETUP", setupBox);
         o->onPaint = [this] (juce::Graphics& g, juce::Rectangle<int> box) { paintSetup (g, box); };
@@ -648,6 +648,8 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
         latencyKnob.setBounds (row2.removeFromLeft (w).withSizeKeepingCentre (48, 48));
         measureButton.setBounds (row2.removeFromLeft (w).withSizeKeepingCentre (w - 8, 24));
         meterArea = row2.withSizeKeepingCentre (10, 46);
+        bankButton.setBounds (inner.removeFromBottom (30).removeFromLeft (150).reduced (0, 2));
+        inner.removeFromBottom (4);
         extraButton.setBounds (inner.removeFromBottom (30).removeFromLeft (150).reduced (0, 2));
         inner.removeFromBottom (4);
         calibrateButton.setBounds (inner.removeFromBottom (30).removeFromLeft (150).reduced (0, 2));
@@ -655,7 +657,7 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
         matchButton.setBounds (inner.removeFromBottom (30).removeFromLeft (150).reduced (0, 2));
 
         for (juce::Component* c : std::initializer_list<juce::Component*> { &outPort, &inPort, &channelBox, &audioBox, &soundBox, &playLed, &followLed,
-                                                                            &sendOnLoadLed, &latencyKnob, &measureButton, &calibrateButton, &extraButton, &matchButton })
+                                                                            &sendOnLoadLed, &latencyKnob, &measureButton, &calibrateButton, &extraButton, &bankButton, &matchButton })
             o->addAndMakeVisible (c);
     }
 
@@ -693,6 +695,7 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
     printButton.onClick = [this] { processor.togglePrint(); };
     calibrateButton.onClick = [this] { processor.toggleCalibration(); };
     extraButton.onClick = [this] { processor.toggleCalibration (true); };
+    bankButton.onClick = [this] { processor.toggleCalibration (false, true); };
     matchButton.onClick = [this] { processor.startMatch(); };
     varyButton.onClick = [this]
     {
@@ -955,13 +958,17 @@ void Rev2Panel::refreshPrint()
 void Rev2Panel::refreshOptions()
 {
     channelBox.setSelectedId (processor.midiChannel, juce::dontSendNotification);
-    const bool extraRun = processor.isExtraCalibration(), fullRun = processor.isCalibrating() && ! extraRun;
+    const bool extraRun = processor.isExtraCalibration(), bankRun = processor.isBankCalibration();
+    const bool fullRun = processor.isCalibrating() && ! extraRun && ! bankRun;
+    bankButton.setButtonText (bankRun ? "STOP BANK TEST" : "BANK TEST");
+    bankButton.setToggleState (bankRun, juce::dontSendNotification);
+    bankButton.setEnabled (! fullRun && ! extraRun);
     calibrateButton.setButtonText (fullRun ? "STOP CALIBRATING" : "CALIBRATE");
     calibrateButton.setToggleState (fullRun, juce::dontSendNotification);
-    calibrateButton.setEnabled (! extraRun);
+    calibrateButton.setEnabled (! extraRun && ! bankRun);
     extraButton.setButtonText (extraRun ? "STOP TESTS" : "EXTRA TESTS");
     extraButton.setToggleState (extraRun, juce::dontSendNotification);
-    extraButton.setEnabled (! fullRun);
+    extraButton.setEnabled (! fullRun && ! bankRun);
     soundBox.setSelectedItemIndex (processor.soundMode, juce::dontSendNotification);
     followLed.setToggleState (processor.getFollowHardware(), juce::dontSendNotification);
     playLed.setToggleState (processor.playFromLogic, juce::dontSendNotification);
@@ -1084,9 +1091,16 @@ void Rev2Panel::paintSetup (juce::Graphics& g, juce::Rectangle<int>)
                       calibrateButton.getBounds().translated (calibrateButton.getWidth() + 12, 0).withWidth (350),
                       juce::Justification::centredLeft, 2);
     g.drawFittedText ("Plays about " + juce::String (juce::roundToInt (Rev2Calibrator::extraMinutes()))
-                          + " minutes of follow-up tests, taking apart the patch you have loaded, so GRAB Sitcom Piano first.",
+                          + " minutes of follow-up tests, playing phrases on the patch you have loaded, so GRAB Sitcom Piano first.",
                       extraButton.getBounds().translated (extraButton.getWidth() + 12, 0).withWidth (350),
                       juce::Justification::centredLeft, 2);
+    {
+        const int n = processor.bankTestCount();
+        g.drawFittedText ("Plays a chord and an arpeggio on the " + juce::String (n) + " patches in the browser's list now, effects off: about "
+                              + juce::String (juce::jmax (1, juce::roundToInt (Rev2Calibrator::bankMinutes (n)))) + " min. Pick the list in PRESETS first.",
+                          bankButton.getBounds().translated (bankButton.getWidth() + 12, 0).withWidth (350),
+                          juce::Justification::centredLeft, 2);
+    }
     g.drawFittedText ("Plays one note on the Rev2 and sets the soft synth to the same level, and evens out the Rev2's left and right. Now: soft synth "
                           + juce::String (processor.getSoftTrimDb(), 1) + " dB, balance " + juce::String (processor.getBalanceDb(), 1) + " dB.",
                       matchButton.getBounds().translated (matchButton.getWidth() + 12, 0).withWidth (350),

@@ -65,7 +65,7 @@ private:
     juce::TextButton grabButton { "GRAB" }, sendButton { "SEND" }, measureButton { "MEASURE" };
     juce::TextButton presetsButton { "PRESETS" }, setupButton { "SETUP" }, prevButton { "<" }, nextButton { ">" }, stepsButton { "STEPS" };
     std::unique_ptr<juce::Component> setupOverlay, presetOverlay, varyOverlay, seqOverlay, takeChip;
-    juce::TextButton varyButton { "VARY" }, calibrateButton { "CALIBRATE" }, extraButton { "EXTRA TESTS" }, matchButton { "MATCH" };
+    juce::TextButton varyButton { "VARY" }, calibrateButton { "CALIBRATE" }, extraButton { "EXTRA TESTS" }, bankButton { "BANK TEST" }, matchButton { "MATCH" };
     juce::TextButton printButton { "PRINT" };
     void refreshPrint();
     juce::Rectangle<int> setupBox;

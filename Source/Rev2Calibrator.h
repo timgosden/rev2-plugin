@@ -16,8 +16,13 @@ public:
     // Message thread. base = the program currently on the synth (it is restored at the end).
     // extra: the short follow-up run (audio-rate mods, chorus, stacked layers, unison, and the
     // grabbed patch itself) instead of the full test list.
-    juce::String start (const juce::MemoryBlock& baseProgram, double sampleRate, int midiChannel, bool extra = false);
-    bool isExtraRun() const { return extraRun; }
+    enum class Run { full, extra, bank };
+    juce::String start (const juce::MemoryBlock& baseProgram, double sampleRate, int midiChannel, Run run = Run::full);
+    bool isExtraRun() const { return runKind == Run::extra; }
+    bool isBankRun() const { return runKind == Run::bank; }
+    // The patches a bank run plays (name and unpacked program), set before start (Run::bank).
+    void setBank (std::vector<std::pair<juce::String, juce::MemoryBlock>> patches) { bank = std::move (patches); }
+    static double bankMinutes (int patches);
     void stop (const juce::String& reason = "Calibration stopped");
     bool isRunning() const { return running; }
     juce::String getProgress() const;
@@ -44,6 +49,9 @@ private:
         std::vector<int> chord;   // more notes played with note
         bool ownPatch = false;    // play the patch that was grabbed, not the plain test patch
         bool quietChordFirst = false;   // chord notes go first at velocity 1, to use up voices
+        bool keep = false;        // part of a phrase: the patch is not sent again and there is no wait
+        int patch = -1;           // bank run: which of the bank's patches to play
+        float gap = -1.0f;        // seconds after the release, or the usual gap when negative
     };
 
     enum class Phase { settle, firstNote, hold, release };
@@ -51,6 +59,8 @@ private:
     void timerCallback() override;
     void buildSteps();
     void buildExtraSteps();
+    void buildBankSteps();
+    juce::String runName() const;
     static double minutesOf (const std::vector<Step>&);
     static bool needsLongNotes (const juce::String& section);
     void beginStep();
@@ -67,7 +77,9 @@ private:
     juce::var manifest;
     juce::Array<juce::var> done;
     int channel = 1, index = 0;
-    bool topUp = false, extraRun = false;
+    bool topUp = false;
+    Run runKind = Run::full;
+    std::vector<std::pair<juce::String, juce::MemoryBlock>> bank;
     double rate = 48000.0;
     bool running = false;
     Phase phase = Phase::settle;

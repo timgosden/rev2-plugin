@@ -64,6 +64,15 @@ int main (int argc, char** argv)
                 if (only.isNotEmpty() && ! file.contains (only))
                     continue;
                 auto prog = (bool) st["ownPatch"] && own.getSize() > 0 ? own : base;
+                const bool keep = (bool) st["keep"];   // a phrase: the patch is not sent again
+                if (st.hasProperty ("patchFile"))      // bank run: the patch as it was played
+                {
+                    juce::MemoryBlock syx;
+                    juce::File (argv[2]).getSiblingFile (st["patchFile"].toString()).loadFileAsData (syx);
+                    if (syx.getSize() > 5)
+                        prog = Rev2Patch::unpack (static_cast<const juce::uint8*> (syx.getData()) + 4, (int) syx.getSize() - 5);
+                }
+                else
                 if (auto* o = st["set"].getDynamicObject())
                     for (auto& kv : o->getProperties())
                         set (prog, kv.name.toString(), (int) kv.value);
@@ -80,7 +89,8 @@ int main (int argc, char** argv)
                 }
                 else
                 {
-                    ev.push_back ({ on - settle, 0, 0, 0, prog });
+                    if (! keep)
+                        ev.push_back ({ on - settle, 0, 0, 0, prog });
                     ev.push_back ({ on, 1, note, vel, {} });
                 }
                 ev.push_back ({ off, 2, note, 0, {} });
