@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include "Version.h"
 #include "Rev2Variations.h"
 
 using namespace Rev2Colours;
@@ -1154,7 +1155,8 @@ void Rev2Panel::paint (juce::Graphics& g)
         g.drawText ("PROPHET REV2", strip, juce::Justification::centredLeft);
         g.setColour (dimLegend);
         g.setFont (Rev2Look::legendFont (10.5f).withExtraKerningFactor (0.18f));
-        g.drawText ("REV2 LINK   /   NORCOAST AUDIO", strip, juce::Justification::centredRight);
+        g.drawText (juce::String ("REV2 LINK  V") + REV2_LINK_VERSION + "  (BUILT " + juce::String (rev2BuildStamp()).toUpperCase() + ")   /   NORCOAST AUDIO",
+                    strip, juce::Justification::centredRight);
     }
 
     // Display
