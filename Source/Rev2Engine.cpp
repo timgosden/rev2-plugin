@@ -311,22 +311,22 @@ float Rev2Engine::EnvState::advance (const Env& e, float dt, bool repeat, float 
 Rev2Engine::Voice* Rev2Engine::findVoice (int layer)
 {
     // In stack and split modes each layer gets half the voices, as on the hardware (the Prophet
-    // '08 guide: layer A on voices 1-4, B on 5-8, measured the same on Tim's 8-voice Rev2). Each
-    // layer steps round its own voices, so pan spread alternates sides within a layer.
+    // '08 guide: layer A on voices 1-4, B on 5-8, measured the same on Tim's 8-voice Rev2).
+    // Measured (EXTRA TESTS round 2, December 2026): notes played one after another all come
+    // from the same voice, even while its last note is still dying away - the synth takes the
+    // first voice whose key is up, not the next one round. So a new note cuts the old tail and
+    // its envelopes carry on from wherever the release had got to, which is why a patch with
+    // long releases speaks at once on the hardware.
     const int first = layerMode == 0 ? 0 : layer * (polyphony / 2);
     const int count = layerMode == 0 ? polyphony : polyphony / 2;
-    auto& roundRobin = layerRobin[layer];
 
     Voice* oldest = nullptr;
     for (int i = 0; i < count; ++i)
     {
-        auto& v = voices[first + (roundRobin + i) % count];
-        if (! v.active)
-        {
-            roundRobin = (roundRobin + i + 1) % count;
+        auto& v = voices[first + i];
+        if (! v.active || ! (v.held || v.sustained))
             return &v;
-        }
-        if (oldest == nullptr || (! v.held && oldest->held) || (v.held == oldest->held && v.age < oldest->age))
+        if (oldest == nullptr || v.age < oldest->age)
             oldest = &v;
     }
     return oldest;
@@ -352,6 +352,9 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
         // between left and right). The recordings only show the first voice; the others are
         // taken to alternate sides at the same distance, as the guide describes.
         v.pan = ((slot - (layerMode == 0 ? 0 : layer * (polyphony / 2))) % 2 == 0 ? 0.52f : -0.52f);
+        // Measured (round 2): layer B's first voice sits to the left where layer A's sits right.
+        if (layerMode != 0 && layer == 1)
+            v.pan = -v.pan;
     }
 
     if (! v.driftStarted)
@@ -1016,6 +1019,15 @@ void Rev2Engine::updateVoice (Voice& v)
         v.inc[o] = juce::jlimit (0.000005f, 0.45f, semitonesToHz (semis) / (float) osr);
         const float width = (float) l.oscShapeMod[o] / 99.0f + sum.pw[o];
         v.pw[o] = juce::jlimit (0.0f, 1.0f, width);
+        // The analogue shape circuit differs a little from voice to voice. Measured on Tim's
+        // Rev2 at Shape Mod 99: voice 1 leaves a 1.5% pulse on the triangle, voice 5 (layer B's
+        // first voice in a stack) about 6%. Only those two were measured; the others are set
+        // between them.
+        {
+            static constexpr float shapeTrim[8] = { 0.0f, 0.03f, 0.015f, 0.04f, 0.05f, 0.02f, 0.035f, 0.01f };
+            const int slot = (int) (&v - voices);
+            v.pw[o] -= shapeTrim[slot & 7] * juce::jlimit (0.0f, 1.0f, (v.pw[o] - 0.9f) / 0.09f);
+        }
     }
 
     const float mix = juce::jlimit (0.0f, 1.0f, (float) l.mix / 127.0f + sum.mix);
@@ -1044,6 +1056,10 @@ void Rev2Engine::updateVoice (Voice& v)
         // semitones; and above about 1 kHz it runs a little sharp (17% at 14 kHz).
         float semis = (float) l.cutoff + v.pitch * (float) l.keyAmt / 64.0f
                     + fenv * envAmt * 163.0f + sum.cutoff;
+        // Measured (noise through the filter, and EXTRA TESTS round 2): in 2-pole mode any
+        // resonance lifts the corner by about 8 semitones; with none it sits where 4-pole does.
+        if (! l.fourPole)
+            semis += 8.0f * (1.0f - std::exp (-(float) l.reso / 15.0f));
         if (semis > 108.0f)
             semis += 0.06f * (semis - 108.0f);
         const float hz = juce::jlimit (4.0f, (float) osr * 0.45f, semitonesToHz (semis - 24.0f));
@@ -1059,7 +1075,7 @@ void Rev2Engine::updateVoice (Voice& v)
             v.k = k + 3.0f * juce::jmax (0.0f, k - 4.0f);   // firmly past the threshold once it is crossed
         }
         else
-            v.k = reso * 2.6f;
+            v.k = reso * 3.0f;
         // The pass band drops about 7 dB as soon as there is some resonance and then holds
         // (measured), where a plain ladder would keep falling.
         v.resoGain = juce::Decibels::decibelsToGain (-8.5f * (1.0f - std::exp (-reso * 127.0f / 25.0f)) - 3.0f * reso * reso * reso * reso) * (1.0f + v.k);

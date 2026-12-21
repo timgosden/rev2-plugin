@@ -147,7 +147,6 @@ private:
     float bend = 0.0f, modWheel = 0.0f, pressure = 0.0f;
     bool sustainPedal = false;
     float lastPitch[2] = { 60.0f, 60.0f };
-    int layerRobin[2] = { 0, 0 };
     juce::Random random;
     std::vector<int> offsets;
     Player players[2];
