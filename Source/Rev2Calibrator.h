@@ -43,6 +43,7 @@ private:
         float hold = 0.7f, release = 0.25f;
         std::vector<int> chord;   // more notes played with note
         bool ownPatch = false;    // play the patch that was grabbed, not the plain test patch
+        bool quietChordFirst = false;   // chord notes go first at velocity 1, to use up voices
     };
 
     enum class Phase { settle, firstNote, hold, release };

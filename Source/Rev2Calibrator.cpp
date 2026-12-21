@@ -314,43 +314,72 @@ void Rev2Calibrator::buildExtraSteps()
         return Set { { layer + "osc1shape", 0 }, { layer + "osc2shape", 0 }, { layer + "noise", 0 }, { layer + "sub", 0 } };
     };
 
-    // 1. The grabbed patch (Sitcom Piano) taken apart: each layer alone, with and without its
-    //    effect, without the first mod slot (Audio Out to Osc 2 there), and without audio mod.
+    // Round 3 (rounds 1 and 2 are in the git history; their recordings are fitted).
+    // 1. Layer B of the grabbed patch (Sitcom Piano) with its audio mod taken apart: the amount
+    //    in steps, then what feeds it and what it works on changed one at a time.
+    const Set bOnly = withExtra (silent ("a:"), { { "b:fxon", 0 } });
     struct Part { const char* name; Set set; };
     const Part parts[] = {
-        { "whole",           {} },
-        { "a-only",          silent ("b:") },
-        { "b-only",          silent ("a:") },
-        { "a-only-no-fx",    withExtra (silent ("b:"), { { "a:fxon", 0 } }) },
-        { "b-only-no-fx",    withExtra (silent ("a:"), { { "b:fxon", 0 } }) },
-        { "a-only-no-mod1",  withExtra (silent ("b:"), { { "a:mod1amt", 127 }, { "a:fxon", 0 } }) },
-        { "a-only-no-am",    withExtra (silent ("b:"), { { "a:audiomod", 0 }, { "a:fxon", 0 } }) },
-        { "b-only-no-am",    withExtra (silent ("a:"), { { "b:audiomod", 0 }, { "b:fxon", 0 } }) },
-        { "no-fx",           { { "a:fxon", 0 }, { "b:fxon", 0 } } },
+        { "warm-up",        { { "b:audiomod", 0 } } },
+        { "am-0",           { { "b:audiomod", 0 } } },
+        { "am-20",          { { "b:audiomod", 20 } } },
+        { "am-40",          { { "b:audiomod", 40 } } },
+        { "am-70",          { { "b:audiomod", 70 } } },
+        { "am-100",         { { "b:audiomod", 100 } } },
+        { "am-127",         { { "b:audiomod", 127 } } },
+        { "plain-tri-am-0", { { "b:audiomod", 0 },  { "b:osc1shapemod", 0 } } },
+        { "plain-tri-am-70",{ { "b:audiomod", 70 }, { "b:osc1shapemod", 0 } } },
+        { "osc1-only-am-0", { { "b:audiomod", 0 },  { "b:osc2shape", 0 }, { "b:noise", 0 } } },
+        { "osc1-only-am-70",{ { "b:audiomod", 70 }, { "b:osc2shape", 0 }, { "b:noise", 0 } } },
+        { "osc2-only-am-70",{ { "b:audiomod", 70 }, { "b:osc1shape", 0 }, { "b:noise", 0 } } },
+        { "no-noise-am-70", { { "b:audiomod", 70 }, { "b:noise", 0 } } },
+        { "no-reso-am-0",   { { "b:audiomod", 0 },  { "b:reso", 0 } } },
+        { "no-reso-am-70",  { { "b:audiomod", 70 }, { "b:reso", 0 } } },
+        { "4-pole-am-0",    { { "b:audiomod", 0 },  { "b:poles", 1 } } },
+        { "4-pole-am-70",   { { "b:audiomod", 70 }, { "b:poles", 1 } } },
+        { "no-env-am-0",    { { "b:audiomod", 0 },  { "b:fenvamt", 127 }, { "b:cutoff", 87 } } },
+        { "no-env-am-70",   { { "b:audiomod", 70 }, { "b:fenvamt", 127 }, { "b:cutoff", 87 } } },
     };
     for (auto& part : parts)
-        for (int note : { 48, 60, 72 })
-            add ("own-parts", part.name, part.set, note, 3.0f, 1.5f, {}, true);
+        for (int note : { 48, 60 })
+            add ("own-am", part.name, withExtra (bOnly, part.set), note, 2.0f, 0.6f, {}, true);
 
-    // 2. A nearly closed filter opened by key tracking and resonance, as Sitcom Piano uses it.
-    for (int poles = 0; poles <= 1; ++poles)
-        for (int cutoff : { 10, 19, 26, 40 })
-            for (int key : { 61, 127 })
-                for (int note : { 48, 72 })
-                    add ("filter-low", "keytrack", { { "osc1shape", 1 }, { "poles", poles }, { "cutoff", cutoff }, { "keyamt", key },
-                                                     { "reso", poles == 1 ? 45 : 90 } }, note, 1.0f);
+    // 2. Audio mod into the 2-pole filter on the plain patch (round 2 covered 4-pole), with a
+    //    4-pole set at the same cutoffs to compare.
+    for (int shape : { 3, 1 })
+        for (int cutoff : { 72, 96 })
+            for (int reso : { 0, 90 })
+                for (int am : { 0, 40, 80, 127 })
+                    for (int note : { 48, 60 })
+                        add ("am-2pole", shape == 3 ? "triangle" : "saw",
+                             { { "osc1shape", shape }, { "poles", 0 }, { "cutoff", cutoff }, { "reso", reso }, { "audiomod", am } }, note, 0.8f);
+    for (int cutoff : { 72, 96 })
+        for (int am : { 0, 40, 80, 127 })
+            for (int note : { 48, 60 })
+                add ("am-2pole", "4-pole-triangle",
+                     { { "osc1shape", 3 }, { "poles", 1 }, { "cutoff", cutoff }, { "reso", 45 }, { "audiomod", am } }, note, 0.8f);
 
-    // 3. Filter audio mod from a triangle into that nearly closed filter.
-    for (int cutoff : { 19, 26 })
-        for (int am : { 0, 30, 61, 90, 127 })
-            for (int note : { 48, 72 })
-                add ("filter-low", "audiomod", { { "osc1shape", 3 }, { "cutoff", cutoff }, { "keyamt", 61 }, { "reso", 45 }, { "audiomod", am } },
-                     note, 1.0f);
-
-    // 4. Shape mod in fine steps for the two shapes that fit worst (Saw/Tri and Triangle).
-    for (int shape : { 2, 3 })
-        for (int sm : { 0, 5, 10, 15, 20, 25, 30, 40, 50, 60, 70, 80, 90, 95, 99 })
-            add ("shapes", "shapemod", { { "osc1shape", shape }, { "osc1shapemod", sm }, { "osc1freq", 36 } }, 60, 0.6f, 0.15f);
+    // 3. Each of the 8 voices on its own. Quiet low notes (velocity 1, with the amp following
+    //    velocity) are held first to use up the voices before it, so the test note lands on
+    //    voice 1, 2, ... 8. Pan spread shows which side each voice sits.
+    const Set voiceBase = { { "aenvamt", 0 }, { "aenvvel", 127 }, { "spread", 127 }, { "osc1freq", 36 } };
+    struct VoiceTest { const char* name; Set set; };
+    const VoiceTest voiceTests[] = {
+        { "triangle-99", { { "osc1shape", 3 }, { "osc1shapemod", 99 } } },
+        { "pulse-50",    { { "osc1shape", 4 }, { "osc1shapemod", 50 } } },
+        { "saw-2-pole",  { { "osc1shape", 1 }, { "poles", 0 }, { "cutoff", 84 }, { "reso", 90 } } },
+        { "filter-pitch",{ { "osc1shape", 0 }, { "poles", 1 }, { "cutoff", 84 }, { "reso", 127 } } },
+    };
+    for (auto& t : voiceTests)
+        for (int voice = 0; voice < 8; ++voice)
+        {
+            std::vector<int> held;
+            for (int i = 0; i < voice; ++i)
+                held.push_back (24 + i);
+            add ("voices8", t.name, withExtra (voiceBase, t.set), 60, 0.8f, 0.3f, held);
+            steps.back().quietChordFirst = true;
+            steps.back().velocity = 127;
+        }
 }
 
 juce::MemoryBlock Rev2Calibrator::plainProgram (const juce::MemoryBlock& from)
@@ -381,7 +410,7 @@ juce::String Rev2Calibrator::start (const juce::MemoryBlock& baseProgram, double
     extraRun = extra;
     steps.clear();
     if (extra) buildExtraSteps(); else buildSteps();
-    const juce::String runName = extra ? "extra2" : "full";
+    const juce::String runName = extra ? "extra3" : "full";
     if (! link.isOutputOpen())
         return "Calibration needs the Rev2 connected.";
     if ((int) baseProgram.getSize() < Rev2Params::dataSize)
@@ -461,7 +490,7 @@ juce::String Rev2Calibrator::start (const juce::MemoryBlock& baseProgram, double
     }
 
     folder = resumeFolder != juce::File() ? resumeFolder
-                                          : root.getChildFile (juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H%M") + (extra ? " extra2" : ""));
+                                          : root.getChildFile (juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H%M") + (extra ? " extra3" : ""));
     if (! folder.createDirectory())
         return "Couldn't create " + folder.getFullPathName();
 
@@ -656,9 +685,13 @@ void Rev2Calibrator::timerCallback()
                 next (Phase::firstNote);
                 break;
             }
+            if (s.quietChordFirst)
+                for (int n : s.chord)
+                    link.sendNow (juce::MidiMessage::noteOn (channel, n, (juce::uint8) 1));
             link.sendNow (juce::MidiMessage::noteOn (channel, s.note, (juce::uint8) s.velocity));
-            for (int n : s.chord)
-                link.sendNow (juce::MidiMessage::noteOn (channel, n, (juce::uint8) s.velocity));
+            if (! s.quietChordFirst)
+                for (int n : s.chord)
+                    link.sendNow (juce::MidiMessage::noteOn (channel, n, (juce::uint8) s.velocity));
             onSample = samples.load();
             next (Phase::hold);
             break;
@@ -703,6 +736,8 @@ void Rev2Calibrator::timerCallback()
             }
             if (s.ownPatch)
                 o->setProperty ("ownPatch", true);
+            if (s.quietChordFirst)
+                o->setProperty ("quietChordFirst", true);
             o->setProperty ("noteOnSample", onSample);
             o->setProperty ("noteOffSample", offSample);
             o->setProperty ("endSample", now);
@@ -733,7 +768,7 @@ void Rev2Calibrator::writeManifest (bool complete)
     root->setProperty ("sampleRate", rate);
     root->setProperty ("complete", complete || topUp);
     root->setProperty ("stepsPlanned", (int) steps.size());
-    root->setProperty ("run", extraRun ? "extra2" : "full");
+    root->setProperty ("run", extraRun ? "extra3" : "full");
     root->setProperty ("settleSeconds", settleSeconds);
     auto* b = new juce::DynamicObject();
     for (auto& d : Rev2Params::all())

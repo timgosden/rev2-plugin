@@ -84,10 +84,11 @@ int main (int argc, char** argv)
                     ev.push_back ({ on, 1, note, vel, {} });
                 }
                 ev.push_back ({ off, 2, note, 0, {} });
+                const bool quiet = (bool) st["quietChordFirst"];
                 if (auto* chord = st["chord"].getArray())
                     for (auto& n : *chord)
                     {
-                        ev.push_back ({ on, 1, (int) n, vel, {} });
+                        ev.push_back ({ quiet ? on - 1 : on, 1, (int) n, quiet ? 1 : vel, {} });
                         ev.push_back ({ off, 2, (int) n, 0, {} });
                     }
                 lengths[file] = (juce::int64) st["endSample"];
@@ -112,7 +113,7 @@ int main (int argc, char** argv)
                     const int offset = (int) juce::jlimit ((juce::int64) 0, (juce::int64) block - 1, e.at - pos);
                     if (e.kind == 0)
                     {
-                        if (! (file.contains ("pan") || file.contains ("slop")))   // those need the voices to keep rotating
+                        if (! (file.contains ("pan") || file.contains ("slop") || file.contains ("own")))   // the grabbed patch: its long envelopes carry over (measured)
                             engine.reset();   // a new patch on the Rev2 also cuts what was sounding
                         engine.setProgram (static_cast<const juce::uint8*> (e.prog.getData()), (int) e.prog.getSize());
                     }
