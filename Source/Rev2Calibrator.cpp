@@ -302,9 +302,48 @@ juce::String Rev2Calibrator::start (const juce::MemoryBlock& baseProgram, double
     if ((int) baseProgram.getSize() < Rev2Params::dataSize)
         return "Press GRAB first, so the current patch can be restored afterwards.";
 
-    folder = juce::File::getSpecialLocation (juce::File::userMusicDirectory)
-                 .getChildFile ("Rev2 Link Calibration")
-                 .getChildFile (juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H%M"));
+    const auto root = juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Rev2 Link Calibration");
+
+    // Carry on from a run that stopped part way (same test list, same sample rate, last few
+    // days): keep every recording file that was finished and start again at the one that wasn't.
+    done.clear();
+    int resumeIndex = 0, resumeFile = 0;
+    juce::File resumeFolder;
+    {
+        juce::Time newest;
+        for (const auto& f : root.findChildFiles (juce::File::findDirectories, false))
+        {
+            const auto m = f.getChildFile ("manifest.json");
+            if (! m.existsAsFile() || m.getLastModificationTime() < newest
+                || juce::Time::getCurrentTime() - m.getLastModificationTime() > juce::RelativeTime::days (7))
+                continue;
+            const auto v = juce::JSON::parse (m);
+            const auto* list = v["steps"].getArray();
+            if (list == nullptr || list->isEmpty() || (bool) v["complete"] || (int) v["stepsPlanned"] != (int) steps.size()
+                || std::abs ((double) v["sampleRate"] - sampleRate) > 0.5)
+                continue;
+
+            const auto lastFile = list->getLast()["file"].toString();
+            juce::Array<juce::var> kept;
+            for (auto& e : *list)
+                if (e["file"].toString() != lastFile)   // the last file may have been cut short
+                    kept.add (e);
+            if (kept.isEmpty())
+                continue;
+            const int next = (int) kept.getLast()["index"] + 1;
+            const auto keptFile = kept.getLast()["file"].toString();
+            if (next <= 0 || next >= (int) steps.size() || ! f.getChildFile (keptFile).existsAsFile())
+                continue;
+            newest = m.getLastModificationTime();
+            resumeFolder = f;
+            resumeIndex = next;
+            resumeFile = keptFile.upToFirstOccurrenceOf ("-", false, false).getIntValue();
+            done = kept;
+        }
+    }
+
+    folder = resumeFolder != juce::File() ? resumeFolder
+                                          : root.getChildFile (juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H%M"));
     if (! folder.createDirectory())
         return "Couldn't create " + folder.getFullPathName();
 
@@ -332,12 +371,13 @@ juce::String Rev2Calibrator::start (const juce::MemoryBlock& baseProgram, double
         const juce::uint8 f0 = 0xF0, f7 = 0xF7;
         const auto dump = Rev2Patch::makeEditBufferDump (static_cast<const juce::uint8*> (original.getData()), (int) original.getSize());
         syx.append (&f0, 1);  syx.append (dump.getData(), dump.getSize());  syx.append (&f7, 1);
-        folder.getChildFile ("patch-before-calibration.syx").replaceWithData (syx.getData(), syx.getSize());
+        const auto backup = folder.getChildFile ("patch-before-calibration.syx");
+        if (resumeIndex == 0 || ! backup.existsAsFile())
+            backup.replaceWithData (syx.getData(), syx.getSize());
     }
 
-    done.clear();
-    index = 0;
-    sectionFile = 0;
+    index = resumeIndex;
+    sectionFile = resumeFile;
     currentSection.clear();
     if (! thread.isThreadRunning())
         thread.startThread();
@@ -387,6 +427,7 @@ void Rev2Calibrator::openSection (const juce::String& section)
     currentSection = section;
     currentFile = juce::String (++sectionFile).paddedLeft ('0', 2) + "-" + section + ".flac";
     const auto file = folder.getChildFile (currentFile);
+    file.deleteFile();   // a cut-short take from an earlier run is recorded again from its start
     if (auto stream = file.createOutputStream())
     {
         std::unique_ptr<juce::AudioFormatWriter> w (juce::FlacAudioFormat().createWriterFor (stream.get(), rate, 2, 24, {}, 5));
