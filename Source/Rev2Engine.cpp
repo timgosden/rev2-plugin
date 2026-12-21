@@ -851,7 +851,10 @@ void Rev2Engine::updateVoice (Voice& v)
         const float hz = juce::jlimit (4.0f, (float) sr * 0.45f, semitonesToHz (semis - 36.0f));
         v.gTarget = std::tan (juce::MathConstants<float>::pi * hz / (float) sr);
         const float reso = juce::jlimit (0.0f, 1.0f, (float) l.reso / 127.0f + sum.reso);
-        v.k = reso * (l.fourPole ? 4.0f : 2.6f);
+        // A four-pole ladder starts to self-oscillate at a feedback of 4. The Rev2's manual says its
+        // filter self-oscillates in 4-pole mode near the top of the resonance range, and not in 2-pole.
+        // Exactly where it starts is an estimate until calibration.
+        v.k = reso * (l.fourPole ? 4.3f : 2.6f);
         v.audioMod = juce::jlimit (0.0f, 1.0f, (float) l.audioMod / 127.0f + sum.audioMod);
     }
 
@@ -893,7 +896,10 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n)
         const float o2 = oscillator (l.oscShape[1], v.phase[1], v.inc[1], v.pw[1]);
         const float sub = v.subLevel > 0.0f ? (v.subPhase < 0.5f ? 1.0f : -1.0f) * v.subLevel : 0.0f;
         const float noise = v.noiseLevel > 0.0f ? (random.nextFloat() * 2.0f - 1.0f) * v.noiseLevel : 0.0f;
-        const float in = (o1 * v.mixA + o2 * v.mixB + sub + noise) * 0.5f;
+        // A trace of circuit noise, as in the hardware: it is what lets the filter start to
+        // self-oscillate when nothing is fed into it.
+        const float hiss = (random.nextFloat() - 0.5f) * 0.0004f;
+        const float in = (o1 * v.mixA + o2 * v.mixB + sub + noise) * 0.5f + hiss;
 
         // Low-pass ladder (zero-delay feedback, one soft clip in the loop)
         v.g += gStep;

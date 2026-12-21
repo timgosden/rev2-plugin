@@ -672,6 +672,8 @@ static void parseSyxFile (const juce::File& file, std::vector<Rev2LinkProcessor:
             p.raw.append (d + header, (size_t) (n - header));
             p.name = readName (data, 184, 16);
             p.source = source + " (P08)";
+            // For the soft synth and the panel, a translation into the Rev2's own layout.
+            p.data = Rev2Patch::fromProphet08 (static_cast<const juce::uint8*> (data.getData()), (int) data.getSize());
         }
         else
             continue;
@@ -733,6 +735,11 @@ void Rev2LinkProcessor::loadPreset (int index)
     }
     else
     {
+        if (! p.data.isEmpty())
+        {
+            const juce::ScopedLock sl (stateLock);
+            program = p.data;
+        }
         link.sendSysEx (p.raw);
         startTimer (350); // then read back what the Rev2 made of it
         setStatus ("Auditioning Prophet '08 patch: " + p.name);
