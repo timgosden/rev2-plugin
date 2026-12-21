@@ -41,7 +41,10 @@ public:
     void processHost (float* left, float* right, int numSamples);
 
     // Knob laws, public so tests and the calibration fit can use the same numbers.
-    static float delaySeconds (float p1, bool sync, double bpm);
+    static float delaySeconds (float p1, bool sync, double bpm, int delayType = 1);   // 1 mono, 2 stereo, 3 BBD
+    static float mixWet (float mix01);
+    static float mixDry (float mix01);
+    static float reverbLowCutHz (float p2);
     static float lfoHz (float p1);
     static float reverbSeconds (float p1);
     static float reverbColourHz (float p2);

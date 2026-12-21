@@ -292,6 +292,26 @@ double Rev2Calibrator::estimateMinutes()
     return minutes;
 }
 
+juce::MemoryBlock Rev2Calibrator::plainProgram (const juce::MemoryBlock& from)
+{
+    // A plain starting patch: one saw, filter open, no modulation, no effects, one layer.
+    // (The effect sections switch one effect on per step.)
+    auto base = from;
+    for (auto& d : Rev2Params::all())
+        setParam (base, d.id, d.display == Rev2Params::Display::Signed127 ? 127
+                            : d.display == Rev2Params::Display::Centre50 ? 50 : d.min);
+    for (auto& p : std::vector<std::pair<juce::String, int>> {
+             { "osc1freq", 24 }, { "osc2freq", 24 }, { "osc1shape", 1 }, { "osc1key", 1 }, { "osc2key", 1 }, { "osc1reset", 1 },
+             { "cutoff", 164 }, { "poles", 1 }, { "aenvamt", 127 }, { "aenvsustain", 127 }, { "volume", 127 },
+             { "bendrange", 2 }, { "bpm", 120 }, { "panmode", 1 },
+             { "seqmode", 2 } })   // No Gate: a running sequencer must not chop the test notes
+        setParam (base, p.first, p.second);
+    for (int layer = 0; layer < 2; ++layer)
+        for (int offset : { 111, 112, 113, 114, 116 })   // gated sequencer destinations and FX on/off
+            base[(size_t) (offset + layer * Rev2Params::layerBOffset)] = 0;
+    return base;
+}
+
 //==============================================================================
 juce::String Rev2Calibrator::start (const juce::MemoryBlock& baseProgram, double sampleRate, int midiChannel)
 {
@@ -383,21 +403,7 @@ juce::String Rev2Calibrator::start (const juce::MemoryBlock& baseProgram, double
     rate = sampleRate;
     channel = midiChannel;
 
-    // A plain starting patch: one saw, filter open, no modulation, no effects, one layer.
-    // (The effect sections switch one effect on per step.)
-    base = baseProgram;
-    for (auto& d : Rev2Params::all())
-        setParam (base, d.id, d.display == Rev2Params::Display::Signed127 ? 127
-                            : d.display == Rev2Params::Display::Centre50 ? 50 : d.min);
-    for (auto& p : std::vector<std::pair<juce::String, int>> {
-             { "osc1freq", 24 }, { "osc2freq", 24 }, { "osc1shape", 1 }, { "osc1key", 1 }, { "osc2key", 1 }, { "osc1reset", 1 },
-             { "cutoff", 164 }, { "poles", 1 }, { "aenvamt", 127 }, { "aenvsustain", 127 }, { "volume", 127 },
-             { "bendrange", 2 }, { "bpm", 120 }, { "panmode", 1 },
-             { "seqmode", 2 } })   // No Gate: a running sequencer must not chop the test notes
-        setParam (base, p.first, p.second);
-    for (int layer = 0; layer < 2; ++layer)
-        for (int offset : { 111, 112, 113, 114, 116 })   // gated sequencer destinations and FX on/off
-            base[(size_t) (offset + layer * Rev2Params::layerBOffset)] = 0;
+    base = plainProgram (baseProgram);
 
     {
         juce::MemoryBlock syx;

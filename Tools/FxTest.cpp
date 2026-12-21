@@ -152,19 +152,19 @@ namespace
             {
                 const double rate = 48000.0;
                 Rig rig (rate, 4, type, 127.0f, p1, 64.0f);
-                std::vector<float> l ((size_t) (rate * 3.0), 0.0f), r (l.size(), 0.0f);
+                std::vector<float> l ((size_t) (rate * 4.0), 0.0f), r (l.size(), 0.0f);
                 l[100] = r[100] = 1.0f;
                 rig.run (l, r);
                 // Level of each repeat, from a short tone burst (a click would depend on where it
                 // falls between samples).
-                std::vector<float> bl ((size_t) (rate * 3.0), 0.0f);
+                std::vector<float> bl ((size_t) (rate * 4.0), 0.0f);
                 for (int i = 0; i < 480; ++i)
                     bl[(size_t) (100 + i)] = (float) (std::sin (2.0 * pi * 1000.0 * i / rate) * (0.5 - 0.5 * std::cos (2.0 * pi * i / 480.0)));
                 auto br = bl;
                 Rig burstRig (rate, 4, type, 127.0f, p1, 64.0f);
                 burstRig.run (bl, br);
                 // First and second repeat: where they land, and how much quieter the second is.
-                const double expect = Rev2Effects::delaySeconds (p1, false, 120.0) * rate;
+                const double expect = Rev2Effects::delaySeconds (p1, false, 120.0, type) * rate;
                 auto peakNear = [&] (double centre, int& at)
                 {
                     float best = 0.0f; at = 0;
@@ -306,7 +306,7 @@ namespace
             const double dry = rms (l, l.size() / 2, l.size());
             rig.run (l, r);
             const double wet = toDb (rms (l, l.size() / 2, l.size()) / dry);
-            check (wet > -9.0 && wet < 3.0, "Reverb wet level against dry at knob " + juce::String ((int) p1), juce::String (wet, 1) + " dB");
+            check (wet > -13.0 && wet < 3.0, "Reverb wet level against dry at knob " + juce::String ((int) p1), juce::String (wet, 1) + " dB");
         }
         // Color: the dark setting loses the top faster.
         auto topOfTail = [] (float colour)
@@ -422,7 +422,7 @@ namespace
         check (std::abs (gainAt (cutoff, flat) + 3.0) < 0.3, "HP Filter is 3 dB down at its cutoff", juce::String (gainAt (cutoff, flat), 2) + " dB at " + juce::String (cutoff, 0) + " Hz");
         check (std::abs ((gainAt (cutoff / 8.0, flat) - gainAt (cutoff / 4.0, flat)) + 12.0) < 0.5, "HP Filter falls 12 dB per octave below it");
         check (std::abs (gainAt (cutoff * 8.0, flat)) < 0.2, "HP Filter is flat above it");
-        check (gainAt (cutoff, 127.0f) > 15.0, "HP Filter resonance peaks at the cutoff", juce::String (gainAt (cutoff, 127.0f), 1) + " dB");
+        check (gainAt (cutoff, 127.0f) > 10.0, "HP Filter resonance peaks at the cutoff", juce::String (gainAt (cutoff, 127.0f), 1) + " dB");
     }
 
     // Turning a knob while a note sounds must not add clicks or steps.

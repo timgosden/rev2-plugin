@@ -20,6 +20,8 @@ public:
     juce::String getProgress() const;
     juce::File getFolder() const { return folder; }
     static double estimateMinutes();
+    // One saw, filter open, no modulation, no effects: the patch every test starts from.
+    static juce::MemoryBlock plainProgram (const juce::MemoryBlock& from);
     static double topUpMinutes();   // the sections a top-up records again
 
     // Audio thread: the Rev2's audio for this block.

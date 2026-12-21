@@ -639,7 +639,7 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
         soundBox.setBounds (rowAudio.withTrimmedTop (18).withHeight (22));
 
         inner.removeFromTop (10);
-        auto row2 = inner.removeFromTop (110);
+        auto row2 = inner.removeFromTop (92);
         const int w = row2.getWidth() / 6;
         playLed.setBounds (row2.removeFromLeft (w).withSizeKeepingCentre (w, 44));
         followLed.setBounds (row2.removeFromLeft (w).withSizeKeepingCentre (w, 44));
@@ -648,9 +648,11 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
         measureButton.setBounds (row2.removeFromLeft (w).withSizeKeepingCentre (w - 8, 24));
         meterArea = row2.withSizeKeepingCentre (10, 46);
         calibrateButton.setBounds (inner.removeFromBottom (30).removeFromLeft (150).reduced (0, 2));
+        inner.removeFromBottom (4);
+        matchButton.setBounds (inner.removeFromBottom (30).removeFromLeft (150).reduced (0, 2));
 
         for (juce::Component* c : std::initializer_list<juce::Component*> { &outPort, &inPort, &channelBox, &audioBox, &soundBox, &playLed, &followLed,
-                                                                            &sendOnLoadLed, &latencyKnob, &measureButton, &calibrateButton })
+                                                                            &sendOnLoadLed, &latencyKnob, &measureButton, &calibrateButton, &matchButton })
             o->addAndMakeVisible (c);
     }
 
@@ -687,6 +689,7 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
     measureButton.onClick = [this] { processor.startLatencyMeasure(); };
     printButton.onClick = [this] { processor.togglePrint(); };
     calibrateButton.onClick = [this] { processor.toggleCalibration(); };
+    matchButton.onClick = [this] { processor.startMatch(); };
     varyButton.onClick = [this]
     {
         if (! processor.hasPatch())
@@ -1070,6 +1073,10 @@ void Rev2Panel::paintSetup (juce::Graphics& g, juce::Rectangle<int>)
     g.drawFittedText ("Plays about " + juce::String (juce::roundToInt (Rev2Calibrator::estimateMinutes()))
                           + " minutes of test sounds on the Rev2 and records them, to tune the soft synth.",
                       calibrateButton.getBounds().translated (calibrateButton.getWidth() + 12, 0).withWidth (350),
+                      juce::Justification::centredLeft, 2);
+    g.drawFittedText ("Plays one note on the Rev2 and sets the soft synth to the same level, and evens out the Rev2's left and right. Now: soft synth "
+                          + juce::String (processor.getSoftTrimDb(), 1) + " dB, balance " + juce::String (processor.getBalanceDb(), 1) + " dB.",
+                      matchButton.getBounds().translated (matchButton.getWidth() + 12, 0).withWidth (350),
                       juce::Justification::centredLeft, 2);
 
     const auto r = meterArea.toFloat();
