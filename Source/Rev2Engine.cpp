@@ -913,7 +913,9 @@ void Rev2Engine::updateVoice (Voice& v)
                 continue;
             }
             const int src = m.source == 20 ? 0 : 1;
-            const float x = (float) m.amount / 127.0f;
+            // Audio Out at the old full depth was far too strong (Tim's A/B: a noisy hash on Sitcom
+            // Piano). A quarter is a guess until CALIBRATE measures it.
+            const float x = (float) m.amount / 127.0f * (m.source == 22 ? 0.25f : 1.0f);
             if (m.dest == 1 || m.dest == 3) v.fmDepth[src * 3 + 0] += x * 63.5f;
             if (m.dest == 2 || m.dest == 3) v.fmDepth[src * 3 + 1] += x * 63.5f;
             if (m.dest == 10)               v.fmDepth[src * 3 + 2] += x * 163.0f;
@@ -1044,10 +1046,11 @@ void Rev2Engine::updateVoice (Voice& v)
         // (measured), where a plain ladder would keep falling.
         v.resoGain = juce::Decibels::decibelsToGain (-8.5f * (1.0f - std::exp (-reso * 127.0f / 25.0f)) - 3.0f * reso * reso * reso * reso) * (1.0f + v.k);
         v.audioMod = juce::jlimit (0.0f, 1.0f, (float) l.audioMod / 127.0f + sum.audioMod);
-        // Osc 1 moves the cutoff in a straight line (the filter closes on its low half). Fitted to
-        // the CALIBRATE audio mod steps: depth 1.5 x the square root of the knob, about 4 times
-        // what the earlier guess had, and what makes patches like Sitcom Piano bright and gritty.
-        v.audioModDepth = 1.5f * std::sqrt (v.audioMod);
+        // Osc 1 moves the cutoff in a straight line (the filter closes on its low half). The
+        // CALIBRATE audio mod steps fit best at 1.5 x the square root of the knob, but Tim's two
+        // Sitcom Piano A/B pairs put the real patch between the old guess and that: 1.15 sits
+        // between them (December 2026).
+        v.audioModDepth = 1.15f * std::sqrt (v.audioMod);
     }
 
     // Amp and pan
