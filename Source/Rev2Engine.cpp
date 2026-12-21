@@ -60,9 +60,8 @@ namespace
 
     // Wave shapes as measured on a Rev2 (CALIBRATE recordings, December 2026), in units where
     // the plain sawtooth swings between -1 and +1.
-    //   Saw:        sawtooth; Shape Mod adds a step down of 0.6, (1 - width) into the cycle.
-    //   Saw + tri:  0.4 saw + 0.76 triangle; with Shape Mod, 0.6 saw + 0.5 triangle and a
-    //               step up of 0.25 for the last `width` of the cycle.
+    //   Saw:        sawtooth; Shape Mod adds a step down of 0.75, (1 - width) into the cycle.
+    //   Saw + tri:  saw plus a lopsided triangle; Shape Mod slides the triangle against the saw.
     //   Triangle:   triangle with its low point at the saw's reset, peaking a little late; Shape
     //               Mod adds the pulse at its full level (1.19 peak to peak) for the first
     //               `width` of the cycle, still there (thin) at 99.
@@ -90,13 +89,25 @@ namespace
         const bool modded = width > 0.004f && width < 0.996f;
         switch (shape)
         {
-            case 1: return modded ? 0.9f * saw() + 0.6f * rect (0.0f, juce::jmin (0.999f, 1.04f - width)) : saw();
-            case 2: return modded ? 0.6f * saw() + 0.5f * tri() + 0.25f * rect (wrap (1.03f - width), width)
-                                  : 0.4f * saw() + 0.76f * tri();
+            case 1: return width > 0.004f ? 1.05f * saw() + 0.75f * rect (0.0f, juce::jmin (0.999f, 1.04f - width)) : saw();   // refit cycle by cycle, 21 Dec
+            case 2:
+            {
+                // Measured cycle by cycle (EXTRA TESTS round 2, Shape Mod in 15 steps): a saw plus a
+                // lopsided triangle (up for two thirds of the cycle, down for one third) that carries
+                // a small falling saw of its own. Shape Mod slides the triangle part back against
+                // the saw, right round the cycle. Fits each recorded cycle to about -20 dB.
+                const auto lopsided = [] (float q) { return q < 0.6667f ? -1.0f + 3.0f * q : 1.0f - 6.0f * (q - 0.6667f); };
+                if (width <= 0.004f || width > 0.945f)
+                    return (width > 0.945f ? 0.58f : 0.52f) * saw() + 0.70f * lopsided (phase);
+                const float q = wrap (phase + 0.93f * width + 0.08f * width * width);
+                return 0.69f * saw() + 0.70f * lopsided (q) - 0.14f * (2.0f * q - 1.0f - polyBlep (q, inc));
+            }
             // Measured: a little even-harmonic lean (the late peak), and at Shape Mod
             // 99 a thin pulse is still there (flat harmonics around -25 dB), where the pulse wave
             // itself thins out to nothing.
-            case 3: return 0.97f * skewTri() + (width > 0.004f ? 1.19f * rect (0.0f, juce::jmin (width, 0.985f)) : 0.0f);
+            // Measured cycle by cycle (round 2, 15 Shape Mod steps): the added pulse stands 1.3 high
+            // and is a little narrower than the knob at low settings; at 99 a sliver is left.
+            case 3: return 0.97f * skewTri() + (width > 0.004f ? 1.3f * rect (0.0f, juce::jmin (0.93f * width + 0.08f * width * width, 0.99f)) : 0.0f);
             case 4: return 1.24f * rect (0.0f, juce::jlimit (0.004f, 0.99f, width));
             default: return 0.0f;
         }
