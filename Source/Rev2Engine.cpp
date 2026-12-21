@@ -1052,7 +1052,9 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
         }
 
         v.gain += gainStep;
-        const float out = x * v.gain * v.resoGain;
+        // 1.17: the soft synth came out 1.4 dB below the Rev2 in the CALIBRATE recordings
+        // (Tim's unit and interface gain, December 2026).
+        const float out = x * v.gain * v.resoGain * 1.17f;
         left[i] += out * v.panL;
         right[i] += out * v.panR;
     }

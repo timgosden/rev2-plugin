@@ -115,6 +115,7 @@ public:
     // Instrument mode: latency in ms, and the measure helper.
     void setLatencyMs (double ms);
     double getLatencyMs() const { return latencyMs; }
+    juce::AudioParameterFloat& getVolume() const { return *volumeParam; }
     void startLatencyMeasure();
     std::atomic<float> inputLevel { 0.0f };
 
@@ -172,6 +173,8 @@ private:
 
     juce::String status;
     double latencyMs = 0.0;
+    juce::AudioParameterFloat* volumeParam = nullptr;   // output volume in dB, owned by the processor
+    juce::SmoothedValue<float> volumeGain { 1.0f };
     double sampleRate = 44100.0;
 
     enum class Measure { idle, armed, waiting };
