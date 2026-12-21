@@ -15,6 +15,7 @@ juce::String Rev2Link::findRev2 (const juce::Array<juce::MidiDeviceInfo>& device
 void Rev2Link::openPorts (const juce::String& wantedOut, const juce::String& wantedIn)
 {
     closePorts();
+    everOpened = true;
 
     const auto outs = juce::MidiOutput::getAvailableDevices();
     const auto ins  = juce::MidiInput::getAvailableDevices();
@@ -50,6 +51,7 @@ void Rev2Link::openPorts (const juce::String& wantedOut, const juce::String& wan
         outputId = output != nullptr ? outId : wantedOut;
         inputId = input != nullptr ? inId : wantedIn;
         outputName = output != nullptr ? output->getName() : juce::String();
+        online = output != nullptr;
     }
 
     if (output == nullptr)
@@ -68,6 +70,7 @@ void Rev2Link::closePorts()
         const juce::SpinLock::ScopedLockType sl (portLock);
         oldOut = std::move (output);
         oldIn = std::move (input);
+        online = false;
     }
     if (oldIn != nullptr)
         oldIn->stop();
@@ -121,6 +124,14 @@ void Rev2Link::sendNow (const juce::MidiMessage& m)
         output->sendMessageNow (m);
 }
 
+void Rev2Link::requestProgram (int bank, int program)
+{
+    const juce::uint8 bytes[] = { Rev2Patch::manufacturerId, Rev2Patch::deviceId, 0x05,
+                                  (juce::uint8) (bank & 7), (juce::uint8) (program & 127) };
+    awaitingProgram = true;
+    sendSysEx (juce::MemoryBlock (bytes, sizeof (bytes)));
+}
+
 // MIDI input thread.
 void Rev2Link::handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& m)
 {
@@ -128,6 +139,17 @@ void Rev2Link::handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMess
     {
         auto* d = m.getSysExData();
         const int n = m.getSysExDataSize();
+
+        if (Rev2Patch::isProgramDump (d, n) && awaitingProgram.exchange (false))
+        {
+            juce::MessageManager::callAsync ([weak = juce::WeakReference<Rev2Link> (this), raw = juce::MemoryBlock (d, (size_t) n)]
+            {
+                if (auto* self = weak.get())
+                    if (self->onProgramReceived)
+                        self->onProgramReceived (raw);
+            });
+            return;
+        }
 
         juce::MemoryBlock dump;
         if (Rev2Patch::isEditBufferDump (d, n))
@@ -153,9 +175,51 @@ void Rev2Link::handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMess
         hardwareChanged = true;
 }
 
+// Notices the Rev2 being switched on, plugged in or unplugged, so the plugin moves between
+// the hardware and the soft synth by itself.
+void Rev2Link::watchForDevice()
+{
+    if (! everOpened)
+        return; // the owner hasn't asked for a connection yet
+
+    const auto outs = juce::MidiOutput::getAvailableDevices();
+    if (output == nullptr)
+    {
+        bool present = findRev2 (outs).isNotEmpty();
+        for (auto& d : outs)
+            present = present || (outputId.isNotEmpty() && d.identifier == outputId);
+        if (present)
+        {
+            openPorts (outputId, inputId);
+            if (output != nullptr && onConnected)
+                onConnected();
+        }
+    }
+    else
+    {
+        bool present = false;
+        for (auto& d : outs)
+            present = present || d.identifier == outputId;
+        if (! present)
+        {
+            const auto wantedOut = outputId, wantedIn = inputId;
+            closePorts();
+            outputId = wantedOut;
+            inputId = wantedIn;
+            status ("The Rev2 has gone. Playing the soft synth until it is back.");
+        }
+    }
+}
+
 void Rev2Link::timerCallback()
 {
     const auto now = juce::Time::getMillisecondCounter();
+
+    if (++ticksSinceScan >= 20)   // every two seconds
+    {
+        ticksSinceScan = 0;
+        watchForDevice();
+    }
 
     // Grab again once the knobs have been still for 400 ms.
     if (hardwareChanged.exchange (false))

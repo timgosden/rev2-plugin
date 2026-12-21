@@ -1,8 +1,12 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "Rev2Link.h"
+#include "Rev2AudioIn.h"
+#include "Rev2Engine.h"
+#include "Rev2Calibrator.h"
 #include "Rev2Params.h"
 #include <juce_data_structures/juce_data_structures.h>
+#include <juce_audio_formats/juce_audio_formats.h>
 
 class Rev2LinkProcessor : public juce::AudioProcessor,
                           public juce::ChangeBroadcaster,
@@ -47,6 +51,8 @@ public:
     void sendPatch();
 
     void loadEditBufferDump (const juce::MemoryBlock& dumpNoFraming);
+    juce::MemoryBlock getProgram() const;                   // unpacked program data
+    void setProgram (const juce::MemoryBlock&, const juce::String& statusText); // also sends it to the Rev2
 
     // Preset library: every program found in the .syx files of one folder.
     // Auditioning only ever writes the Rev2's edit buffer, never a saved program.
@@ -61,6 +67,9 @@ public:
     juce::File getPresetFolder() const;
     void setPresetFolder (const juce::File&);
     void rescanPresets();
+    // Copies every saved program (factory and user banks) off the Rev2 into the preset folder.
+    void toggleCopyFromSynth();
+    bool isCopyingFromSynth() const { return copier.isTimerRunning(); }
     void loadPreset (int index);
     void stepPreset (int delta);
     juce::Result saveCurrentToFolder();
@@ -78,6 +87,31 @@ public:
     bool getFollowHardware() const   { return follow; }
     void setEditorOpen (bool b)      { editorOpen = b; updateFollow(); }
 
+    // Audio from the Rev2: Logic's side chain (empty device name) or a stereo pair read
+    // straight from the audio interface.
+    Rev2AudioIn& getAudioIn() { return audioIn; }
+    void setAudioInput (const juce::String& deviceName, int firstChannel);
+    juce::String getAudioDevice() const { return audioDevice; }
+    int getAudioChannel() const { return audioChannel; }
+
+    // PRINT: records what the Rev2 plays while the host transport runs, as a WAV to drag onto a track.
+    enum class PrintState { idle, armed, recording, finishing };
+    PrintState getPrintState() const { return printState; }
+    void togglePrint();                      // arm, or cancel/stop
+    juce::File getLastPrint() const { return lastPrint; }
+
+    // CALIBRATE: records the real Rev2 playing a long set of test patches.
+    void toggleCalibration();
+    bool isCalibrating() const { return calibrator.isRunning(); }
+
+    // Where the sound comes from: 0 = automatic (the built-in soft synth when the Rev2
+    // isn't connected or the host renders offline), 1 = Rev2 only, 2 = soft synth only.
+    std::atomic<int> soundMode { 0 };
+    // The sequencer's Play button (soft synth). Not part of a Rev2 program, so it is kept with the plugin.
+    std::atomic<bool> seqPlay { false };
+    void setSeqPlay (bool shouldPlay);   // the soft synth's sequencer, and the Rev2's own Play button
+    std::atomic<bool> softSynthActive { false };
+
     // Instrument mode: latency in ms, and the measure helper.
     void setLatencyMs (double ms);
     double getLatencyMs() const { return latencyMs; }
@@ -93,6 +127,17 @@ private:
     void setStatus (const juce::String& s);
 
     Rev2Link link;
+    Rev2AudioIn audioIn;
+    Rev2Engine engine;
+    Rev2Calibrator calibrator { link };
+    std::atomic<bool> calibrating { false };
+    juce::HeapBlock<juce::uint8> engineProgram { 2048, true };
+    juce::AudioBuffer<float> engineDelay;
+    int engineDelayPos = 0;
+    juce::String audioDevice;
+    int audioChannel = 0;
+    std::atomic<bool> audioNeedsOpen { false };
+    void openAudioInput();
 
     mutable juce::CriticalSection stateLock;
     juce::MemoryBlock program;           // unpacked program data
@@ -100,9 +145,30 @@ private:
     std::unique_ptr<juce::XmlElement> pendingState;
     bool portsOpened = false;
 
+    struct Copier : juce::Timer
+    {
+        std::function<void()> onTimeout;
+        void timerCallback() override { if (onTimeout) onTimeout(); }
+        int index = 0, retries = 0;
+        juce::MemoryBlock bank;
+        juce::File folder;
+    } copier;
+    void requestNextProgram();
+    void programArrived (const juce::MemoryBlock&);
     std::vector<Preset> presets;
     int currentPreset = -1;
     std::unique_ptr<juce::PropertiesFile> settings;
+
+    void finishPrint();
+    void discardPrint();
+    std::atomic<PrintState> printState { PrintState::idle };
+    juce::TimeSliceThread printThread { "Rev2 Link print" };
+    juce::SpinLock printLock;
+    std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter> printWriter;
+    juce::File printTemp, lastPrint;
+    juce::int64 printStartSample = 0, printWritten = 0;
+    int printSkip = 0, printBar = 0;
+    double printRate = 44100.0;
 
     juce::String status;
     double latencyMs = 0.0;

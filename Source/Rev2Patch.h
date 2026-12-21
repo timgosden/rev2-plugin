@@ -31,4 +31,8 @@ namespace Rev2Patch
 
     // Best-effort patch name (layer A) from an edit buffer dump. Empty if it can't be read.
     juce::String nameOf (const juce::MemoryBlock& editBufferDumpNoFraming);
+
+    // Translates unpacked Prophet '08 program data (384 bytes) into Rev2 program data, for the
+    // soft synth and the panel. The hardware is still sent the original, which it reads itself.
+    juce::MemoryBlock fromProphet08 (const juce::uint8* p08, int size);
 }

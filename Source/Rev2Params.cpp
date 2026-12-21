@@ -13,7 +13,7 @@ static const juce::StringArray arpModes { "Up", "Down", "Up/Down", "Random", "As
 static const juce::StringArray arpRanges { "1 Oct", "2 Oct", "3 Oct" };
 static const juce::StringArray arpRepeats { "None", "1", "2", "3" };
 static const juce::StringArray clockDivides { "1/2", "1/4", "1/8", "1/8 half swing", "1/8 full swing", "1/8 triplet",
-                                              "1/16", "1/16 half swing", "1/16 full swing", "1/16 triplet", "1/32", "1/32 triplet", "1/64 triplet" };
+                                              "1/16", "1/16 half swing", "1/16 full swing", "1/16 triplet", "1/32", "1/32 triplet", "1/64" };
 static const juce::StringArray layerModes { "Normal", "Stack", "Split" };
 static const juce::StringArray panModes { "Alternate", "Fixed" };
 static const juce::StringArray seqTypes { "Gated", "Poly" };
@@ -151,6 +151,15 @@ static std::vector<Def> build()
         add ("mod" + n + "src",  "Source",      65 + i * 3, 77 + i, 0, 22,  D::Choice, &modSources);
         add ("mod" + n + "amt",  "Amount",      66 + i * 3, 85 + i, 0, 254, D::Signed127);
         add ("mod" + n + "dest", "Destination", 67 + i * 3, 93 + i, 0, 52,  D::Choice, &modDests);
+    }
+
+    // Gated sequencer: four tracks, each a destination and 16 steps (0-125, 126 = reset, 127 = rest).
+    for (int t = 0; t < 4; ++t)
+    {
+        const auto n = juce::String (t + 1);
+        v.push_back ({ "seq" + n + "dest", "Destination", 184 + t, 111 + t, 0, 52, D::Choice, &modDests });
+        for (int s = 0; s < 16; ++s)
+            v.push_back ({ "seq" + n + "step" + juce::String (s + 1), "Step", 192 + 16 * t + s, 140 + 16 * t + s, 0, 127, D::Number });
     }
     return v;
 }

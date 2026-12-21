@@ -19,6 +19,7 @@ public:
     juce::String getInputId() const    { return inputId; }
     juce::String getOutputName() const { return outputName; }
     bool isOutputOpen() const;
+    std::atomic<bool> online { false };   // safe to read from the audio thread
     bool isInputOpen() const;
 
     static juce::String findRev2 (const juce::Array<juce::MidiDeviceInfo>& devices);
@@ -27,6 +28,10 @@ public:
     void requestEditBuffer();
     void sendEditBuffer (const juce::MemoryBlock& dumpNoFraming);
     void sendSysEx (const juce::MemoryBlock& bytesNoFraming);
+    // Asks the synth for one saved program (bank 0-3 = U1-U4, 4-7 = F1-F4). Read only.
+    void requestProgram (int bank, int program);
+    // Called on the message thread with the program dump that was asked for (no F0/F7).
+    std::function<void (const juce::MemoryBlock&)> onProgramReceived;
 
     // While true, knob moves or program changes on the synth trigger a fresh grab.
     std::atomic<bool> followHardware { true };
@@ -35,6 +40,8 @@ public:
     std::function<void (const juce::MemoryBlock&)> onPatchReceived;
     // Called on the message thread when something worth showing happens.
     std::function<void (const juce::String&)> onStatus;
+    // Called on the message thread when the Rev2 is found after having been missing (switched on, plugged in).
+    std::function<void()> onConnected;
 
     // Audio thread: send these messages out, starting now, spread across the block.
     void sendBlock (const juce::MidiBuffer& buffer, double sampleRate);
@@ -51,10 +58,13 @@ private:
     std::unique_ptr<juce::MidiInput> input;
     juce::String outputId, inputId, outputName;
 
-    std::atomic<bool> awaitingDump { false };
+    std::atomic<bool> awaitingDump { false }, awaitingProgram { false };
     std::atomic<juce::uint32> lastRequestMs { 0 };
     std::atomic<bool> hardwareChanged { false };
     juce::uint32 lastHardwareMs = 0;
+    int ticksSinceScan = 0;
+    bool everOpened = false;
+    void watchForDevice();
 
     JUCE_DECLARE_WEAK_REFERENCEABLE (Rev2Link)
     JUCE_DECLARE_NON_COPYABLE (Rev2Link)
