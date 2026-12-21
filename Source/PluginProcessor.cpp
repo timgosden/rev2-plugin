@@ -714,19 +714,97 @@ void Rev2LinkProcessor::setPresetFolder (const juce::File& folder)
     rescanPresets();
 }
 
+// A guess from the patch when the name says nothing: arp on, slow attack, or a short
+// decay with no sustain.
+static int guessTypeFromProgram (const juce::MemoryBlock& data)
+{
+    if ((int) data.getSize() < Rev2Params::dataSize)
+        return PresetTags::untyped;
+    auto at = [&data] (const char* id)
+    {
+        auto* d = Rev2Params::find (id);
+        return d != nullptr ? (int) static_cast<const juce::uint8*> (data.getData())[d->offset] : 0;
+    };
+    if (at ("arp") != 0)                                  return PresetTags::arp;
+    if (at ("aenvattack") >= 45)                          return PresetTags::pad;
+    if (at ("aenvsustain") < 8 && at ("aenvdecay") < 75)  return PresetTags::pluck;
+    return PresetTags::untyped;
+}
+
 void Rev2LinkProcessor::rescanPresets()
 {
+    // Keep the preset being played selected if it's still there.
+    const auto currentKey = juce::isPositiveAndBelow (currentPreset, (int) presets.size()) ? presets[(size_t) currentPreset].tagKey() : juce::String();
     presets.clear();
     currentPreset = -1;
     const auto folder = getPresetFolder();
+    tags.load (folder);
     if (folder.isDirectory())
     {
         auto files = folder.findChildFiles (juce::File::findFiles, true, "*.syx");
-        files.sort();
+        PresetTags::sortFiles (files, folder);
         for (auto& f : files)
+        {
+            const auto first = presets.size();
             parseSyxFile (f, presets);
+            const auto bank = PresetTags::bankName (f, folder);
+            for (auto i = first; i < presets.size(); ++i)
+            {
+                auto& p = presets[i];
+                p.bank = bank;
+                p.guessedType = PresetTags::guessFromName (p.name);
+                if (p.guessedType == PresetTags::untyped)
+                    p.guessedType = guessTypeFromProgram (p.data);
+                if (currentKey.isNotEmpty() && currentPreset < 0 && p.tagKey() == currentKey)
+                    currentPreset = (int) i;
+            }
+        }
     }
     sendChangeMessage();
+}
+
+int Rev2LinkProcessor::presetType (int index) const
+{
+    if (! juce::isPositiveAndBelow (index, (int) presets.size()))
+        return PresetTags::untyped;
+    const auto& p = presets[(size_t) index];
+    const auto own = tags.typeFor (p.tagKey());
+    return own >= 0 ? own : p.guessedType;
+}
+
+bool Rev2LinkProcessor::isFavourite (int index) const
+{
+    return juce::isPositiveAndBelow (index, (int) presets.size()) && tags.isFavourite (presets[(size_t) index].tagKey());
+}
+
+void Rev2LinkProcessor::setPresetType (int index, int type)
+{
+    if (juce::isPositiveAndBelow (index, (int) presets.size()))
+        tags.setType (presets[(size_t) index].tagKey(), type == presets[(size_t) index].guessedType ? -1 : type);
+}
+
+void Rev2LinkProcessor::setFavourite (int index, bool on)
+{
+    if (juce::isPositiveAndBelow (index, (int) presets.size()))
+        tags.setFavourite (presets[(size_t) index].tagKey(), on);
+}
+
+juce::StringArray Rev2LinkProcessor::getBanks() const { return PresetTags::banks (presets); }
+
+std::vector<int> Rev2LinkProcessor::filteredPresets() const
+{
+    return PresetTags::filter (presets, browseFilter, [this] (int i) { return presetType (i); }, [this] (int i) { return isFavourite (i); });
+}
+
+void Rev2LinkProcessor::loadRandomPreset()
+{
+    const auto rows = filteredPresets();
+    if (rows.empty())
+        return;
+    auto pick = rows[(size_t) random.nextInt ((int) rows.size())];
+    if (pick == currentPreset && rows.size() > 1)
+        pick = rows[(size_t) random.nextInt ((int) rows.size())];
+    loadPreset (pick);
 }
 
 void Rev2LinkProcessor::loadPreset (int index)
@@ -771,8 +849,8 @@ void Rev2LinkProcessor::stepPreset (int delta)
         setStatus ("No presets yet. Open PRESETS and choose a folder of .syx files.");
         return;
     }
-    const int n = (int) presets.size();
-    loadPreset (((currentPreset < 0 ? (delta > 0 ? -1 : 0) : currentPreset) + delta + n) % n);
+    // Step through what the browser shows; if the filter hides everything, through all of them.
+    loadPreset (PresetTags::step (filteredPresets(), (int) presets.size(), currentPreset, delta));
 }
 
 //==============================================================================

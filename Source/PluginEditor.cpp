@@ -257,46 +257,29 @@ public:
 };
 
 //==============================================================================
-// Preset list: every program found in the chosen folder. Click or arrow keys to audition.
-class PresetBrowser : public Overlay,
-                      private juce::ListBoxModel
+// Preset list: every program found in the chosen folder and its subfolders. Click or
+// arrow keys to audition. Filter by sound type, bank, favourites or words; the panel's
+// < > buttons then step through the same list. Right-click a preset to set its type.
+class PresetBrowser : public Overlay
 {
 public:
     explicit PresetBrowser (Rev2Panel& p)
-        : Overlay (p, "PRESETS", juce::Rectangle<int> (620, 560).withCentre ({ Rev2Panel::panelWidth / 2, Rev2Panel::panelHeight / 2 }))
+        : Overlay (p, "PRESETS", juce::Rectangle<int> (780, 650).withCentre ({ Rev2Panel::panelWidth / 2, Rev2Panel::panelHeight / 2 })),
+          browser (p.processor, { lcdText, dimLegend, led.withAlpha (0.85f), frame, lcdBack }, [] (float size) { return Rev2Look::legendFont (size); })
     {
         auto inner = box.reduced (16).withTrimmedTop (22);
         auto top = inner.removeFromTop (26);
         folderButton.setBounds (top.removeFromLeft (120));
         top.removeFromLeft (8);
-        copyButton.setBounds (top.removeFromLeft (130));
+        rescanButton.setBounds (top.removeFromLeft (80));
         top.removeFromLeft (8);
+        copyButton.setBounds (top.removeFromLeft (130));
         saveButton.setBounds (top.removeFromRight (120));
-        top.removeFromRight (8);
-        search.setBounds (top);
-        inner.removeFromTop (6);
-        folderLabel.setBounds (inner.removeFromTop (18));
-        inner.removeFromTop (6);
-        list.setBounds (inner);
-
-        search.setTextToShowWhenEmpty ("Search", dimLegend);
-        search.setFont (Rev2Look::legendFont (12.0f));
-        search.setColour (juce::TextEditor::backgroundColourId, lcdBack);
-        search.setColour (juce::TextEditor::textColourId, lcdText);
-        search.setColour (juce::TextEditor::outlineColourId, frame);
-        search.setColour (juce::TextEditor::focusedOutlineColourId, legend.withAlpha (0.6f));
-        search.onTextChange = [this] { rebuild(); };
-
-        folderLabel.setFont (Rev2Look::legendFont (10.0f));
-        folderLabel.setColour (juce::Label::textColourId, dimLegend);
-
-        list.setModel (this);
-        list.setRowHeight (24);
-        list.setColour (juce::ListBox::backgroundColourId, lcdBack);
-        list.setColour (juce::ListBox::outlineColourId, frame);
-        list.setOutlineThickness (1);
+        inner.removeFromTop (8);
+        browser.setBounds (inner);
 
         folderButton.onClick = [this] { chooseFolder(); };
+        rescanButton.onClick = [this] { panel.processor.rescanPresets(); };
         copyButton.onClick = [this] { panel.processor.toggleCopyFromSynth(); };
         saveButton.onClick = [this]
         {
@@ -305,57 +288,22 @@ public:
                 panel.showValue ("Save", result.getErrorMessage());
         };
 
-        for (juce::Component* c : std::initializer_list<juce::Component*> { &folderButton, &copyButton, &saveButton, &search, &folderLabel, &list })
+        for (juce::Component* c : std::initializer_list<juce::Component*> { &folderButton, &rescanButton, &copyButton, &saveButton, &browser })
             addAndMakeVisible (c);
 
-        if (panel.processor.getPresets().empty())
-            panel.processor.rescanPresets();
+        // Look again every time it opens, so banks added since (like From Diva) show up.
+        panel.processor.rescanPresets();
         rebuild();
     }
 
     void rebuild()
     {
         const auto folder = panel.processor.getPresetFolder();
-        folderLabel.setText (folder.isDirectory() ? folder.getFullPathName()
-                                                  : "Choose a folder containing .syx preset files", juce::dontSendNotification);
-        rows.clear();
-        const auto& presets = panel.processor.getPresets();
-        const auto filter = search.getText().trim();
-        for (int i = 0; i < (int) presets.size(); ++i)
-            if (filter.isEmpty() || presets[(size_t) i].name.containsIgnoreCase (filter) || presets[(size_t) i].source.containsIgnoreCase (filter))
-                rows.add (i);
-        list.updateContent();
-        list.selectRow (rows.indexOf (panel.processor.getCurrentPreset()), true, false);
-        list.repaint();
+        browser.setFolderText (folder.isDirectory() ? folder.getFullPathName() : "Choose a folder containing .syx preset files");
+        browser.rebuild();
     }
 
 private:
-    int getNumRows() override { return rows.size(); }
-
-    void paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected) override
-    {
-        if (! juce::isPositiveAndBelow (row, rows.size()))
-            return;
-        const auto& p = panel.processor.getPresets()[(size_t) rows[row]];
-        if (selected)
-        {
-            g.setColour (led.withAlpha (0.85f));
-            g.fillRect (0, 0, w, h);
-        }
-        g.setColour (selected ? juce::Colours::white : lcdText);
-        g.setFont (Rev2Look::legendFont (12.0f));
-        g.drawText (p.name, 10, 0, w / 2, h, juce::Justification::centredLeft);
-        g.setColour (selected ? juce::Colours::white.withAlpha (0.8f) : dimLegend);
-        g.setFont (Rev2Look::legendFont (10.0f));
-        g.drawText (p.source, w / 2, 0, w / 2 - 10, h, juce::Justification::centredRight);
-    }
-
-    void selectedRowsChanged (int row) override
-    {
-        if (juce::isPositiveAndBelow (row, rows.size()) && rows[row] != panel.processor.getCurrentPreset())
-            panel.processor.loadPreset (rows[row]);
-    }
-
     void chooseFolder()
     {
         auto start = panel.processor.getPresetFolder();
@@ -370,11 +318,8 @@ private:
                               });
     }
 
-    juce::TextButton folderButton { "CHOOSE FOLDER" }, copyButton { "COPY FROM SYNTH" }, saveButton { "SAVE CURRENT" };
-    juce::TextEditor search;
-    juce::Label folderLabel;
-    juce::ListBox list;
-    juce::Array<int> rows;
+    juce::TextButton folderButton { "CHOOSE FOLDER" }, rescanButton { "RESCAN" }, copyButton { "COPY FROM SYNTH" }, saveButton { "SAVE CURRENT" };
+    PresetTags::Browser<Rev2LinkProcessor> browser;
     std::unique_ptr<juce::FileChooser> chooser;
 };
 

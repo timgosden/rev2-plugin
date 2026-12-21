@@ -5,6 +5,7 @@
 #include "Rev2Engine.h"
 #include "Rev2Calibrator.h"
 #include "Rev2Params.h"
+#include "PresetTags.h"
 #include <juce_data_structures/juce_data_structures.h>
 #include <juce_audio_formats/juce_audio_formats.h>
 
@@ -61,6 +62,9 @@ public:
         juce::String name, source;
         juce::MemoryBlock data;   // unpacked Rev2 program, or
         juce::MemoryBlock raw;    // a Prophet '08 edit buffer dump to pass through
+        juce::String bank;        // file path inside the preset folder, without .syx ("From Diva/Diva - Cercle Vol. 1")
+        int guessedType = PresetTags::untyped;
+        juce::String tagKey() const { return PresetTags::Store::keyFor (bank, name); }
     };
     const std::vector<Preset>& getPresets() const { return presets; }
     int getCurrentPreset() const { return currentPreset; }
@@ -71,7 +75,18 @@ public:
     void toggleCopyFromSynth();
     bool isCopyingFromSynth() const { return copier.isTimerRunning(); }
     void loadPreset (int index);
-    void stepPreset (int delta);
+    void stepPreset (int delta);   // through the browser's current filter
+
+    // Sound types and favourites (preset browser)
+    int presetType (int index) const;              // Tim's own type, else the guess
+    bool isFavourite (int index) const;
+    void setPresetType (int index, int type);      // -1 = back to the guess
+    void setFavourite (int index, bool);
+    juce::StringArray getBanks() const;            // every bank, in folder order
+    const PresetTags::Filter& getBrowseFilter() const { return browseFilter; }
+    void setBrowseFilter (const PresetTags::Filter& f) { browseFilter = f; }
+    std::vector<int> filteredPresets() const;      // indices matching the filter
+    void loadRandomPreset();                       // from the filtered list
     juce::Result saveCurrentToFolder();
 
     // Ports and options (message thread)
@@ -157,6 +172,9 @@ private:
     void programArrived (const juce::MemoryBlock&);
     std::vector<Preset> presets;
     int currentPreset = -1;
+    PresetTags::Store tags;
+    PresetTags::Filter browseFilter;
+    juce::Random random;
     std::unique_ptr<juce::PropertiesFile> settings;
 
     void finishPrint();
