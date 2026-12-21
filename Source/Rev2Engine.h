@@ -23,6 +23,8 @@ public:
     // The Rev2's sequencer is started with its Play button, which is not part of a program.
     void setSequencerPlaying (bool shouldPlay) { seqPlaying = shouldPlay; }
     void render (juce::AudioBuffer<float>& buffer, const juce::MidiBuffer& midi, int numSamples); // overwrites L/R
+    // The Rev2's own idle noise under the sound: 1 = as measured on Tim's unit, 0 = none.
+    void setNoiseFloor (float gain) { noiseFloorGain = juce::jmax (0.0f, gain); }
     void reset();
     void resetVoiceOrder();   // the next note starts again at the first voice, as after a program load
 
@@ -145,6 +147,10 @@ private:
     int latency = 0, osFactor = 2;
     float noiseScale = 1.0f;
     float amLpCoeff = 1.0f, auDcCoeff = 0.001f;
+    struct FloorNoise { float pink[7] = {}; float lp = 0.0f, brown = 0.0f; };
+    FloorNoise floorNoise[3];                           // shared, left only, right only
+    juce::Random floorRandom;
+    float noiseFloorGain = 0.0f, floorHpCoeff = 0.0f, floorBrownCoeff = 0.0f, floorWhiteScale = 1.0f;
     // Audio Out mod source: what the voices of each layer put out together (after their VCAs),
     // kept for one control tick so every voice hears the others.
     float auRing[2][8192] = {};

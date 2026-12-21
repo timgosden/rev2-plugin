@@ -177,7 +177,12 @@ void Rev2Engine::prepare (double sampleRate)
     effects[bus].prepare (sampleRate, osFactor);
     }
     noiseScale = std::sqrt ((float) osFactor);         // same in-band noise level as at the host rate
-    amLpCoeff = 1.0f - std::exp (-6.2832f * 800.0f / (float) osr);
+    amLpCoeff = 1.0f - std::exp (-6.2832f * 1600.0f / (float) osr);
+    // The Rev2's own idle noise (see setNoiseFloor): fixed corners in Hz, and levels per Hz, so
+    // it sounds the same at every host rate.
+    floorHpCoeff = std::exp (-6.2832f * 9000.0f / (float) sampleRate);
+    floorBrownCoeff = std::exp (-6.2832f * 20.0f / (float) sampleRate);
+    floorWhiteScale = std::sqrt ((float) sampleRate / 48000.0f);
     auDcCoeff = 1.0f - std::exp (-6.2832f * 20.0f / (float) osr);
     latency = juce::roundToInt (oversampler[0]->getLatencyInSamples());
     reset();
@@ -1110,7 +1115,10 @@ void Rev2Engine::updateVoice (Voice& v)
     // two thirds of its full level (the straight line had the pair 3 dB too quiet there, which
     // is what left Sitcom Piano's layer B, Osc Mix 65, 3 dB under the Rev2).
     {
-        static const float gainA[] = { 1.0f, 0.776f, 0.46f, 0.156f, 0.0f };
+        // Middle of the knob, round 3 (layer B taken apart, Osc Mix 65): oscillator 1 measured
+        // 3 to 5 dB louder against oscillator 2 than the first table had it, on a plain triangle
+        // and on the thin pulse alike. The two are level with each other at the centre.
+        static const float gainA[] = { 1.0f, 0.776f, 0.66f, 0.156f, 0.0f };
         static const float gainB[] = { 0.0f, 0.18f, 0.66f, 0.82f, 1.0f };
         const float pos = mix * 4.0f;
         const int i = juce::jmin (3, (int) pos);
@@ -1169,7 +1177,7 @@ void Rev2Engine::updateVoice (Voice& v)
 // Depth law refit on round 3, cycle by cycle against the Rev2's wave shape (plain patch,
         // 2-pole and 4-pole, triangle and saw) and on layer B's spectrum, and on layer A (4-pole, round 2): 1.5 x amount^1.1.
         // The square root rose too fast: amounts of 20 and 40 came out 7 to 10 dB too bright.
-        v.audioModDepth = 1.5f * std::pow (v.audioMod, 1.1f);
+        v.audioModDepth = 1.725f * std::pow (v.audioMod, 1.1f);
     }
 
     // Amp and pan
@@ -1282,7 +1290,10 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
         {
             // The path from osc 1 to the cutoff is band-limited (round 3: with osc 1's thin
             // pulse as the source, full bandwidth left layer B 4 to 10 dB too bright from 3 kHz
-            // up; about 800 Hz brings it within 4 dB).
+            // up). 800 Hz tamed that but also cut the tones the modulation throws off around
+            // 1 to 2 kHz on notes above C5 (Sitcom Piano, whole patch: 7 to 13 dB short at C6),
+            // which is where the patch's character sits. 1.6 kHz is the compromise: those tones
+            // within 3 to 9 dB, the top octaves about 2 dB brighter than at 800.
             v.amLp += amLpCoeff * (o1 - v.amLp);
             g = juce::jlimit (0.0005f, 3.0f, g * juce::jmax (0.02f, 1.0f - v.amLp * v.audioModDepth));
         }
@@ -1444,5 +1455,41 @@ void Rev2Engine::render (juce::AudioBuffer<float>& buffer, const juce::MidiBuffe
         // only the very loudest programs reach the soft limit.
         left[i] = std::tanh (left[i] * 0.32f);
         right[i] = std::tanh (right[i] * 0.32f);
+    }
+
+    // The Rev2's idle noise, as recorded between the notes of the CALIBRATE run (December 2026):
+    // about -92 dBFS, level per octave from 31 Hz to 16 kHz -110 -111 -114 -115 -116 -116 -114
+    // -112 -108 -100 dB, the two sides two-thirds alike. It followed the Rev2's volume knob in
+    // later runs, so it is the synth's own floor and not the interface's. Built from pink,
+    // white, high-passed white and a little rumble, which fits those levels within 1.5 dB.
+    if (noiseFloorGain > 0.0f)
+    {
+        const float shared = 0.806f * noiseFloorGain, own = 0.592f * noiseFloorGain;
+        for (int i = 0; i < numSamples; ++i)
+        {
+            float out[3];
+            for (int c = 0; c < 3; ++c)
+            {
+                auto& f = floorNoise[c];
+                const float w = floorRandom.nextFloat() * 2.0f - 1.0f;      // pink
+                f.pink[0] = 0.99886f * f.pink[0] + w * 0.0555179f;
+                f.pink[1] = 0.99332f * f.pink[1] + w * 0.0750759f;
+                f.pink[2] = 0.96900f * f.pink[2] + w * 0.1538520f;
+                f.pink[3] = 0.86650f * f.pink[3] + w * 0.3104856f;
+                f.pink[4] = 0.55000f * f.pink[4] + w * 0.5329522f;
+                f.pink[5] = -0.7616f * f.pink[5] - w * 0.0168980f;
+                const float pink = f.pink[0] + f.pink[1] + f.pink[2] + f.pink[3] + f.pink[4] + f.pink[5] + f.pink[6] + w * 0.5362f;
+                f.pink[6] = w * 0.115926f;
+                const float white = floorRandom.nextFloat() * 2.0f - 1.0f;
+                const float h = floorRandom.nextFloat() * 2.0f - 1.0f;      // high-passed white
+                f.lp = floorHpCoeff * f.lp + (1.0f - floorHpCoeff) * h;
+                const float b = floorRandom.nextFloat() * 2.0f - 1.0f;      // rumble
+                f.brown = floorBrownCoeff * f.brown + (1.0f - floorBrownCoeff) * b;
+                out[c] = 2.46e-6f * pink + floorWhiteScale * (7.68e-6f * white + 4.07e-5f * (h - f.lp))
+                       + 3.0e-4f / floorWhiteScale * f.brown;
+            }
+            left[i] += shared * out[0] + own * out[1];
+            right[i] += shared * out[0] + own * out[2];
+        }
     }
 }

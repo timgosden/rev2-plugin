@@ -13,6 +13,11 @@ Rev2LinkProcessor::Rev2LinkProcessor()
     addParameter (volumeParam = new juce::AudioParameterFloat (juce::ParameterID { "volume", 1 }, "Volume",
                                                                juce::NormalisableRange<float> (-60.0f, 12.0f, 0.1f, 2.0f), 0.0f,
                                                                juce::AudioParameterFloatAttributes().withLabel ("dB")));
+    // The soft synth's noise floor. 0 dB is the Rev2's own idle noise as measured on Tim's
+    // unit (about -92 dBFS); the bottom of the knob is none at all.
+    addParameter (noiseParam = new juce::AudioParameterFloat (juce::ParameterID { "noise", 1 }, "Noise",
+                                                              juce::NormalisableRange<float> (-40.0f, 40.0f, 0.5f), 0.0f,
+                                                              juce::AudioParameterFloatAttributes().withLabel ("dB")));
 
     link.onPatchReceived = [this] (const juce::MemoryBlock& dump)
     {
@@ -112,6 +117,7 @@ void Rev2LinkProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             if (const auto pos = ph->getPosition())
                 engine.setTempo (pos->getBpm().orFallback (0.0));
         engine.setSequencerPlaying (seqPlay.load());
+        engine.setNoiseFloor (noiseParam->get() <= -39.9f ? 0.0f : juce::Decibels::decibelsToGain (noiseParam->get()));
         engine.render (buffer, midi, n);
         if (const float trim = softTrimDb.load(); std::abs (trim) > 0.01f)
             buffer.applyGain (0, n, juce::Decibels::decibelsToGain (trim));
@@ -1208,6 +1214,7 @@ void Rev2LinkProcessor::getStateInformation (juce::MemoryBlock& destData)
     xml.setAttribute ("sendOnLoad", sendOnLoad.load());
     xml.setAttribute ("latencyMs", latencyMs);
     xml.setAttribute ("volumeDb", (double) volumeParam->get());
+    xml.setAttribute ("noiseDb", (double) noiseParam->get());
     xml.setAttribute ("sound", soundMode.load());
     xml.setAttribute ("seq", seqPlay.load());
     xml.setAttribute ("audioDevice", audioDevice);
@@ -1227,6 +1234,7 @@ void Rev2LinkProcessor::setStateInformation (const void* data, int sizeInBytes)
     sendOnLoad = xml->getBoolAttribute ("sendOnLoad", true);
     latencyMs = xml->getDoubleAttribute ("latencyMs", 0.0);
     *volumeParam = (float) xml->getDoubleAttribute ("volumeDb", 0.0);
+    *noiseParam = (float) xml->getDoubleAttribute ("noiseDb", 0.0);
     soundMode = juce::jlimit (0, 2, xml->getIntAttribute ("sound", 0));
     seqPlay = xml->getBoolAttribute ("seq", false);
     setLatencySamples (juce::roundToInt (latencyMs * sampleRate / 1000.0));

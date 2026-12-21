@@ -134,6 +134,7 @@ public:
     void setLatencyMs (double ms);
     double getLatencyMs() const { return latencyMs; }
     juce::AudioParameterFloat& getVolume() const { return *volumeParam; }
+    juce::AudioParameterFloat& getNoise() const { return *noiseParam; }
     void startLatencyMeasure();
     // MATCH: plays one plain note on the Rev2 and sets the soft synth's level and the left/right
     // balance of the Rev2's audio from it. Both are kept for every project on this computer.
@@ -199,6 +200,7 @@ private:
 
     juce::String status;
     double latencyMs = 0.0;
+    juce::AudioParameterFloat* noiseParam = nullptr;    // soft synth noise floor, dB against the Rev2's own
     juce::AudioParameterFloat* volumeParam = nullptr;   // output volume in dB, owned by the processor
     juce::SmoothedValue<float> volumeGain { 1.0f };
     double sampleRate = 44100.0;

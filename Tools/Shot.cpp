@@ -109,6 +109,7 @@ int main (int argc, char** argv)
             std::stable_sort (events.begin(), events.end(), [] (const Ev& x, const Ev& y) { return x.at < y.at; });
             Rev2Engine engine;
             engine.prepare (rate);
+            if (const char* nz = std::getenv ("REV2_NOISE_DB")) engine.setNoiseFloor (juce::Decibels::decibelsToGain ((float) std::atof (nz)));
             const int block = 64;
             const auto total = lengths[file] + block;
             juce::AudioBuffer<float> out (2, (int) total), buffer (2, block);
@@ -186,6 +187,7 @@ int main (int argc, char** argv)
             std::vector<Event> events;
             e.noteLog = [&events] (juce::int64 t, int, int note, bool on) { events.push_back ({ t, note, on }); };
             e.prepare (48000.0);
+            if (const char* nz = std::getenv ("REV2_NOISE_DB")) e.setNoiseFloor (juce::Decibels::decibelsToGain ((float) std::atof (nz)));
             e.setProgram (static_cast<const juce::uint8*> (program.getData()), (int) program.getSize());
             e.setTempo (0.0);
             e.setSequencerPlaying (seqPlay);

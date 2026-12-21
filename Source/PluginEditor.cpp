@@ -577,7 +577,7 @@ namespace
           { "PRINT",          { "#print*2", "#take*2" } },
           { "LAYER",          { "#layerA", "#layerB", "layermode*2", "splitpoint" } },
           { "CLOCK",          { "bpm", "clockdiv*2" } },
-          { "OUTPUT",         { "#volume" } },
+          { "OUTPUT",         { "#volume", "#noise" } },
           { " ",              { "#setup*2" } } },
 
         { { "OSCILLATOR 1",   { "osc1freq", "osc1fine", "osc1shape", "osc1shapemod", "osc1glide", "osc1key", "osc1reset" } },
@@ -758,6 +758,22 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
     };
     addAndMakeVisible (volumeKnob);
 
+    // Soft synth noise floor: 0 dB is the Rev2's own, the bottom of the knob is none.
+    noiseKnob.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+    noiseKnob.setTextBoxStyle (juce::Slider::NoTextBox, true, 0, 0);
+    noiseKnob.setRotaryParameters (juce::degreesToRadians (225.0f), juce::degreesToRadians (495.0f), true);
+    noiseKnob.setRange (-40.0, 40.0, 0.5);
+    noiseKnob.setDoubleClickReturnValue (true, 0.0);
+    noiseKnob.setValue (processor.getNoise().get(), juce::dontSendNotification);
+    noiseKnob.onDragStart = [this] { processor.getNoise().beginChangeGesture(); };
+    noiseKnob.onDragEnd = [this] { processor.getNoise().endChangeGesture(); };
+    noiseKnob.onValueChange = [this]
+    {
+        processor.getNoise().setValueNotifyingHost (processor.getNoise().convertTo0to1 ((float) noiseKnob.getValue()));
+        repaint (noiseLabel);
+    };
+    addAndMakeVisible (noiseKnob);
+
     for (juce::Component* c : std::initializer_list<juce::Component*> { &grabButton, &sendButton, &presetsButton, &setupButton, &printButton, &varyButton,
                                                                         &prevButton, &nextButton, &layerA, &layerB })
         addAndMakeVisible (c);
@@ -864,8 +880,13 @@ void Rev2Panel::buildLayout()
                 }
                 else if (item == "#volume")
                 {
-                    volumeKnob.setBounds (cell.withTrimmedBottom (24).withSizeKeepingCentre (44, 44));
+                    volumeKnob.setBounds (cell.withTrimmedBottom (24).withSizeKeepingCentre (38, 38));
                     volumeLabel = cell.withTop (cell.getBottom() - 24);
+                }
+                else if (item == "#noise")
+                {
+                    noiseKnob.setBounds (cell.withTrimmedBottom (24).withSizeKeepingCentre (38, 38));
+                    noiseLabel = cell.withTop (cell.getBottom() - 24);
                 }
                 else if (item == "#presets") presetsButton.setBounds (button);
                 else if (item == "#grab")    grabButton.setBounds (button);
@@ -1042,6 +1063,11 @@ void Rev2Panel::changeListenerCallback (juce::ChangeBroadcaster*)
 
 void Rev2Panel::timerCallback()
 {
+    if (! noiseKnob.isMouseButtonDown() && std::abs ((float) noiseKnob.getValue() - processor.getNoise().get()) > 0.2f)
+    {
+        noiseKnob.setValue (processor.getNoise().get(), juce::dontSendNotification);
+        repaint (noiseLabel);
+    }
     if (! volumeKnob.isMouseButtonDown() && std::abs ((float) volumeKnob.getValue() - processor.getVolume().get()) > 0.04f)
     {
         volumeKnob.setValue (processor.getVolume().get(), juce::dontSendNotification);   // Logic's automation moves it
@@ -1123,6 +1149,8 @@ void Rev2Panel::paint (juce::Graphics& g)
         g.setColour (legend);
         g.setFont (Rev2Look::legendFont());
         g.drawFittedText (db <= -59.9 ? "OFF" : (db > 0.04 ? "+" : "") + juce::String (db, 1) + " DB", volumeLabel, juce::Justification::centredTop, 1);
+        const auto nz = noiseKnob.getValue();
+        g.drawFittedText (nz <= -39.9 ? "NOISE OFF" : "NOISE " + juce::String (nz > 0.2 ? "+" : "") + juce::String (juce::roundToInt (nz)), noiseLabel, juce::Justification::centredTop, 1);
     };
 
     // Wooden end cheeks
