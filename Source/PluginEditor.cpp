@@ -1083,7 +1083,7 @@ void Rev2Panel::paintSetup (juce::Graphics& g, juce::Rectangle<int>)
                       calibrateButton.getBounds().translated (calibrateButton.getWidth() + 12, 0).withWidth (350),
                       juce::Justification::centredLeft, 2);
     g.drawFittedText ("Plays about " + juce::String (juce::roundToInt (Rev2Calibrator::extraMinutes()))
-                          + " minutes of follow-up tests, then the patch you have loaded, so GRAB your favourite first.",
+                          + " minutes of follow-up tests, taking apart the patch you have loaded, so GRAB Sitcom Piano first.",
                       extraButton.getBounds().translated (extraButton.getWidth() + 12, 0).withWidth (350),
                       juce::Justification::centredLeft, 2);
     g.drawFittedText ("Plays one note on the Rev2 and sets the soft synth to the same level, and evens out the Rev2's left and right. Now: soft synth "

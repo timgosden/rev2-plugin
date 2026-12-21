@@ -294,7 +294,9 @@ double Rev2Calibrator::estimateMinutes()
 }
 
 //==============================================================================
-// The extra run: short, aimed at what the full run left as guesses (21 Dec 2026).
+// The extra run, round 2 (21 Dec 2026, afternoon): aimed at what the scorecard showed was
+// furthest off after round 1. Round 1 (audio-rate mods, chorus, stack, unison) is recorded
+// in "2026-12-21 1354 extra" and is in the repository history.
 void Rev2Calibrator::buildExtraSteps()
 {
     using Set = std::vector<std::pair<juce::String, int>>;
@@ -307,75 +309,48 @@ void Rev2Calibrator::buildExtraSteps()
         steps.push_back (std::move (s));
     };
     auto withExtra = [] (Set a, const Set& b) { a.insert (a.end(), b.begin(), b.end()); return a; };
-
-    // 1. Audio-rate mod sources. Mod amounts are stored with 127 as zero, so 127 + n is +n.
-    //    Pitch: one triangle oscillator heard, the mod on that oscillator's frequency, read from
-    //    the sidebands. Cutoff: a saw through a half-open filter, read from the spectrum.
-    const int amounts[] = { 0, 8, 16, 32, 64, 107, 127 };
-    const Set heardOsc1 { { "osc1shape", 3 }, { "osc2shape", 0 }, { "mix", 0 }, { "cutoff", 164 } };
-    const Set heardOsc2 { { "osc1shape", 0 }, { "osc2shape", 3 }, { "mix", 127 }, { "cutoff", 164 } };
-    const Set sawFilter { { "osc1shape", 1 }, { "cutoff", 70 }, { "reso", 40 }, { "keyamt", 64 } };
-    struct Route { const char* name; int src, dest; const Set* patch; };
-    const Route routes[] = { { "audio-to-osc2", 22, 2, &heardOsc2 }, { "audio-to-osc1", 22, 1, &heardOsc1 }, { "audio-to-cutoff", 22, 10, &sawFilter },
-                             { "noise-to-osc1", 20, 1, &heardOsc1 }, { "noise-to-cutoff", 20, 10, &sawFilter } };
-    for (auto& r : routes)
-        for (int a : amounts)
-            add ("mod-audio", r.name, withExtra (*r.patch, { { "mod1src", r.src }, { "mod1amt", 127 + a }, { "mod1dest", r.dest } }), 60, 1.2f);
-    // Audio Out with both oscillators playing, as in Sitcom Piano (osc 2 an octave up, mixed in).
-    for (int a : amounts)
-        add ("mod-audio", "audio-to-osc2-mixed", { { "osc1shape", 3 }, { "osc2shape", 3 }, { "osc2freq", 36 }, { "mix", 46 }, { "cutoff", 120 },
-                                                   { "mod1src", 22 }, { "mod1amt", 127 + a }, { "mod1dest", 2 } }, 60, 1.2f);
-    // Filter audio mod from osc 1 into the filter only, as the Prophet '08 guide suggests.
-    for (int am : { 0, 16, 32, 64, 96, 127 })
-        add ("mod-audio", "filter-audio-mod", { { "osc1shape", 3 }, { "osc2shape", 0 }, { "mix", 127 }, { "cutoff", 80 }, { "audiomod", am } }, 60, 1.2f);
-
-    // 2. Chorus heard wet only, so the rate and depth show without the dry signal in the way.
-    const Set tri { { "osc1shape", 3 } };
-    const Set noise { { "osc1shape", 0 }, { "noise", 127 } };
-    auto chorus = [] (int mix, int p1, int p2) { return Set { { "fxon", 1 }, { "fxtype", 4 }, { "fxmix", mix }, { "fxp1", p1 }, { "fxp2", p2 } }; };
-    for (int r : { 0, 32, 64, 96, 128, 160, 192, 224, 255 })
+    auto silent = [] (const juce::String& layer)
     {
-        const float len = juce::jlimit (3.0f, 12.0f, 3.0f / (0.16f * std::pow (200.0f, (float) r / 255.0f)));
-        add ("fx-chorus-wet", "rate", withExtra (tri, chorus (127, r, 127)), 72, len);
-    }
-    for (int d : { 0, 32, 64, 96, 127 })
-    {
-        add ("fx-chorus-wet", "depth", withExtra (tri, chorus (127, 110, d)), 72, 4.0f);
-        add ("fx-chorus-wet", "depth-noise", withExtra (noise, chorus (127, 110, d)), 60, 3.0f);
-    }
+        return Set { { layer + "osc1shape", 0 }, { layer + "osc2shape", 0 }, { layer + "noise", 0 }, { layer + "sub", 0 } };
+    };
 
-    // 3. Stacked layers. Layer A and B each a saw, one or both silenced, and a chord to show
-    //    how the voices are shared out (the Prophet '08 guide: A on voices 1-4, B on 5-8).
-    const Set stack { { "layermode", 1 }, { "osc1shape", 1 }, { "cutoff", 120 } };
-    auto muted = [] (const char* layer) { return Set { { juce::String (layer) + "osc1shape", 0 } }; };
-    add ("stack", "a-only", withExtra (stack, muted ("b:")), 48, 1.5f);
-    add ("stack", "b-only", withExtra (stack, muted ("a:")), 48, 1.5f);
-    add ("stack", "both", stack, 48, 1.5f);
-    add ("stack", "b-spread", withExtra (withExtra (stack, muted ("a:")), { { "b:spread", 127 } }), 48, 1.5f, 0.3f, { 52, 55, 59 });
-    add ("stack", "a-spread", withExtra (withExtra (stack, muted ("b:")), { { "a:spread", 127 } }), 48, 1.5f, 0.3f, { 52, 55, 59 });
-    for (int n : { 1, 2, 3, 4, 5, 6 })
-    {
-        std::vector<int> chord;
-        for (int i = 1; i < n; ++i) chord.push_back (48 + i * 5);
-        add ("stack", "voices-" + juce::String (n), withExtra (stack, { { "b:osc1shape", 3 }, { "b:osc1freq", 36 } }), 48, 1.5f, 0.3f, chord);
-    }
-    add ("stack", "fx-per-layer", withExtra (withExtra (stack, muted ("a:")),
-                                             { { "b:fxon", 1 }, { "b:fxtype", 4 }, { "b:fxmix", 127 }, { "b:fxp1", 110 }, { "b:fxp2", 127 } }), 72, 3.0f);
+    // 1. The grabbed patch (Sitcom Piano) taken apart: each layer alone, with and without its
+    //    effect, without the first mod slot (Audio Out to Osc 2 there), and without audio mod.
+    struct Part { const char* name; Set set; };
+    const Part parts[] = {
+        { "whole",           {} },
+        { "a-only",          silent ("b:") },
+        { "b-only",          silent ("a:") },
+        { "a-only-no-fx",    withExtra (silent ("b:"), { { "a:fxon", 0 } }) },
+        { "b-only-no-fx",    withExtra (silent ("a:"), { { "b:fxon", 0 } }) },
+        { "a-only-no-mod1",  withExtra (silent ("b:"), { { "a:mod1amt", 127 }, { "a:fxon", 0 } }) },
+        { "a-only-no-am",    withExtra (silent ("b:"), { { "a:audiomod", 0 }, { "a:fxon", 0 } }) },
+        { "b-only-no-am",    withExtra (silent ("a:"), { { "b:audiomod", 0 }, { "b:fxon", 0 } }) },
+        { "no-fx",           { { "a:fxon", 0 }, { "b:fxon", 0 } } },
+    };
+    for (auto& part : parts)
+        for (int note : { 48, 60, 72 })
+            add ("own-parts", part.name, part.set, note, 3.0f, 1.5f, {}, true);
 
-    // 4. Unison voice count: 1 to 8 voices, a little detune so each voice can be counted.
-    for (int voices = 0; voices <= 7; ++voices)
-        add ("unison", "voices", { { "unison", 1 }, { "unisonmode", voices }, { "unisondetune", 6 }, { "osc1shape", 3 } }, 48, 3.0f);
+    // 2. A nearly closed filter opened by key tracking and resonance, as Sitcom Piano uses it.
+    for (int poles = 0; poles <= 1; ++poles)
+        for (int cutoff : { 10, 19, 26, 40 })
+            for (int key : { 61, 127 })
+                for (int note : { 48, 72 })
+                    add ("filter-low", "keytrack", { { "osc1shape", 1 }, { "poles", poles }, { "cutoff", cutoff }, { "keyamt", key },
+                                                     { "reso", poles == 1 ? 45 : 90 } }, note, 1.0f);
 
-    // 5. The patch that was grabbed when the run started, with known notes, for a direct A/B.
-    for (int note : { 36, 48, 60, 72, 84 })
-        add ("own-patch", "note", {}, note, 4.0f, 2.5f, {}, true);
-    add ("own-patch", "chord", {}, 48, 6.0f, 3.0f, { 55, 60, 64 }, true);
-    add ("own-patch", "chord-high", {}, 72, 6.0f, 3.0f, { 76, 79, 83 }, true);
-    for (int vel : { 30, 70, 127 })
-    {
-        add ("own-patch", "velocity", {}, 60, 2.0f, 1.5f, {}, true);
-        steps.back().velocity = vel;
-    }
+    // 3. Filter audio mod from a triangle into that nearly closed filter.
+    for (int cutoff : { 19, 26 })
+        for (int am : { 0, 30, 61, 90, 127 })
+            for (int note : { 48, 72 })
+                add ("filter-low", "audiomod", { { "osc1shape", 3 }, { "cutoff", cutoff }, { "keyamt", 61 }, { "reso", 45 }, { "audiomod", am } },
+                     note, 1.0f);
+
+    // 4. Shape mod in fine steps for the two shapes that fit worst (Saw/Tri and Triangle).
+    for (int shape : { 2, 3 })
+        for (int sm : { 0, 5, 10, 15, 20, 25, 30, 40, 50, 60, 70, 80, 90, 95, 99 })
+            add ("shapes", "shapemod", { { "osc1shape", shape }, { "osc1shapemod", sm }, { "osc1freq", 36 } }, 60, 0.6f, 0.15f);
 }
 
 juce::MemoryBlock Rev2Calibrator::plainProgram (const juce::MemoryBlock& from)
@@ -406,7 +381,7 @@ juce::String Rev2Calibrator::start (const juce::MemoryBlock& baseProgram, double
     extraRun = extra;
     steps.clear();
     if (extra) buildExtraSteps(); else buildSteps();
-    const juce::String runName = extra ? "extra" : "full";
+    const juce::String runName = extra ? "extra2" : "full";
     if (! link.isOutputOpen())
         return "Calibration needs the Rev2 connected.";
     if ((int) baseProgram.getSize() < Rev2Params::dataSize)
@@ -486,7 +461,7 @@ juce::String Rev2Calibrator::start (const juce::MemoryBlock& baseProgram, double
     }
 
     folder = resumeFolder != juce::File() ? resumeFolder
-                                          : root.getChildFile (juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H%M") + (extra ? " extra" : ""));
+                                          : root.getChildFile (juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H%M") + (extra ? " extra2" : ""));
     if (! folder.createDirectory())
         return "Couldn't create " + folder.getFullPathName();
 
@@ -758,7 +733,7 @@ void Rev2Calibrator::writeManifest (bool complete)
     root->setProperty ("sampleRate", rate);
     root->setProperty ("complete", complete || topUp);
     root->setProperty ("stepsPlanned", (int) steps.size());
-    root->setProperty ("run", extraRun ? "extra" : "full");
+    root->setProperty ("run", extraRun ? "extra2" : "full");
     root->setProperty ("settleSeconds", settleSeconds);
     auto* b = new juce::DynamicObject();
     for (auto& d : Rev2Params::all())
