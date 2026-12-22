@@ -28,8 +28,33 @@ namespace
     constexpr float attackTauScale = 1.1f, releaseTauScale = 2.0f, envOvershoot = 0.02f;
     // The filter envelope measured about 9% slower than the amp envelope, at every setting.
     constexpr float filterEnvTimeScale = 1.09f;
-    // The delay stage, in seconds (a step of about 4 ms up to 48, then much longer).
-    constexpr float envDelay[] = { 0.0f, 0.071f, 0.133f, 0.200f, 0.601f, 1.316f, 2.594f, 3.871f, 5.988f };
+    // The filter envelope's decay, read period by period off the self-oscillating filter (the
+    // first CALIBRATE run again, and the velocity test of 22 December): a plain exponential all
+    // the way down, with no 2% undershoot and no stop - the cutoff keeps gliding towards the
+    // knob. Time constants of 7.75, 31, 59.5 and 135 ms at 16, 32, 48 and 64, and 111 ms at 59
+    // (BoiteMusique's setting), where the amp table times 1.09 with the undershoot behaved
+    // like 98 ms and had the filter shut 2 to 4 dB too far for the whole body of the note.
+    // The amp envelope keeps its undershoot: that one is read from level, through a VCA that
+    // closes a little before its control voltage reaches zero. From 80 up this is the amp
+    // table times 1.09 (not measured separately). The release is twice the decay (62 ms at 32).
+    constexpr float filterEnvTau[] = { 0.00045f, 0.00775f, 0.031f, 0.0595f, 0.135f, 0.219f, 0.430f, 1.384f, 5.18f };
+    // The delay stage, in seconds (a step of about 4 ms up to 48, then much longer). 16 was
+    // 71 ms from single notes; two layers of BoiteMusique against each other over 36 notes
+    // give 68.3 (the Rev2 starts each note up to 4 ms late, which the single notes could not
+    // tell from the delay).
+    constexpr float envDelay[] = { 0.0f, 0.0683f, 0.133f, 0.200f, 0.601f, 1.316f, 2.594f, 3.871f, 5.988f };
+    // Up to 48 the delay is a count of fixed steps (4.27, 4.16 and 4.17 ms a step at 16, 32 and
+    // 48), so it is a straight line between the measured points there, not the curve the
+    // other tables use: Sitcom Piano's pad has Delay 25 on its amp envelope, which is 105 ms
+    // on the line and 99 on the curve, and Tim's first passage (notes of about 100 ms, where
+    // the pad must not speak) tells the two apart.
+    inline float delayTime (float knob)
+    {
+        if (knob >= 48.0f)
+            return knobTable (envDelay, knob);
+        const int i = knob > 32.0f ? 2 : knob > 16.0f ? 1 : 0;
+        return envDelay[i] + (envDelay[i + 1] - envDelay[i]) * (juce::jmax (0.0f, knob) - 16.0f * (float) i) / 16.0f;
+    }
     // LFO rate below 90 (Hz), measured as tremolo; from 90 up it steps in semitones.
     inline float lfoHz (int rate)
     {
@@ -396,13 +421,17 @@ static float modKnob (int knob, float add) { return juce::jlimit (0.0f, 127.0f, 
 // Measured on the amp envelope: sustain follows the knob to the power 1.15 (32 is -14 dB).
 static float sustainLevel (int knob) { return std::pow ((float) knob / 127.0f, 1.15f); }
 
-float Rev2Engine::EnvState::advance (const Env& e, float dt, bool repeat, float timeScale)
+float Rev2Engine::EnvState::advance (const Env& e, float dt, bool repeat, float timeScale, bool plain)
 {
     switch (stage)
     {
         case delay:
             time += dt;
-            if (e.delay == 0 || time >= knobTable (envDelay, (float) e.delay) * timeScale)
+            // The filter envelope's delay keeps the same 1.09 stretch as its times. Tried without
+            // it on 22 Dec (BoiteMusique's amp delay is the only one measured directly): Tim's
+            // first Sitcom Piano passage got 1 dB rms worse from 3.2 kHz up, through the pad
+            // layer's Delay 27, so the stretch stays until that delay is measured on its own.
+            if (e.delay == 0 || time >= delayTime ((float) e.delay) * timeScale)
                 stage = attack;
             break;
         case attack:
@@ -415,6 +444,15 @@ float Rev2Engine::EnvState::advance (const Env& e, float dt, bool repeat, float 
         case decay:
         {
             const float target = sustainLevel (e.sustain);
+            if (plain)
+            {
+                // the filter envelope and Envelope 3: a plain exponential that never arrives
+                const float tau = knobTable (filterEnvTau, modKnob (e.decay, knobAdd[1]));
+                level += (target - level) * (1.0f - std::exp (-dt / tau));
+                if (repeat && level <= target + 0.003f)
+                    stage = attack;
+                break;
+            }
             const float tau = knobTable (envTau, modKnob (e.decay, knobAdd[1])) * timeScale;
             level += (target - envOvershoot - level) * (1.0f - std::exp (-dt / tau));
             if (level <= target)
@@ -430,6 +468,13 @@ float Rev2Engine::EnvState::advance (const Env& e, float dt, bool repeat, float 
             break;
         case release:
         {
+            if (plain)
+            {
+                const float tau = knobTable (filterEnvTau, modKnob (e.release, knobAdd[2])) * releaseTauScale;
+                level -= level * (1.0f - std::exp (-dt / tau));
+                if (level <= 1.0e-5f) { level = 0.0f; stage = off; }
+                break;
+            }
             const float tau = knobTable (envTau, modKnob (e.release, knobAdd[2])) * releaseTauScale * timeScale;
             level += (-envOvershoot - level) * (1.0f - std::exp (-dt / tau));
             if (level <= 0.0f) { level = 0.0f; stage = off; }
@@ -530,11 +575,6 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
     const bool cold = ! v.warm;
     v.warm = true;
     v.fenv.noteOn();  v.aenv.noteOn();  v.env3.noteOn();
-    // A key press nudges the filter, which is enough to start it self-oscillating when nothing is
-    // fed into it. No noise is added to the signal.
-    // (On the synth the filter runs all the time, so when it self-oscillates it is already
-    // going at full level before the note; start it there.)
-    v.s[0] += v.k > 4.0f ? 0.3f : 0.002f;
     for (int i = 0; i < 4; ++i)
         if (l.lfo[i].keySync)
             v.lfoPhase[i] = 0.0f;
@@ -542,6 +582,25 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
             v.lfoPhase[i] = random.nextFloat();
     updateVoice (v);
     v.g = v.gTarget;
+    // A key press nudges the filter, which is enough to start it self-oscillating when nothing is
+    // fed into it. No noise is added to the signal.
+    // On the synth the filter runs all the time, so when it self-oscillates it is already going
+    // at full level when the VCA opens (BoiteMusique's ping layer, 22 Dec: full level within
+    // 1 to 2 ms of the amp envelope starting, at every pitch and velocity). So the nudge is
+    // decided from this note's resonance, after updateVoice has worked it out, and a filter
+    // that is still ringing from the last note is left alone: the Rev2 shows no jump there.
+    {
+        const float ringing = std::abs (v.s[0]) + std::abs (v.s[1]) + std::abs (v.s[2]) + std::abs (v.s[3]);
+        if (v.k <= 4.0f)
+            v.s[0] += 0.002f;
+        else if (ringing < 0.05f)
+        {
+            // Start close to the steady ring: each stage a little smaller and an eighth of a
+            // cycle later than the one before, as a four-pole ladder rings at its corner.
+            const float amp = 0.6f;   // fitted: within 1 dB of the Rev2 from the first millisecond
+            v.s[0] += amp;  v.s[1] += 0.5f * amp;  v.s[3] -= 0.25f * amp;
+        }
+    }
     if (cold)
     {
         // A voice that has not sounded since the patch loaded: let its oscillators and filter
@@ -964,9 +1023,11 @@ void Rev2Engine::updateVoice (Voice& v)
     const auto& l = layers[v.layer];
     const float dt = (float) tick / (float) sr;
 
-    const float fenv = v.fenv.advance (l.fenv, dt, false, filterEnvTimeScale);
+    const float fenv = v.fenv.advance (l.fenv, dt, false, filterEnvTimeScale, true);
     const float aenv = v.aenv.advance (l.aenv, dt, false);
-    const float env3 = v.env3.advance (l.env3, dt, l.env3Repeat);
+    // Envelope 3 comes from the same generator as the filter envelope, so it gets the same
+    // decay law (not measured on its own; BoiteMusique's attack click fits better with it).
+    const float env3 = v.env3.advance (l.env3, dt, l.env3Repeat, filterEnvTimeScale, true);
     if (v.aenv.stage == EnvState::off)
     {
         v.gainTarget = 0.0f;
@@ -1246,7 +1307,10 @@ void Rev2Engine::updateVoice (Voice& v)
         // Amount 0): velocity 50 lifts the cutoff 2.2 to 2.7 semitones and 110 lifts it 3.3,
         // where the square law used until v0.6.17 gave 0.3 to 1.0 and 1.9 to 2.7. (The first
         // CALIBRATE reading that suggested a square law was beyond what that test could measure.)
-        const float velCurve = v.velocity;
+        // Its reach is 0.965 of the knob's: with the filter ringing (plain patch, 22 Dec round 6)
+        // the Rev2's pitch sits 0.3 to 1.3 semitones under a full-reach line at Env Velocity 36
+        // and up to 3.7 at 127.
+        const float velCurve = v.velocity * 0.965f;
         const float envAmt = juce::jlimit (-1.0f, 1.0f, (float) l.fenv.amount / 127.0f + sum.fenvAmt
                                                          + (float) l.fenv.velocity / 127.0f * velCurve);
         // Measured on Tim's Rev2 from the self-oscillating filter (CALIBRATE, December 2026):
@@ -1282,7 +1346,12 @@ void Rev2Engine::updateVoice (Voice& v)
             // (0.9 dB out becomes 1.7), and Tim's passage too. So the resonance seems to change
             // with cutoff, and this stays until that is measured at low cutoffs.
             const float k = 4.6f * (1.0f - std::exp (-reso * 127.0f / 40.0f));
-            v.k = k + 3.0f * juce::jmax (0.0f, k - 4.0f);   // firmly past the threshold once it is crossed
+            // Past the threshold the ring grows slowly at first and then fast: BoiteMusique's ping
+            // layer (resonance 96) rings 4 to 5 dB quieter on the Rev2 than a plain patch at 127.
+            // A straight line from the threshold (3 x the excess, until 22 Dec) had it 1.6 dB
+            // too loud at 96; a cube through the same level at 127 fits both within 0.5 dB.
+            const float past = juce::jmax (0.0f, k - 4.0f);
+            v.k = k + 18.0f * past * past * past;
             v.leak = 0.013f;
         }
         else

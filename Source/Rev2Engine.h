@@ -85,7 +85,7 @@ private:
         float knobAdd[3] = {};                 // modulation of attack, decay and release, in knob steps
         void noteOn()  { stage = delay; time = 0.0f; }
         void noteOff() { if (stage != off) stage = release; }
-        float advance (const Env&, float dt, bool repeat, float timeScale = 1.0f);
+        float advance (const Env&, float dt, bool repeat, float timeScale = 1.0f, bool plain = false);
     };
 
     struct Voice

@@ -803,8 +803,9 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
         measureButton.setBounds (row2.removeFromLeft (w).withSizeKeepingCentre (w - 8, 24));
         meterArea = row2.withSizeKeepingCentre (10, 46);
         fromRev2Area = inner.removeFromTop (30);
-        bankButton.setBounds (inner.removeFromBottom (30).removeFromLeft (150).reduced (0, 2));
-        inner.removeFromBottom (4);
+        // BANK TEST is off the panel since v0.6.26 (Tim, 22 Dec: the full play-through is
+        // recorded). The run and its button's wiring stay, so a later engine can be checked
+        // against the same patches: add bankButton back here and to the list below.
         extraButton.setBounds (inner.removeFromBottom (30).removeFromLeft (150).reduced (0, 2));
         inner.removeFromBottom (4);
         calibrateButton.setBounds (inner.removeFromBottom (30).removeFromLeft (150).reduced (0, 2));
@@ -812,7 +813,7 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
         matchButton.setBounds (inner.removeFromBottom (30).removeFromLeft (150).reduced (0, 2));
 
         for (juce::Component* c : std::initializer_list<juce::Component*> { &outPort, &inPort, &channelBox, &audioBox, &soundBox, &playLed, &followLed,
-                                                                            &sendOnLoadLed, &latencyKnob, &measureButton, &calibrateButton, &extraButton, &bankButton, &matchButton })
+                                                                            &sendOnLoadLed, &latencyKnob, &measureButton, &calibrateButton, &extraButton, &matchButton })
             o->addAndMakeVisible (c);
     }
 
@@ -1329,11 +1330,6 @@ void Rev2Panel::paintSetup (juce::Graphics& g, juce::Rectangle<int>)
                                     + " minutes of test sounds on the Rev2 and records them, to tune the soft synth.");
     beside (extraButton, 1, "Plays about " + juce::String (juce::roundToInt (Rev2Calibrator::extraMinutes()))
                                 + " minute of velocity and filter tests. It loads its own patches (BoiteMusique from your presets), so just press it.");
-    {
-        const int n = processor.bankTestCount();
-        beside (bankButton, 2, "Plays a chord and an arpeggio on the " + juce::String (n) + " patches in the browser's list now, effects off: about "
-                                   + juce::String (juce::jmax (1, juce::roundToInt (Rev2Calibrator::bankMinutes (n)))) + " min. Pick the list in PRESETS first.");
-    }
     g.setColour (dimLegend.brighter (0.2f));
     g.drawFittedText ("Plays one note on the Rev2 and sets the soft synth to the same level, and evens out the Rev2's left and right. Now: soft synth "
                           + juce::String (processor.getSoftTrimDb(), 1) + " dB, balance " + juce::String (processor.getBalanceDb(), 1) + " dB.",
