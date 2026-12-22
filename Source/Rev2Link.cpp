@@ -65,6 +65,12 @@ void Rev2Link::openPorts (const juce::String& wantedOut, const juce::String& wan
             output->sendMessageNow (juce::MidiMessage::controllerEvent (ch, 98, 4104 & 0x7F));
             output->sendMessageNow (juce::MidiMessage::controllerEvent (ch, 6, 0));
             output->sendMessageNow (juce::MidiMessage::controllerEvent (ch, 38, 1));
+            // Knob moves on the synth reach the plugin as NRPN only if "MIDI Param Send"
+            // is NRPN (global NRPN 4101 = 0), so the plugin can follow the hardware live.
+            output->sendMessageNow (juce::MidiMessage::controllerEvent (ch, 99, 4101 >> 7));
+            output->sendMessageNow (juce::MidiMessage::controllerEvent (ch, 98, 4101 & 0x7F));
+            output->sendMessageNow (juce::MidiMessage::controllerEvent (ch, 6, 0));
+            output->sendMessageNow (juce::MidiMessage::controllerEvent (ch, 38, 0));
         }
     }
 
@@ -118,7 +124,49 @@ void Rev2Link::sendEditBuffer (const juce::MemoryBlock& dump)
 void Rev2Link::sendSysEx (const juce::MemoryBlock& bytes)
 {
     if (output != nullptr && ! bytes.isEmpty())
+    {
+        quietUntilMs = juce::Time::getMillisecondCounter() + 600;
         output->sendMessageNow (juce::MidiMessage::createSysExMessage (bytes.getData(), (int) bytes.getSize()));
+    }
+}
+
+void Rev2Link::noteReceived (int kind, int a, int b, int followed)
+{
+    lastKind = kind; lastA = a; lastB = b; lastFollowed = followed;
+    lastReceivedMs = juce::Time::getMillisecondCounter();
+    ++receivedCount;
+}
+
+juce::String Rev2Link::describeLastReceived() const
+{
+    if (input == nullptr)
+        return "FROM REV2: no MIDI in open. Pick the Rev2 under MIDI IN.";
+    const int kind = lastKind.load();
+    if (kind == 0 && clockCount.load() > 0)
+        return "FROM REV2: only MIDI clock so far. Turn a knob; if this stays, on the synth check GLOBAL > MIDI Out Select (USB or MIDI+USB) and MIDI Param Send (NRPN).";
+    if (kind == 0)
+        return "FROM REV2: nothing yet. Turn a knob on the synth. If this never changes, on the synth check GLOBAL > MIDI Out Select (USB or MIDI+USB) and MIDI Param Send (NRPN).";
+    juce::String what;
+    switch (kind)
+    {
+        case 1:  what = "NRPN " + juce::String (lastA.load()) + " = " + juce::String (lastB.load()); break;
+        case 2:  what = "CC " + juce::String (lastA.load()) + " = " + juce::String (lastB.load())
+                        + (lastA.load() < 96 ? " (knobs are sending CC: set GLOBAL > MIDI Param Send to NRPN)" : ""); break;
+        case 3:  what = "program change " + juce::String (lastA.load() + 1); break;
+        case 4:  what = "SysEx, " + juce::String (lastA.load()) + " bytes"; break;
+        default: what = "note " + juce::String (lastA.load()); break;
+    }
+    const auto ago = (juce::Time::getMillisecondCounter() - lastReceivedMs.load()) / 1000.0;
+    juce::String result = "FROM REV2: " + what + ", " + juce::String (ago, 1) + " s ago, " + juce::String (receivedCount.load()) + " messages";
+    if (kind <= 3)
+        result << (lastFollowed.load() == 1 ? ". Followed." : ". Not followed (FOLLOW off, another Rev2 Link track is following, or a test is running).");
+    return result;
+}
+
+bool Rev2Link::following() const
+{
+    return followHardware && (! mayFollow || mayFollow())
+        && (int) (juce::Time::getMillisecondCounter() - quietUntilMs.load()) >= 0;
 }
 
 void Rev2Link::sendBlock (const juce::MidiBuffer& buffer, double sampleRate)
@@ -149,10 +197,17 @@ void Rev2Link::requestProgram (int bank, int program)
 // MIDI input thread.
 void Rev2Link::handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& m)
 {
+    if (m.isMidiClock() || m.isActiveSense())
+    {
+        ++clockCount;
+        return;
+    }
+
     if (m.isSysEx())
     {
         auto* d = m.getSysExData();
         const int n = m.getSysExDataSize();
+        noteReceived (4, n, 0, 0);
 
         if (Rev2Patch::isProgramDump (d, n) && awaitingProgram.exchange (false))
         {
@@ -185,8 +240,55 @@ void Rev2Link::handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMess
     }
 
     // Knob turns arrive as NRPN (CC 99/98/6/38) or CCs; program changes when a new sound is picked.
-    if (followHardware && (m.isController() || m.isProgramChange()))
-        hardwareChanged = true;
+    // Playing controls (wheels, pedals, sustain, all notes off) are not patch changes.
+    if (m.isController())
+    {
+        const int cc = m.getControllerNumber(), v = m.getControllerValue();
+        if (cc == 1 || cc == 2 || cc == 4 || cc == 11 || (cc >= 64 && cc <= 67) || cc >= 120)
+        {
+            noteReceived (2, cc, v, 0);
+            return;
+        }
+        const bool follow = following();
+
+        if (cc == 99 || cc == 98 || cc == 6)
+        {
+            if (cc == 99) nrpnMsb = v;
+            if (cc == 98) nrpnLsb = v;
+            if (cc == 6)  valueMsb = v;
+            if (follow)
+                hardwareChanged = true;
+            return;
+        }
+        const bool isNrpn = cc == 38 && nrpnMsb >= 0 && nrpnLsb >= 0;
+        const int nrpn = (nrpnMsb << 7) | nrpnLsb, value = (valueMsb << 7) | v;
+        if (isNrpn)
+            noteReceived (1, nrpn, value, follow ? 1 : 0);
+        else
+            noteReceived (2, cc, v, follow ? 1 : 0);
+        if (! follow)
+            return;
+        if (isNrpn)
+        {
+            juce::MessageManager::callAsync ([weak = juce::WeakReference<Rev2Link> (this), nrpn, value]
+            {
+                if (auto* self = weak.get())
+                    if (self->onHardwareParam && self->following())
+                        self->onHardwareParam (nrpn, value);
+            });
+        }
+        hardwareChanged = true;   // read the whole patch back once the knobs settle
+        return;
+    }
+    if (m.isProgramChange())
+    {
+        const bool follow = following();
+        noteReceived (3, m.getProgramChangeNumber(), 0, follow ? 1 : 0);
+        if (follow)
+            hardwareChanged = true;
+    }
+    else if (m.isNoteOn())
+        noteReceived (5, m.getNoteNumber(), 0, 0);
 }
 
 // Notices the Rev2 being switched on, plugged in or unplugged, so the plugin moves between
@@ -238,10 +340,10 @@ void Rev2Link::timerCallback()
     // Grab again once the knobs have been still for 400 ms.
     if (hardwareChanged.exchange (false))
         lastHardwareMs = now;
-    else if (lastHardwareMs != 0 && now - lastHardwareMs > 400)
+    else if (lastHardwareMs != 0 && now - lastHardwareMs > 300)
     {
         lastHardwareMs = 0;
-        if (followHardware && output != nullptr && input != nullptr && ! awaitingDump)
+        if (following() && output != nullptr && input != nullptr && ! awaitingDump)
             requestEditBuffer();
     }
 

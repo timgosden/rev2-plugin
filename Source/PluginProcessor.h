@@ -87,6 +87,9 @@ public:
     void setBrowseFilter (const PresetTags::Filter& f) { browseFilter = f; }
     std::vector<int> filteredPresets() const;      // indices matching the filter
     void loadRandomPreset();                       // from the filtered list
+    juce::Result savePresetAs (const juce::String& name, int type);   // into Saved, under a new name
+    void browserRemember();                        // the sound as the browser opens
+    void browserRestore();                         // CANCEL: back to that sound
     juce::Result saveCurrentToFolder();
 
     // Ports and options (message thread)
@@ -146,9 +149,14 @@ public:
     float getBalanceDb() const  { return balanceDb.load(); }
     std::atomic<float> inputLevel { 0.0f };
 
+    // A knob or switch moved on the Rev2 itself (public for the tests).
+    void hardwareParamMoved (int nrpn, int value);
 
 private:
-    void updateFollow() { link.followHardware = follow && editorOpen; }
+    void updateFollow() { link.followHardware = follow.load(); if (editorOpen) activeInstance = this; }
+    // The Rev2 Link that last had its window open or played the Rev2 is the one that follows
+    // the synth, so two tracks with two patches don't both copy whatever the synth is doing.
+    static std::atomic<Rev2LinkProcessor*> activeInstance;
     std::atomic<bool> follow { true }, editorOpen { false };
     void handleAsyncUpdate() override;
     void timerCallback() override;
@@ -187,6 +195,8 @@ private:
     int currentPreset = -1;
     PresetTags::Store tags;
     PresetTags::Filter browseFilter;
+    juce::MemoryBlock rememberedProgram;
+    juce::String rememberedKey;
     bool presetsScanned = false;
     juce::String calibrationNote;
     int calibrationNoteRun = -1;

@@ -258,49 +258,35 @@ public:
 };
 
 //==============================================================================
-// Preset list: every program found in the chosen folder and its subfolders. Click or
-// arrow keys to audition. Filter by sound type, bank, favourites or words; the panel's
-// < > buttons then step through the same list. Right-click a preset to set its type.
+// The preset library, over the whole panel (see PresetTags.h). It closes with its own
+// buttons, Esc, Return or a double-click, never by clicking beside it.
 class PresetBrowser : public Overlay
 {
 public:
     explicit PresetBrowser (Rev2Panel& p)
-        : Overlay (p, "PRESETS", juce::Rectangle<int> (780, 650).withCentre ({ Rev2Panel::panelWidth / 2, Rev2Panel::panelHeight / 2 })),
+        : Overlay (p, {}, juce::Rectangle<int> (Rev2Panel::panelWidth - 80, Rev2Panel::panelHeight - 50).withCentre ({ Rev2Panel::panelWidth / 2, Rev2Panel::panelHeight / 2 })),
           browser (p.processor, { lcdText, dimLegend, led.withAlpha (0.85f), frame, lcdBack }, [] (float size) { return Rev2Look::legendFont (size); })
     {
-        auto inner = box.reduced (16).withTrimmedTop (22);
-        auto top = inner.removeFromTop (26);
-        folderButton.setBounds (top.removeFromLeft (120));
-        top.removeFromLeft (8);
-        rescanButton.setBounds (top.removeFromLeft (80));
-        top.removeFromLeft (8);
-        copyButton.setBounds (top.removeFromLeft (130));
-        saveButton.setBounds (top.removeFromRight (120));
-        inner.removeFromTop (8);
-        browser.setBounds (inner);
-
-        folderButton.onClick = [this] { chooseFolder(); };
-        rescanButton.onClick = [this] { panel.processor.rescanPresets(); };
-        copyButton.onClick = [this] { panel.processor.toggleCopyFromSynth(); };
-        saveButton.onClick = [this]
-        {
-            const auto result = panel.processor.saveCurrentToFolder();
-            if (result.failed())
-                panel.showValue ("Save", result.getErrorMessage());
+        browser.setBounds (box.reduced (16, 14));
+        browser.onClose = [this] { panel.closeOverlays(); };
+        browser.onError = [this] (const juce::String& message) { panel.showValue ("Save", message); };
+        browser.menuItems = {
+            { "Choose the preset folder...", [this] { chooseFolder(); } },
+            { panel.processor.isCopyingFromSynth() ? "Stop copying from the Rev2" : "Copy every program from the Rev2", [this] { panel.processor.toggleCopyFromSynth(); } },
         };
-
-        for (juce::Component* c : std::initializer_list<juce::Component*> { &folderButton, &rescanButton, &copyButton, &saveButton, &browser })
-            addAndMakeVisible (c);
+        addAndMakeVisible (browser);
 
         // Look again every time it opens, so banks added since (like From Diva) show up.
         panel.processor.rescanPresets();
         rebuild();
     }
 
+    void mouseDown (const juce::MouseEvent&) override {}
+
     void rebuild()
     {
         const auto folder = panel.processor.getPresetFolder();
-        browser.setFolderText (folder.isDirectory() ? folder.getFullPathName() : "Choose a folder containing .syx preset files");
+        browser.setFolderText (folder.isDirectory() ? folder.getFullPathName() : "Choose a folder containing .syx preset files (MENU)");
         browser.rebuild();
     }
 
@@ -319,7 +305,6 @@ private:
                               });
     }
 
-    juce::TextButton folderButton { "CHOOSE FOLDER" }, rescanButton { "RESCAN" }, copyButton { "COPY FROM SYNTH" }, saveButton { "SAVE CURRENT" };
     PresetTags::Browser<Rev2LinkProcessor> browser;
     std::unique_ptr<juce::FileChooser> chooser;
 };
@@ -648,6 +633,7 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
         latencyKnob.setBounds (row2.removeFromLeft (w).withSizeKeepingCentre (48, 48));
         measureButton.setBounds (row2.removeFromLeft (w).withSizeKeepingCentre (w - 8, 24));
         meterArea = row2.withSizeKeepingCentre (10, 46);
+        fromRev2Area = inner.removeFromTop (30);
         bankButton.setBounds (inner.removeFromBottom (30).removeFromLeft (150).reduced (0, 2));
         inner.removeFromBottom (4);
         extraButton.setBounds (inner.removeFromBottom (30).removeFromLeft (150).reduced (0, 2));
@@ -1075,7 +1061,10 @@ void Rev2Panel::timerCallback()
         repaint (volumeLabel);
     }
     if (setupOverlay->isVisible())
+    {
         setupOverlay->repaint (meterArea.expanded (2));
+        setupOverlay->repaint (fromRev2Area);
+    }
     {
         using State = Rev2LinkProcessor::PrintState;
         const auto state = processor.getPrintState();
@@ -1112,6 +1101,8 @@ void Rev2Panel::paintSetup (juce::Graphics& g, juce::Rectangle<int>)
     below ("LATENCY " + juce::String (processor.getLatencyMs(), 1) + " MS", latencyKnob.getBounds(), y);
     below ("AUTO SET", measureButton.getBounds(), y);
     below ("INPUT", meterArea, y);
+    g.setColour (dimLegend.brighter (0.2f));
+    g.drawFittedText (processor.getLink().describeLastReceived(), fromRev2Area, juce::Justification::centredLeft, 2);
     // Beside each test button: what it does, or in red why the last press didn't start it.
     const auto beside = [this, &g] (const juce::Button& b, int run, const juce::String& text)
     {
@@ -1160,19 +1151,10 @@ void Rev2Panel::paint (juce::Graphics& g)
     for (auto side : { 0, panelWidth - cheek })
     {
         const auto r = juce::Rectangle<float> ((float) side, 0.0f, (float) cheek, (float) panelHeight);
-        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff5a3420), r.getX(), 0, juce::Colour (0xff3e2214), r.getRight(), 0, false));
-        g.fillRect (r);
-        juce::Random rng (side + 7);
-        for (int i = 0; i < 26; ++i)
-        {
-            const auto gx = r.getX() + rng.nextFloat() * r.getWidth();
-            juce::Path grain;
-            grain.startNewSubPath (gx, 0);
-            for (int yy = 0; yy <= panelHeight; yy += 40)
-                grain.lineTo (gx + std::sin ((float) yy * 0.01f + (float) i) * 1.5f, (float) yy);
-            g.setColour (juce::Colour (0xff2a160c).withAlpha (0.15f + rng.nextFloat() * 0.25f));
-            g.strokePath (grain, juce::PathStrokeType (0.6f + rng.nextFloat()));
-        }
+        // 4x the panel's own size, so it stays sharp when the window is enlarged on a Retina screen.
+        static const juce::Image woodL = Rev2Look::woodImage (cheek * 4, panelHeight * 4, 11);
+        static const juce::Image woodR = Rev2Look::woodImage (cheek * 4, panelHeight * 4, 23);
+        g.drawImage (side == 0 ? woodL : woodR, r, juce::RectanglePlacement::stretchToFit);
         g.setColour (juce::Colours::black.withAlpha (0.5f));
         g.drawVerticalLine (side == 0 ? cheek - 1 : side, 0.0f, (float) panelHeight);
     }
@@ -1257,12 +1239,13 @@ Rev2LinkEditor::Rev2LinkEditor (Rev2LinkProcessor& p)
     setResizeLimits (Rev2Panel::panelWidth / 2, Rev2Panel::panelHeight / 2,
                      Rev2Panel::panelWidth * 2, Rev2Panel::panelHeight * 2);
     getConstrainer()->setFixedAspectRatio ((double) Rev2Panel::panelWidth / Rev2Panel::panelHeight);
+    setLookAndFeel (&panel.getLookAndFeel());   // the resize grip, drawn to sit on the wood
     setSize (Rev2Panel::panelWidth * 9 / 10, Rev2Panel::panelHeight * 9 / 10);
 
     stopButtonsTakingKeys (*this);
 }
 
-Rev2LinkEditor::~Rev2LinkEditor() = default;
+Rev2LinkEditor::~Rev2LinkEditor() { setLookAndFeel (nullptr); }
 
 void Rev2LinkEditor::resized()
 {

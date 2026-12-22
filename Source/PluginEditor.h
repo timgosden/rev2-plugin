@@ -73,7 +73,7 @@ private:
     juce::ToggleButton layerA { "A" }, layerB { "B" };
     juce::Slider latencyKnob, volumeKnob, noiseKnob;
     juce::Rectangle<int> volumeLabel, noiseLabel;
-    juce::Rectangle<int> meterArea;
+    juce::Rectangle<int> meterArea, fromRev2Area;
     juce::OwnedArray<juce::ToggleButton> lfoButtons, modButtons;
     juce::StringArray outIds, inIds;
 

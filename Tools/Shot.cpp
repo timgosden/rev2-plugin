@@ -154,6 +154,32 @@ int main (int argc, char** argv)
     if (argc > 1 && juce::String (argv[1]) == "fxtest")
         return runFxTests();
 
+    if (argc > 1 && juce::String (argv[1]) == "followtest")
+    {
+        // Knob moves arriving from the Rev2 change the plugin's patch without sending anything back.
+        Rev2LinkProcessor proc;
+        juce::MemoryBlock data ((size_t) Rev2Params::dataSize, true);
+        proc.setProgram (data, "test");
+        bool ok = true;
+        for (auto& d : Rev2Params::all())
+        {
+            for (int layer = 0; layer < (d.global ? 1 : 2); ++layer)
+            {
+                const int want = juce::jlimit (d.min, d.max, d.max > 0 ? (d.min + d.max) / 2 + 1 : 0);
+                proc.hardwareParamMoved (d.nrpn + (layer ? Rev2Params::layerBNrpn : 0), want);
+                const auto got = (int) (juce::uint8) proc.getProgram()[d.offset + (layer ? Rev2Params::layerBOffset : 0)];
+                if (got != want) { ok = false; std::cout << "FAIL " << d.id << " layer " << layer << " got " << got << " want " << want << std::endl; }
+            }
+        }
+        const auto before = proc.getProgram();
+        proc.hardwareParamMoved (1088, 1);    // sequencer play/stop: not a patch value
+        proc.hardwareParamMoved (4104, 1);    // a global
+        proc.hardwareParamMoved (99999, 5);   // junk
+        if (proc.getProgram() != before) { ok = false; std::cout << "FAIL non-patch NRPN changed the patch" << std::endl; }
+        std::cout << (ok ? "ALL PASS follow" : "FOLLOW FAILED") << std::endl;
+        return ok ? 0 : 1;
+    }
+
     if (argc > 1 && juce::String (argv[1]) == "selftest")
     {
         // SysEx packing must survive a round trip, and a full program must come to the
@@ -367,6 +393,41 @@ int main (int argc, char** argv)
         std::cout << proc.getPresets()[0].name << ": " << events.size() / 2 << " notes" << std::endl;
         return 0;
     }
+    // Preset browser: CANCEL puts the sound back, SAVE AS writes a named, typed preset.
+    if (argc > 2 && juce::String (argv[1]) == "browsertest")
+    {
+        const auto folder = juce::File::createTempFile ("browsertest");
+        folder.createDirectory();
+        juce::File (argv[2]).copyFileTo (folder.getChildFile ("Bank.syx"));
+        Rev2LinkProcessor proc;
+        const auto previous = proc.getPresetFolder();
+        proc.setPresetFolder (folder);
+        bool ok = proc.getPresets().size() > 10;
+        proc.loadPreset (3);
+        const auto before = proc.getProgram();
+        proc.browserRemember();
+        proc.loadPreset (10);
+        ok = ok && proc.getProgram() != before;
+        proc.browserRestore();
+        ok = ok && proc.getProgram() == before && proc.getCurrentPreset() == 3;
+        const auto count = proc.getPresets().size();
+        ok = ok && proc.savePresetAs ("My Test Sound", PresetTags::keys).wasOk();
+        ok = ok && proc.getPresets().size() == count + 1 && folder.getChildFile ("Saved/My Test Sound.syx").existsAsFile();
+        const auto saved = proc.getCurrentPreset();
+        ok = ok && saved >= 0 && proc.getPresets()[(size_t) saved].name == "My Test Sound" && proc.presetType (saved) == PresetTags::keys
+                && proc.getPatchName() == "My Test Sound";
+        PresetTags::Filter f;
+        f.sortColumn = 1;
+        proc.setBrowseFilter (f);
+        const auto rows = proc.filteredPresets();
+        for (size_t i = 1; i < rows.size(); ++i)
+            ok = ok && proc.getPresets()[(size_t) rows[i - 1]].name.compareIgnoreCase (proc.getPresets()[(size_t) rows[i]].name) <= 0;
+        proc.setPresetFolder (previous);
+        folder.deleteRecursively();
+        std::cout << "browsertest " << (ok ? "passed" : "FAILED") << std::endl;
+        return ok ? 0 : 1;
+    }
+
     if (argc > 2 && juce::String (argv[1]) == "banktry")
     {
         // What BANK TEST does in a session where PRESETS has never been opened, as far as it
