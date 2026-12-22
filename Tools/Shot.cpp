@@ -154,6 +154,32 @@ int main (int argc, char** argv)
     if (argc > 1 && juce::String (argv[1]) == "fxtest")
         return runFxTests();
 
+    if (argc > 1 && juce::String (argv[1]) == "followtest")
+    {
+        // Knob moves arriving from the Rev2 change the plugin's patch without sending anything back.
+        Rev2LinkProcessor proc;
+        juce::MemoryBlock data ((size_t) Rev2Params::dataSize, true);
+        proc.setProgram (data, "test");
+        bool ok = true;
+        for (auto& d : Rev2Params::all())
+        {
+            for (int layer = 0; layer < (d.global ? 1 : 2); ++layer)
+            {
+                const int want = juce::jlimit (d.min, d.max, d.max > 0 ? (d.min + d.max) / 2 + 1 : 0);
+                proc.hardwareParamMoved (d.nrpn + (layer ? Rev2Params::layerBNrpn : 0), want);
+                const auto got = (int) (juce::uint8) proc.getProgram()[d.offset + (layer ? Rev2Params::layerBOffset : 0)];
+                if (got != want) { ok = false; std::cout << "FAIL " << d.id << " layer " << layer << " got " << got << " want " << want << std::endl; }
+            }
+        }
+        const auto before = proc.getProgram();
+        proc.hardwareParamMoved (1088, 1);    // sequencer play/stop: not a patch value
+        proc.hardwareParamMoved (4104, 1);    // a global
+        proc.hardwareParamMoved (99999, 5);   // junk
+        if (proc.getProgram() != before) { ok = false; std::cout << "FAIL non-patch NRPN changed the patch" << std::endl; }
+        std::cout << (ok ? "ALL PASS follow" : "FOLLOW FAILED") << std::endl;
+        return ok ? 0 : 1;
+    }
+
     if (argc > 1 && juce::String (argv[1]) == "selftest")
     {
         // SysEx packing must survive a round trip, and a full program must come to the

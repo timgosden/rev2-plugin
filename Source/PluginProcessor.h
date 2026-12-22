@@ -149,9 +149,14 @@ public:
     float getBalanceDb() const  { return balanceDb.load(); }
     std::atomic<float> inputLevel { 0.0f };
 
+    // A knob or switch moved on the Rev2 itself (public for the tests).
+    void hardwareParamMoved (int nrpn, int value);
 
 private:
-    void updateFollow() { link.followHardware = follow && editorOpen; }
+    void updateFollow() { link.followHardware = follow.load(); if (editorOpen) activeInstance = this; }
+    // The Rev2 Link that last had its window open or played the Rev2 is the one that follows
+    // the synth, so two tracks with two patches don't both copy whatever the synth is doing.
+    static std::atomic<Rev2LinkProcessor*> activeInstance;
     std::atomic<bool> follow { true }, editorOpen { false };
     void handleAsyncUpdate() override;
     void timerCallback() override;

@@ -25,6 +25,17 @@ Rev2LinkProcessor::Rev2LinkProcessor()
         setStatus ("Grabbed: " + getPatchName());
     };
     link.onStatus = [this] (const juce::String& s) { setStatus (s); };
+    link.mayFollow = [this]
+    {
+        return (editorOpen.load() || activeInstance.load() == this)
+            && ! calibrating.load() && ! calibrator.isRunning()
+            && measure.load() == Measure::idle && match.load() == Match::idle;
+    };
+    link.onHardwareParam = [this] (int nrpn, int value) { hardwareParamMoved (nrpn, value); };
+    {
+        Rev2LinkProcessor* none = nullptr;
+        activeInstance.compare_exchange_strong (none, this);
+    }
     link.onConnected = [this]
     {
         // The Rev2 is back: give it the sound this project holds.
@@ -56,6 +67,12 @@ Rev2LinkProcessor::~Rev2LinkProcessor()
     discardPrint();
     printThread.stopThread (2000);
     link.onPatchReceived = nullptr;
+    link.mayFollow = nullptr;
+    link.onHardwareParam = nullptr;
+    {
+        Rev2LinkProcessor* self = this;
+        activeInstance.compare_exchange_strong (self, nullptr);
+    }
     link.onStatus = nullptr;
     link.onConnected = nullptr;
 }
@@ -294,6 +311,8 @@ void Rev2LinkProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         for (const auto meta : midi)
         {
             auto m = meta.getMessage();
+            if (m.isNoteOn())
+                activeInstance.store (this, std::memory_order_relaxed);
             if (m.isSysEx())
                 continue;
             if (m.getChannel() > 0)
@@ -816,6 +835,30 @@ int Rev2LinkProcessor::getValue (const Rev2Params::Def& def, int layer) const
     if (program.getSize() < (size_t) Rev2Params::dataSize)
         return def.min;
     return juce::jlimit (def.min, def.max, (int) (juce::uint8) program[off]);
+}
+
+std::atomic<Rev2LinkProcessor*> Rev2LinkProcessor::activeInstance { nullptr };
+
+// A knob or switch was moved on the Rev2 itself: show it straight away. The whole patch is
+// read back a moment later anyway, which also catches anything not sent as NRPN.
+void Rev2LinkProcessor::hardwareParamMoved (int nrpn, int value)
+{
+    const bool layerB = nrpn >= Rev2Params::layerBNrpn && nrpn < 2 * Rev2Params::layerBNrpn;
+    const int base = layerB ? nrpn - Rev2Params::layerBNrpn : nrpn;
+    for (auto& def : Rev2Params::all())
+    {
+        if (def.nrpn != base || (layerB && def.global))
+            continue;
+        const int offset = def.offset + (layerB ? Rev2Params::layerBOffset : 0);
+        {
+            const juce::ScopedLock sl (stateLock);
+            if (program.getSize() < (size_t) Rev2Params::dataSize || offset >= Rev2Params::dataSize)
+                return;
+            program[offset] = (char) juce::jlimit (def.min, def.max, value);
+        }
+        sendChangeMessage();
+        return;
+    }
 }
 
 void Rev2LinkProcessor::setValue (const Rev2Params::Def& def, int layer, int value)
