@@ -49,6 +49,7 @@ target_sources(Rev2Link PRIVATE
     Source/Rev2Link.cpp
     Source/Rev2Params.cpp
     Source/Rev2Patch.cpp
+    Source/Rev2SlotJob.cpp
     Source/Rev2Variations.cpp)
 
 target_compile_definitions(Rev2Link PUBLIC
@@ -73,7 +74,7 @@ if(REV2_BUILD_SHOT)
     juce_add_console_app(Rev2Shot PRODUCT_NAME "Rev2Shot")
     target_sources(Rev2Shot PRIVATE Tools/Shot.cpp Tools/FxTest.cpp Source/BuildStamp.cpp
         Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/Rev2Link.cpp Source/Rev2AudioIn.cpp Source/Rev2Calibrator.cpp Source/Rev2Engine.cpp Source/Rev2Effects.cpp
-        Source/Rev2Patch.cpp Source/Rev2Params.cpp Source/Rev2Variations.cpp)
+        Source/Rev2Patch.cpp Source/Rev2Params.cpp Source/Rev2Variations.cpp Source/Rev2SlotJob.cpp)
     target_compile_definitions(Rev2Shot PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_FLAC=1)
     target_link_libraries(Rev2Shot PRIVATE juce::juce_audio_utils juce::juce_dsp juce::juce_audio_devices
         juce::juce_recommended_config_flags)
@@ -84,7 +85,7 @@ option(REV2_BUILD_BENCH "Build the BenchRun tool for Tools/bench.py" OFF)
 if(REV2_BUILD_BENCH)
     juce_add_console_app(BenchRun PRODUCT_NAME "BenchRun")
     target_sources(BenchRun PRIVATE Tools/BenchRun.cpp Source/BuildStamp.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/Rev2Link.cpp Source/Rev2AudioIn.cpp Source/Rev2Calibrator.cpp Source/Rev2Engine.cpp Source/Rev2Effects.cpp
-        Source/Rev2Patch.cpp Source/Rev2Params.cpp Source/Rev2Variations.cpp)
+        Source/Rev2Patch.cpp Source/Rev2Params.cpp Source/Rev2Variations.cpp Source/Rev2SlotJob.cpp)
     target_compile_definitions(BenchRun PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_FLAC=1)
     target_link_libraries(BenchRun PRIVATE juce::juce_audio_utils juce::juce_dsp juce::juce_audio_devices juce::juce_recommended_config_flags)
 endif()

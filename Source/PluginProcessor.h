@@ -6,6 +6,7 @@
 #include "Rev2Calibrator.h"
 #include "Rev2Params.h"
 #include "PresetTags.h"
+#include "Rev2SlotJob.h"
 #include <juce_data_structures/juce_data_structures.h>
 #include <juce_audio_formats/juce_audio_formats.h>
 
@@ -64,6 +65,8 @@ public:
         juce::MemoryBlock raw;    // a Prophet '08 edit buffer dump to pass through
         juce::String bank;        // file path inside the preset folder, without .syx ("From Diva/Diva - Cercle Vol. 1")
         int guessedType = PresetTags::untyped;
+        juce::File file;          // the .syx it came from
+        int inFile = 1;           // how many presets that file holds
         juce::String tagKey() const { return PresetTags::Store::keyFor (bank, name); }
     };
     const std::vector<Preset>& getPresets() const { return presets; }
@@ -88,6 +91,30 @@ public:
     std::vector<int> filteredPresets() const;      // indices matching the filter
     void loadRandomPreset();                       // from the filtered list
     juce::Result savePresetAs (const juce::String& name, int type);   // into Saved, under a new name
+    // Delete: a preset in a file of its own goes to the Trash; one inside a bank file is
+    // hidden instead (the bank file is never rewritten) and can be shown again.
+    bool isHidden (int index) const;
+    bool hasOwnFile (int index) const;
+    juce::Result deletePreset (int index);
+    void unhidePreset (int index);
+
+    // Writing to the Rev2's own memory (user banks U1 to U4 only; see Rev2SlotJob.h). Every one
+    // of these backs up the slots it is about to change into "Rev2 Backups" in the preset folder.
+    juce::Result storePresetToSlot (int index, int bank, int slot);
+    // Favourites in library order from U1 P001 up, a blank "Init" program in every slot after them.
+    juce::Result sendFavouritesToSynth();
+    std::vector<Rev2SlotJob::Write> favouritesPlan (juce::String& problem) const;
+    juce::File getBackupFolder() const;
+    juce::StringArray slotBackups() const;                 // folder names, newest first
+    juce::Result restoreBackup (const juce::String& name);
+    bool isSlotJobRunning() const { return slotJob.isRunning(); }
+    juce::String slotJobText() const { return slotJob.progress(); }
+    void stopSlotJob() { slotJob.stop(); }
+    // Sending a whole bank is only offered once a single slot has been stored and read back on this computer.
+    bool slotWriteProven() const;
+    static juce::MemoryBlock initProgram();
+    Rev2SlotJob& getSlotJob() { return slotJob; }          // for the tests
+
     void browserRemember();                        // the sound as the browser opens
     void browserRestore();                         // CANCEL: back to that sound
     juce::Result saveCurrentToFolder();
@@ -189,6 +216,8 @@ private:
         juce::MemoryBlock bank;
         juce::File folder;
     } copier;
+    Rev2SlotJob slotJob;
+    juce::Result startSlotJob (std::vector<Rev2SlotJob::Write>, const juce::String& what);
     void requestNextProgram();
     void programArrived (const juce::MemoryBlock&);
     std::vector<Preset> presets;

@@ -260,7 +260,8 @@ public:
 //==============================================================================
 // The preset library, over the whole panel (see PresetTags.h). It closes with its own
 // buttons, Esc, Return or a double-click, never by clicking beside it.
-class PresetBrowser : public Overlay
+class PresetBrowser : public Overlay,
+                      private juce::Timer
 {
 public:
     explicit PresetBrowser (Rev2Panel& p)
@@ -273,8 +274,30 @@ public:
         browser.menuItems = {
             { "Choose the preset folder...", [this] { chooseFolder(); } },
             { panel.processor.isCopyingFromSynth() ? "Stop copying from the Rev2" : "Copy every program from the Rev2", [this] { panel.processor.toggleCopyFromSynth(); } },
+            { "Send my favourites to the Rev2...", [this] { askSendFavourites(); } },
+            { "Put a backup back on the Rev2...", [this] { askRestore(); } },
+            { "Show the Rev2 backups in Finder", [this] { auto f = panel.processor.getBackupFolder(); f.createDirectory(); f.revealToUser(); } },
+        };
+        browser.isHidden = [this] (int index) { return panel.processor.isHidden (index); };
+        browser.onDeleteKey = [this] (int index) { askDelete (index); };
+        browser.addRowItems = [this] (juce::PopupMenu& menu, int index)
+        {
+            auto& proc = panel.processor;
+            menu.addItem (1000, "Store in a Rev2 slot...");
+            if (proc.isHidden (index))
+                menu.addItem (1002, "Show again (unhide)");
+            else
+                menu.addItem (1001, proc.hasOwnFile (index) ? "Delete (move to the Trash)..." : "Delete (hide from the list)...");
+        };
+        browser.rowItemChosen = [this] (int id, int index)
+        {
+            if (id == 1000)       askStore (index);
+            else if (id == 1001)  askDelete (index);
+            else if (id == 1002)  { panel.processor.unhidePreset (index); rebuild(); }
         };
         addAndMakeVisible (browser);
+        if (panel.processor.isSlotJobRunning())
+            showProgress();
 
         // Look again every time it opens, so banks added since (like From Diva) show up.
         panel.processor.rescanPresets();
@@ -291,6 +314,132 @@ public:
     }
 
 private:
+    // Everything that deletes, or writes to the Rev2's own memory, asks in the bottom row first.
+    void say (const juce::String& text) { browser.showBar (text, {}, nullptr, {}, {}, "OK"); }
+
+    // The preset a question was asked about, as long as the list hasn't changed under it.
+    bool stillThere (int index, const juce::String& key) const
+    {
+        auto& presets = panel.processor.getPresets();
+        return juce::isPositiveAndBelow (index, (int) presets.size()) && presets[(size_t) index].tagKey() == key;
+    }
+
+    void askDelete (int index)
+    {
+        auto& proc = panel.processor;
+        if (busy() || ! juce::isPositiveAndBelow (index, (int) proc.getPresets().size()) || proc.isHidden (index))
+            return;
+        const auto& p = proc.getPresets()[(size_t) index];
+        const bool trash = proc.hasOwnFile (index);
+        browser.showBar (trash ? "Delete \"" + p.name + "\"? Its file goes to the Trash."
+                               : "Hide \"" + p.name + "\"? It stays in its bank file. MENU > Show hidden presets brings it back.",
+                         trash ? "DELETE" : "HIDE",
+                         [this, index, key = p.tagKey()] (int, int)
+                         {
+                             if (! stillThere (index, key))
+                                 return;
+                             const auto result = panel.processor.deletePreset (index);
+                             rebuild();
+                             if (result.failed())
+                                 say (result.getErrorMessage());
+                         });
+    }
+
+    void askStore (int index)
+    {
+        auto& proc = panel.processor;
+        if (busy() || ! juce::isPositiveAndBelow (index, (int) proc.getPresets().size()))
+            return;
+        const auto& p = proc.getPresets()[(size_t) index];
+        juce::StringArray slots;
+        for (int i = 1; i <= 128; ++i)
+            slots.add ("P" + juce::String (i).paddedLeft ('0', 3));
+        browser.showBar ("Store \"" + p.name + "\" on the Rev2, replacing what is in this slot (backed up first):", "STORE",
+                         [this, index, key = p.tagKey()] (int bank, int slot)
+                         {
+                             if (! stillThere (index, key))
+                                 return;
+                             const auto result = panel.processor.storePresetToSlot (index, bank, slot);
+                             if (result.failed()) say (result.getErrorMessage()); else showProgress();
+                         },
+                         { "U1", "U2", "U3", "U4" }, slots);
+        browser.setBarChoice (3, 127);   // the last slot of the last bank, the one least likely to be missed
+    }
+
+    void askSendFavourites()
+    {
+        auto& proc = panel.processor;
+        if (busy())
+            return;
+        juce::String problem;
+        const auto plan = proc.favouritesPlan (problem);
+        if (plan.empty())
+        {
+            say (problem);
+            return;
+        }
+        int favourites = 0;
+        for (int i = 0; i < (int) proc.getPresets().size(); ++i)
+            if (proc.isFavourite (i) && ! proc.isHidden (i))
+                ++favourites;
+        browser.showBar ("Fill the Rev2's U1 to U4 with your " + juce::String (favourites) + " favourites and blank the other "
+                             + juce::String (512 - favourites) + " slots? All 512 are backed up first.", "SEND",
+                         [this] (int, int)
+                         {
+                             const auto result = panel.processor.sendFavouritesToSynth();
+                             if (result.failed()) say (result.getErrorMessage()); else showProgress();
+                         });
+    }
+
+    void askRestore()
+    {
+        if (busy())
+            return;
+        const auto names = panel.processor.slotBackups();
+        if (names.isEmpty())
+        {
+            say ("No backups yet. One is made every time something is stored on the Rev2.");
+            return;
+        }
+        browser.showBar ("Put this backup back on the Rev2 (what is there now is backed up first):", "RESTORE",
+                         [this, names] (int choice, int)
+                         {
+                             const auto result = panel.processor.restoreBackup (names[choice]);
+                             if (result.failed()) say (result.getErrorMessage()); else showProgress();
+                         },
+                         names);
+    }
+
+    // While something is being written to the Rev2 the bottom row belongs to its progress.
+    bool busy()
+    {
+        if (! panel.processor.isSlotJobRunning())
+            return false;
+        showProgress();
+        return true;
+    }
+
+    void showProgress()
+    {
+        browser.showBar (panel.processor.slotJobText(), {}, nullptr, {}, {}, "STOP", [this] { panel.processor.stopSlotJob(); });
+        startTimerHz (5);
+    }
+
+    void timerCallback() override
+    {
+        auto& proc = panel.processor;
+        if (proc.isSlotJobRunning())
+        {
+            if (browser.isBarShowing())
+                browser.setBarText (proc.slotJobText());
+            else
+                showProgress();
+            return;
+        }
+        stopTimer();
+        say (proc.slotJobText());
+    }
+
     void chooseFolder()
     {
         auto start = panel.processor.getPresetFolder();

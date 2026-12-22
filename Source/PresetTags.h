@@ -87,6 +87,7 @@ namespace PresetTags
             file = presetFolder.isDirectory() ? presetFolder.getChildFile ("Preset Tags.json") : juce::File();
             types.clear();
             favourites.clear();
+            hidden.clear();
             if (! file.existsAsFile())
                 return;
             const auto json = juce::JSON::parse (file);
@@ -100,6 +101,8 @@ namespace PresetTags
                             types[key] = typeFromName (entry->getProperty ("type").toString());
                         if ((bool) entry->getProperty ("fav"))
                             favourites.insert (key);
+                        if ((bool) entry->getProperty ("hidden"))
+                            hidden.insert (key);
                     }
                 }
         }
@@ -111,9 +114,14 @@ namespace PresetTags
             return it != types.end() ? it->second : -1;
         }
         bool isFavourite (const juce::String& key) const { return favourites.count (key) > 0; }
+        // Hidden: "deleted" from the browser without touching the bank file it lives in.
+        bool isHidden (const juce::String& key) const { return hidden.count (key) > 0; }
+        int hiddenCount() const { return (int) hidden.size(); }
 
         void setType (const juce::String& key, int type) { if (type < 0) types.erase (key); else types[key] = type; save(); }
         void setFavourite (const juce::String& key, bool on) { if (on) favourites.insert (key); else favourites.erase (key); save(); }
+        void setHidden (const juce::String& key, bool on) { if (on) hidden.insert (key); else hidden.erase (key); save(); }
+        void forget (const juce::String& key) { types.erase (key); favourites.erase (key); hidden.erase (key); save(); }
 
     private:
         void save()
@@ -122,6 +130,7 @@ namespace PresetTags
                 return;
             auto* root = new juce::DynamicObject();
             std::set<juce::String> keys (favourites);
+            keys.insert (hidden.begin(), hidden.end());
             for (auto& [k, t] : types)
                 keys.insert (k);
             for (auto& k : keys)
@@ -131,6 +140,8 @@ namespace PresetTags
                     entry->setProperty ("type", juce::String (typeName (t)));
                 if (isFavourite (k))
                     entry->setProperty ("fav", true);
+                if (isHidden (k))
+                    entry->setProperty ("hidden", true);
                 root->setProperty (k, juce::var (entry));
             }
             file.replaceWithText (juce::JSON::toString (juce::var (root)));
@@ -138,7 +149,7 @@ namespace PresetTags
 
         juce::File file;
         std::map<juce::String, int> types;
-        std::set<juce::String> favourites;
+        std::set<juce::String> favourites, hidden;
     };
 
     //==========================================================================
@@ -151,6 +162,7 @@ namespace PresetTags
         bool favouritesOnly = false;
         int sortColumn = 0;             // 0 = library order, 1 = name, 2 = type, 3 = bank
         bool sortDescending = false;
+        bool showHidden = false;        // presets "deleted" from inside a bank file
     };
 
     struct Colours { juce::Colour text, dim, on, frame, back, onText = juce::Colours::white; };
@@ -158,8 +170,8 @@ namespace PresetTags
 
     //==========================================================================
     // Filtering, shared by every plugin. Presets need .name and .bank.
-    template <typename Presets, typename TypeOf, typename FavOf>
-    std::vector<int> filter (const Presets& presets, const Filter& f, TypeOf typeOf, FavOf isFav)
+    template <typename Presets, typename TypeOf, typename FavOf, typename HiddenOf>
+    std::vector<int> filter (const Presets& presets, const Filter& f, TypeOf typeOf, FavOf isFav, HiddenOf isHidden)
     {
         std::vector<int> rows;
         juce::StringArray words;
@@ -168,6 +180,8 @@ namespace PresetTags
         for (int i = 0; i < (int) presets.size(); ++i)
         {
             const auto& p = presets[(size_t) i];
+            if (! f.showHidden && isHidden (i))
+                continue;
             if (f.bank.isNotEmpty() && p.bank != f.bank && ! p.bank.startsWith (f.bank + "/"))
                 continue;
             const auto type = typeOf (i);
@@ -200,6 +214,12 @@ namespace PresetTags
         else if (f.sortDescending)
             std::reverse (rows.begin(), rows.end());
         return rows;
+    }
+
+    template <typename Presets, typename TypeOf, typename FavOf>
+    std::vector<int> filter (const Presets& presets, const Filter& f, TypeOf typeOf, FavOf isFav)
+    {
+        return filter (presets, f, typeOf, isFav, [] (int) { return false; });
     }
 
     template <typename Presets>
@@ -253,6 +273,7 @@ namespace PresetTags
         std::function<void (int, const juce::MouseEvent&)> clicked, doubleClicked;
         std::function<void (int)> selected;
         std::function<void()> returnKey;
+        std::function<void (int)> deleteKey;
 
         int getNumRows() override { return rows ? rows() : 0; }
         void paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool sel) override { if (paint) paint (row, g, w, h, sel); }
@@ -260,6 +281,7 @@ namespace PresetTags
         void listBoxItemDoubleClicked (int row, const juce::MouseEvent& e) override { if (doubleClicked) doubleClicked (row, e); }
         void selectedRowsChanged (int row) override { if (selected) selected (row); }
         void returnKeyPressed (int) override { if (returnKey) returnKey(); }
+        void deleteKeyPressed (int row) override { if (deleteKey) deleteKey (row); }
     };
 
     //==========================================================================
@@ -331,6 +353,11 @@ namespace PresetTags
             tableModel.doubleClicked = [this] (int row, const juce::MouseEvent& e) { if (e.x >= starWidth) { audition (row); done(); } };
             tableModel.selected = [this] (int row) { audition (row); };
             tableModel.returnKey = [this] { done(); };
+            tableModel.deleteKey = [this] (int row)
+            {
+                if (onDeleteKey && ! barShowing && juce::isPositiveAndBelow (row, (int) rows.size()))
+                    onDeleteKey (rows[(size_t) row]);
+            };
             table.setModel (&tableModel);
 
             saveAsButton.onClick = [this] { showSave (true); };
@@ -341,15 +368,42 @@ namespace PresetTags
             randomButton.onClick = [this] { proc.loadRandomPreset(); loaded(); rebuild(); };
             saveButton.onClick = [this] { save(); };
             saveCancelButton.onClick = [this] { showSave (false); };
+            barButton.onClick = [this]
+            {
+                const auto action = barAction;
+                const int a = barBoxA.getSelectedItemIndex(), b = barBoxB.getSelectedItemIndex();
+                hideBar();
+                if (action)
+                    action (a, b);
+            };
+            barBackButton.onClick = [this]
+            {
+                const auto back = barBack;
+                hideBar();
+                if (back)
+                    back();
+            };
+            for (auto* box : { &barBoxA, &barBoxB })
+            {
+                box->setColour (juce::ComboBox::backgroundColourId, colours.back);
+                box->setColour (juce::ComboBox::outlineColourId, colours.frame);
+                box->setColour (juce::ComboBox::textColourId, colours.text);
+                box->setColour (juce::ComboBox::arrowColourId, colours.dim);
+            }
+            barLabel.setFont (font (11.0f));
+            barLabel.setColour (juce::Label::textColourId, colours.text);
+            barLabel.setMinimumHorizontalScale (0.7f);
             cancelButton.setTooltip ("Close and go back to the sound you had before opening the presets");
             doneButton.setTooltip ("Close and keep the sound you're hearing");
 
             for (juce::Component* comp : std::initializer_list<juce::Component*> { &search, &saveAsButton, &menuButton, &closeButton, &sidebar, &table,
                                                                                   &countLabel, &randomButton, &cancelButton, &doneButton,
-                                                                                  &saveLabel, &nameBox, &typeBox, &saveButton, &saveCancelButton })
+                                                                                  &saveLabel, &nameBox, &typeBox, &saveButton, &saveCancelButton,
+                                                                                  &barLabel, &barBoxA, &barBoxB, &barButton, &barBackButton })
                 addChildComponent (comp);
             // Buttons never keep the keyboard, or Enter in the host would press them again.
-            for (auto* b : { &saveAsButton, &menuButton, &closeButton, &randomButton, &cancelButton, &doneButton, &saveButton, &saveCancelButton })
+            for (auto* b : { &saveAsButton, &menuButton, &closeButton, &randomButton, &cancelButton, &doneButton, &saveButton, &saveCancelButton,
+                             &barButton, &barBackButton })
             {
                 b->setWantsKeyboardFocus (false);
                 b->setMouseClickGrabsKeyboardFocus (false);
@@ -363,6 +417,47 @@ namespace PresetTags
         // The plugin's own jobs for the MENU (choose folder, copy from synth...)
         std::vector<std::pair<juce::String, std::function<void()>>> menuItems;
         juce::String title { "PRESETS" };
+
+        // Optional extras, set by plugins that have them.
+        // Hidden presets ("deleted" from inside a bank file) and the Delete key:
+        std::function<bool (int index)> isHidden;
+        std::function<void (int index)> onDeleteKey;
+        // The plugin's own right-click entries: add them with ids from 1000, then be told which was picked.
+        std::function<void (juce::PopupMenu&, int index)> addRowItems;
+        std::function<void (int id, int index)> rowItemChosen;
+
+        // A question or a progress line in place of the bottom row: some text, up to two
+        // pickers, a button that does it and one that backs out. Nothing happens without the button.
+        void showBar (const juce::String& text, const juce::String& actionText, std::function<void (int, int)> action,
+                      const juce::StringArray& choicesA = {}, const juce::StringArray& choicesB = {},
+                      const juce::String& backText = "BACK", std::function<void()> back = nullptr)
+        {
+            saving = false;
+            barShowing = true;
+            barAction = std::move (action);
+            barBack = std::move (back);
+            barLabel.setText (text, juce::dontSendNotification);
+            barButton.setButtonText (actionText);
+            barBackButton.setButtonText (backText);
+            barBoxA.clear (juce::dontSendNotification);
+            barBoxA.addItemList (choicesA, 1);
+            barBoxA.setSelectedItemIndex (0, juce::dontSendNotification);
+            barBoxB.clear (juce::dontSendNotification);
+            barBoxB.addItemList (choicesB, 1);
+            barBoxB.setSelectedItemIndex (0, juce::dontSendNotification);
+            layoutBar();
+            updateFooter();
+        }
+        void setBarText (const juce::String& text) { barLabel.setText (text, juce::dontSendNotification); }
+        void setBarChoice (int a, int b) { barBoxA.setSelectedItemIndex (a, juce::dontSendNotification); barBoxB.setSelectedItemIndex (b, juce::dontSendNotification); }
+        bool isBarShowing() const { return barShowing; }
+        void hideBar()
+        {
+            barShowing = false;
+            barAction = nullptr;
+            barBack = nullptr;
+            updateFooter();
+        }
 
         void resized() override
         {
@@ -399,6 +494,7 @@ namespace PresetTags
             typeBox.setBounds (saveRow.removeFromRight (110));
             saveRow.removeFromRight (8);
             nameBox.setBounds (saveRow);
+            layoutBar();
 
             sidebar.setBounds (r.removeFromLeft (sidebarWidth));
             r.removeFromLeft (8);
@@ -455,7 +551,9 @@ namespace PresetTags
         {
             if (key == juce::KeyPress::escapeKey)
             {
-                if (saving) showSave (false); else cancel();
+                if (barShowing)   barBackButton.triggerClick();
+                else if (saving)  showSave (false);
+                else              cancel();
                 return true;
             }
             return false;
@@ -468,6 +566,7 @@ namespace PresetTags
             auto& f = proc.getBrowseFilter();
             const auto typeOf = [this] (int i) { return proc.presetType (i); };
             const auto favOf = [this] (int i) { return proc.isFavourite (i); };
+            const auto hiddenOf = [this] (int i) { return isHidden && isHidden (i); };
 
             // A bank that has gone (folder changed) can't stay selected.
             const auto banksNow = proc.getBanks();
@@ -489,7 +588,7 @@ namespace PresetTags
             noType.type = -1;
             noType.favouritesOnly = false;
             noType.sortColumn = 0;
-            const auto forTypes = filter (proc.getPresets(), noType, typeOf, favOf);
+            const auto forTypes = filter (proc.getPresets(), noType, typeOf, favOf, hiddenOf);
             std::array<int, numTypes> typeCounts {};
             int favCount = 0;
             for (auto i : forTypes)
@@ -502,7 +601,7 @@ namespace PresetTags
             noBank.bank = {};
             noBank.sortColumn = 0;
             std::map<juce::String, int> bankCounts;
-            for (auto i : filter (proc.getPresets(), noBank, typeOf, favOf))
+            for (auto i : filter (proc.getPresets(), noBank, typeOf, favOf, hiddenOf))
                 ++bankCounts[proc.getPresets()[(size_t) i].bank];
 
             side.clear();
@@ -657,9 +756,10 @@ namespace PresetTags
             g.setFont (juce::Font (juce::FontOptions (15.0f)));
             g.drawText (juce::String (juce::CharPointer_UTF8 (fav ? "\xe2\x98\x85" : "\xe2\x98\x86")), columnBounds (0, w, h), juce::Justification::centred);
 
-            g.setColour (selected ? colours.onText : colours.text);
+            const bool gone = isHidden && isHidden (index);
+            g.setColour ((selected ? colours.onText : colours.text).withMultipliedAlpha (gone ? 0.45f : 1.0f));
             g.setFont (font (12.0f));
-            g.drawText (p.name, columnBounds (1, w, h), juce::Justification::centredLeft);
+            g.drawText (gone ? p.name + "  (hidden)" : p.name, columnBounds (1, w, h), juce::Justification::centredLeft);
 
             const auto type = proc.presetType (index);
             if (type != untyped)
@@ -693,11 +793,22 @@ namespace PresetTags
                     const int type = t % numTypes; // OTHER last
                     menu.addItem (100 + type, typeName (type), true, current == type);
                 }
+                if (addRowItems)
+                {
+                    menu.addSeparator();
+                    addRowItems (menu, index);
+                }
                 menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&table).withMousePosition(),
                                     [safe = juce::Component::SafePointer<Browser> (this), index] (int result)
                                     {
                                         if (safe == nullptr || result == 0)
                                             return;
+                                        if (result >= 1000)
+                                        {
+                                            if (safe->rowItemChosen)
+                                                safe->rowItemChosen (result, index);
+                                            return;
+                                        }
                                         if (result == 1)
                                             safe->proc.setFavourite (index, ! safe->proc.isFavourite (index));
                                         else
@@ -742,12 +853,13 @@ namespace PresetTags
         void showSave (bool show)
         {
             saving = show;
-            for (juce::Component* c : std::initializer_list<juce::Component*> { &saveLabel, &nameBox, &typeBox, &saveButton, &saveCancelButton })
-                c->setVisible (show);
-            for (juce::Component* c : std::initializer_list<juce::Component*> { &countLabel, &randomButton, &cancelButton, &doneButton })
-                c->setVisible (! show);
-            for (juce::Component* c : std::initializer_list<juce::Component*> { &search, &saveAsButton, &menuButton, &closeButton, &sidebar, &table })
-                c->setVisible (true);
+            if (show)
+            {
+                barShowing = false;
+                barAction = nullptr;
+                barBack = nullptr;
+            }
+            updateFooter();
             if (show)
             {
                 nameBox.setText (proc.getPatchName(), juce::dontSendNotification);
@@ -757,6 +869,45 @@ namespace PresetTags
                 nameBox.grabKeyboardFocus();
                 nameBox.selectAll();
             }
+        }
+
+        // The bottom row is one of three things: the count and CANCEL / DONE, the SAVE AS row, or a bar.
+        void updateFooter()
+        {
+            for (juce::Component* c : std::initializer_list<juce::Component*> { &saveLabel, &nameBox, &typeBox, &saveButton, &saveCancelButton })
+                c->setVisible (saving && ! barShowing);
+            for (juce::Component* c : std::initializer_list<juce::Component*> { &countLabel, &randomButton, &cancelButton, &doneButton })
+                c->setVisible (! saving && ! barShowing);
+            barLabel.setVisible (barShowing);
+            barBackButton.setVisible (barShowing);
+            barButton.setVisible (barShowing && barButton.getButtonText().isNotEmpty());
+            barBoxA.setVisible (barShowing && barBoxA.getNumItems() > 0);
+            barBoxB.setVisible (barShowing && barBoxB.getNumItems() > 0);
+            for (juce::Component* c : std::initializer_list<juce::Component*> { &search, &saveAsButton, &menuButton, &closeButton, &sidebar, &table })
+                c->setVisible (true);
+        }
+
+        void layoutBar()
+        {
+            auto row = footer;
+            barBackButton.setBounds (row.removeFromRight (90));
+            row.removeFromRight (8);
+            if (barButton.getButtonText().isNotEmpty())
+            {
+                barButton.setBounds (row.removeFromRight (juce::jmax (90, 24 + barButton.getButtonText().length() * 8)));
+                row.removeFromRight (8);
+            }
+            if (barBoxB.getNumItems() > 0)
+            {
+                barBoxB.setBounds (row.removeFromRight (90));
+                row.removeFromRight (8);
+            }
+            if (barBoxA.getNumItems() > 0)
+            {
+                barBoxA.setBounds (row.removeFromRight (barBoxB.getNumItems() > 0 ? 70 : 250));
+                row.removeFromRight (8);
+            }
+            barLabel.setBounds (row);
         }
 
         void save()
@@ -778,6 +929,8 @@ namespace PresetTags
             menu.addItem (1, "Save as...");
             menu.addItem (2, "Rescan the preset folder");
             menu.addItem (3, "Show the preset folder in Finder");
+            if (isHidden)
+                menu.addItem (4, "Show hidden presets", true, proc.getBrowseFilter().showHidden);
             if (! menuItems.empty())
                 menu.addSeparator();
             for (int i = 0; i < (int) menuItems.size(); ++i)
@@ -790,6 +943,12 @@ namespace PresetTags
                                     if (result == 1)       safe->showSave (true);
                                     else if (result == 2)  safe->proc.rescanPresets();
                                     else if (result == 3)  safe->proc.getPresetFolder().revealToUser();
+                                    else if (result == 4)
+                                    {
+                                        auto f = safe->proc.getBrowseFilter();
+                                        f.showHidden = ! f.showHidden;
+                                        safe->setFilter (f);
+                                    }
                                     else if (juce::isPositiveAndBelow (result - 100, (int) safe->menuItems.size()))
                                         safe->menuItems[(size_t) (result - 100)].second();
                                 });
@@ -801,8 +960,13 @@ namespace PresetTags
         juce::TextEditor search, nameBox;
         juce::ComboBox typeBox;
         juce::TextButton saveAsButton { "SAVE AS" }, menuButton { "MENU" }, closeButton { "X" }, randomButton { "RANDOM" },
-                         cancelButton { "CANCEL" }, doneButton { "DONE" }, saveButton { "SAVE" }, saveCancelButton { "BACK" };
-        juce::Label countLabel, saveLabel;
+                         cancelButton { "CANCEL" }, doneButton { "DONE" }, saveButton { "SAVE" }, saveCancelButton { "BACK" },
+                         barButton, barBackButton { "BACK" };
+        juce::ComboBox barBoxA, barBoxB;
+        juce::Label countLabel, saveLabel, barLabel;
+        std::function<void (int, int)> barAction;
+        std::function<void()> barBack;
+        bool barShowing = false;
         ListModel sideModel, tableModel;
         juce::ListBox sidebar, table;
         std::vector<SideRow> side;
