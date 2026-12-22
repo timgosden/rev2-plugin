@@ -29,6 +29,7 @@ public:
     void seedRandom (juce::int64 seed) { random.setSeed (seed); }   // tests: the same draws for a patch whatever was played before it
     void setSplitAtKey (bool atKey) { splitAtKey = atKey; }   // false: a split patch plays layer A on every note (scoring only)
     void reset();
+    void resetKeepingPitches();   // tests: a reset that leaves each voice's oscillators where its last note put them
     void resetVoiceOrder();   // the next note starts again at the first voice, as after a program load
 
     // For tests: called for every note the engine starts or releases (sample time, layer, note, on).
@@ -113,7 +114,9 @@ private:
         // What the waves' pulses carry into the filter beyond what the coupling capacitor has
         // taken up (see updateVoice): the capacitor's charge, and the kick now and at the next tick.
         float offsetHeld = 0.0f, offset = 0.0f, offsetTarget = 0.0f;
+        float rampSize[2] = { 1.0f, 1.0f }, rampMean[2] = {}, idleSize[2] = { 1.0f, 1.0f }, idleMean[2] = {};   // for the waves' averages: now, and where the idle voice was left
         bool offsetCold = true;
+        int idleNote = 60;                                // the last note this voice played
         float nzHeld = 0.0f, nzCount = 0.0f;
         float hissFast[2] = { 0.0f, 0.0f };                     // each oscillator's own hiss (see oscillator)
         float gainSlow = 0.0f, gainFast[2] = { 0.0f, 0.0f };    // the amp's flutter (see renderVoice)

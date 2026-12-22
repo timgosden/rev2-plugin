@@ -138,12 +138,15 @@ int main (int argc, char** argv)
                         if (e.carry || file.contains ("pan") || file.contains ("slop") || file.contains ("own"))
                             engine.resetVoiceOrder();
                         else
-                            engine.reset();
+                            engine.resetKeepingPitches();   // the Rev2's voice is still at the last step's pitch
                         engine.setProgram (static_cast<const juce::uint8*> (e.prog.getData()), (int) e.prog.getSize());
                         // Bank run: each patch gets its own random draws, so a change that touches
                         // some patches leaves the others' renders as they were.
-                        if (e.bank)
-                            engine.seedRandom (0x5265763211LL + e.at);
+                        // REV2_TAKE=n gives every step other random draws: a second take of the
+                        // same notes, for measuring how far two takes of one thing differ.
+                        static const juce::int64 take = std::getenv ("REV2_TAKE") != nullptr ? std::atoll (std::getenv ("REV2_TAKE")) : 0;
+                        if (e.bank || take != 0)
+                            engine.seedRandom (0x5265763211LL + e.at + take * 104729);
                     }
                     else if (e.kind == 1) midi.addEvent (juce::MidiMessage::noteOn (1, e.note, (juce::uint8) e.vel), offset);
                     else                  midi.addEvent (juce::MidiMessage::noteOff (1, e.note), offset);

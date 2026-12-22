@@ -242,16 +242,28 @@ namespace
         }
     }
 
-    // The average that the comparator's pulse gives a wave, which oscillator() leaves out (its
-    // rect() is "less its average"). On the Rev2 that average goes into the filter with the wave
-    // and only the chip's coupling capacitor takes it off, slowly: see updateVoice. Counted from
-    // Shape Mod 0, where the saw and the triangle have no pulse at all.
-    inline float shapeOffset (int shape, float width, float core)
+    // Each wave's average over a cycle, which oscillator() leaves out (every shape there is
+    // centred on zero). On the Rev2 that average goes into the filter with the wave and only
+    // the chip's coupling capacitor takes it off, slowly: see updateVoice. Two things move it:
+    // the comparator's pulse (the pulse wave itself, and the one Shape Mod adds to the saw and
+    // the triangle; counted from Shape Mod 0), and the ramp's size, because the ramp starts
+    // from the same level at every pitch and only its top moves (counted from its size on a C).
+    // `core` is the ramp as the comparator sees it, `size` the ramp's size for its own average
+    // and `mean` foldMean at that size. How the waves' averages sit against each other is not
+    // known, so they are taken as equal: an oscillator mix that moves throws no kick of its
+    // own (with the saw's and the folds' full averages in, the two factory patches that sweep
+    // the mix with an LFO at full depth each scored 14 points worse on the play-through).
+    constexpr float rampOnC = 1.012f;
+    inline float shapeOffset (int shape, float width, float core, float size, float mean)
     {
         switch (shape)
         {
-            case 1: return width > 0.004f ? 0.75f * (juce::jlimit (0.001f, 0.999f, (1.04f - width) / core) - 1.0f) : 0.0f;
-            case 3: return width > 0.004f ? 1.3f * juce::jlimit (0.001f, 0.992f, (0.93f * width + 0.078f * width * width) / core) : 0.0f;
+            case 1: return size - rampOnC
+                         + (width > 0.004f ? 0.75f * (juce::jlimit (0.001f, 0.999f, (1.04f - width) / core) - 1.0f) : 0.0f);
+            case 2: { static const float onC = foldMean (rampOnC, sawTriFold);     return -sawTriFold.gain * (mean - onC); }
+            case 3: { static const float onC = foldMean (rampOnC, triangleFold);
+                      return -triangleFold.gain * (mean - onC)
+                           + (width > 0.004f ? 1.3f * juce::jlimit (0.001f, 0.992f, (0.93f * width + 0.078f * width * width) / core) : 0.0f); }
             case 4: return 1.24f * juce::jlimit (0.004f, 0.99f, 0.99f * width / core);
             default: return 0.0f;
         }
@@ -578,6 +590,16 @@ Rev2Engine::Voice* Rev2Engine::findVoice (int layer)
     return oldest;
 }
 
+void Rev2Engine::resetKeepingPitches()
+{
+    int last[maxVoices];
+    for (int i = 0; i < maxVoices; ++i)
+        last[i] = voices[i].note;
+    reset();
+    for (int i = 0; i < maxVoices; ++i)
+        voices[i].note = last[i];
+}
+
 void Rev2Engine::resetVoiceOrder()
 {
     // Loading a program on the Rev2 starts the voice order again at the first voice (measured:
@@ -594,6 +616,8 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
         std::fill (std::begin (v.auOwn), std::end (v.auOwn), 0.0f);
     for (int t = 0; t < 4; ++t)
         v.seq[t] = players[layer].seqValue[t];
+    if (! wasActive)
+        v.idleNote = v.note;
     v.layer = layer;  v.note = note;  v.velocity = velocity;  v.detuneCents = detune;  v.index = index;
     v.age = ++clock;
     newestAge[layer] = v.age;
@@ -1294,7 +1318,9 @@ void Rev2Engine::updateVoice (Voice& v)
             // square only go positive (so a square gives a trill above the note).
             case 1:  v.lfoValue[i] = p; break;                                   // sawtooth
             case 2:  v.lfoValue[i] = 1.0f - p; break;                            // reverse saw
-            case 3:  v.lfoValue[i] = p < 0.5f ? 1.0f : 0.0f; break;              // square
+            // Measured (CALIBRATE, each shape on pitch with Key Sync on): the square starts on its
+            // low half, so a trill begins on the played note and steps up half a cycle later.
+            case 3:  v.lfoValue[i] = p < 0.5f ? 0.0f : 1.0f; break;              // square
             default: v.lfoValue[i] = v.lfoHold[i]; break;                        // random
         }
     }
@@ -1310,7 +1336,7 @@ void Rev2Engine::updateVoice (Voice& v)
 
     // What the envelopes add to each Shape Mod and to the mix: an idle voice is without it
     // (see the coupling capacitor below).
-    float envPw[2] = {}, envMix = 0.0f;
+    float envPw[2] = {}, envOsc[2] = {}, envMix = 0.0f;
 
     // Pitch depth, measured on a real Rev2 (presetpatch.com): an LFO amount of 8 is one
     // semitone, a mod matrix amount of 2 is one semitone. x arrives as amount / 127.
@@ -1369,10 +1395,12 @@ void Rev2Engine::updateVoice (Voice& v)
     // what lets a sequence stand in for a table of per-voice offsets.
     const auto applyEnvelope = [&] (int dest, float x)
     {
-        const float pw0 = sum.pw[0], pw1 = sum.pw[1], mix = sum.mix;
+        const float pw0 = sum.pw[0], pw1 = sum.pw[1], osc0 = sum.osc[0], osc1 = sum.osc[1], mix = sum.mix;
         apply (dest, x);
         envPw[0] += sum.pw[0] - pw0;
         envPw[1] += sum.pw[1] - pw1;
+        envOsc[0] += sum.osc[0] - osc0;
+        envOsc[1] += sum.osc[1] - osc1;
         envMix += sum.mix - mix;
     };
     const bool seqRuns = players[v.layer].mode == Player::gatedSeq;
@@ -1515,9 +1543,25 @@ void Rev2Engine::updateVoice (Voice& v)
         // (CALIBRATE, DC and envelope 3 to pitch): a normal triangle 32 semitones up at 830 Hz,
         // a sawtooth 2 dB down at 48 semitones (2.1 kHz) and 12 dB down at 63 (5.1 kHz), where
         // the same pitches reached by the Frequency knob or the keys keep their triangle.
-        v.core[o] = coreSize (v.inc[o] * (float) osr) * (sum.osc[o] > 38.0f ? std::exp2 ((38.0f - sum.osc[o]) / 12.0f) : 1.0f);
-        v.oscMean[o] = l.oscShape[o] == 3 ? foldMean (v.core[o], triangleFold)
-                     : l.oscShape[o] == 2 ? foldMean (v.core[o], sawTriFold) : 0.0f;
+        const float size = coreSize (v.inc[o] * (float) osr);
+        v.core[o] = size * (sum.osc[o] > 38.0f ? std::exp2 ((38.0f - sum.osc[o]) / 12.0f) : 1.0f);
+        const auto mean = [&] (float ramp)
+        {
+            return l.oscShape[o] == 3 ? foldMean (ramp, triangleFold) : l.oscShape[o] == 2 ? foldMean (ramp, sawTriFold) : 0.0f;
+        };
+        v.oscMean[o] = mean (v.core[o]);
+        // The ramp's size for the wave's own average (see shapeOffset): the shrinking above is
+        // left out of that, because no recording shows what it does there.
+        v.rampSize[o] = size;
+        v.rampMean[o] = size == v.core[o] ? v.oscMean[o] : mean (size);
+        if (v.offsetCold)
+        {
+            // An idle voice's oscillators run on at the last note it played, under the
+            // settings of the patch that is loaded now and with the envelopes at rest.
+            const float idleSemis = semis - envOsc[o] - (l.oscKey[o] ? v.pitch - (float) v.idleNote : 0.0f);
+            v.idleSize[o] = coreSize (semitonesToHz (juce::jlimit (12.0f, 120.0f, idleSemis)));
+            v.idleMean[o] = mean (v.idleSize[o]);
+        }
         const float width = (float) l.oscShapeMod[o] / 99.0f + sum.pw[o];
         v.pw[o] = juce::jlimit (0.0f, 1.0f, width);
         // (The 6% pulse once pinned on "voice 5" at Shape Mod 99 was the pitch, not the voice:
@@ -1570,21 +1614,38 @@ void Rev2Engine::updateVoice (Voice& v)
         // 26 patches, 4 worse and none better; triangle: 34 patches, 7 worse and 3 better).
         // On those 300 this is part of the low thump at the start of a note: under 80 Hz the
         // soft synth was 2.2 dB short on the chords and 3.6 dB on the short notes, and with
-        // this and the Shape Mod depth above it is 1.0 and 2.5 dB short. A voice that changes
-        // note kicks a little too, because the pulse's width follows the ramp's size.
+        // this and the Shape Mod depth above it is 1.0 and 2.5 dB short.
+        // The ramp's size moves the average too (shapeOffset), so a jump in pitch kicks the
+        // same way. Measured on the first CALIBRATE run (a triangle on C2 with a square LFO on
+        // its pitch, six amounts from half a semitone to sixteen): the kick repeats every
+        // octave like the ramp's size, 0.015, 0.029, 0.041 and 0.074 of the note's rms for
+        // jumps of a half, one, two and four semitones, and the folded ramp's own average gives
+        // 0.014, 0.026, 0.044 and 0.065 with nothing fitted. (At eight and sixteen semitones
+        // the Rev2 has a short extra spike on top, 0.082 and 0.115 against 0.060 and 0.079,
+        // which is not modelled.) The saw has no such test: its ramp's average is taken to
+        // move the same way, by its size. On the play-through's short notes the Rev2's step at
+        // the note start follows that, note by note (142 patches with a saw, 852 notes: 0.4 of
+        // the model's size overall, and 0.7 to 1.4 of it on the notes that change pitch class
+        // on patches without unison). A voice that starts a note comes from where it was left: at
+        // its last note, so the size of its ramp, and with it each pulse's width, jumps.
+        // On the 300 patches the pitch part lifts 8 by a point or more and lowers none
+        // (saw-only patches +0.3, triangle-only +0.2, short notes under 80 Hz 0.3 dB closer).
         {
-            const auto offset = [&] (float w0, float w1, float ga, float gb)
+            const auto offset = [&] (float w0, float w1, float ga, float gb, const float* core, const float* size, const float* mean)
             {
-                return ga * shapeOffset (l.oscShape[0], w0, v.core[0]) + gb * shapeOffset (l.oscShape[1], w1, v.core[1]);
+                return ga * shapeOffset (l.oscShape[0], w0, core[0], size[0], mean[0])
+                     + gb * shapeOffset (l.oscShape[1], w1, core[1], size[1], mean[1]);
             };
-            const float now = offset (v.pw[0], v.pw[1], v.mixA, v.mixB);
+            const float now = offset (v.pw[0], v.pw[1], v.mixA, v.mixB, v.core, v.rampSize, v.rampMean);
             if (v.offsetCold)
             {
-                // A voice that was idle has settled on what its waves carry with the envelopes at rest.
+                // A voice that was idle has settled on what its waves carry with the envelopes
+                // at rest, at the pitch of the last note it played.
                 float ga, gb;
                 gains (juce::jlimit (0.0f, 1.0f, mix - envMix), ga, gb);
                 v.offsetHeld = offset (juce::jlimit (0.0f, 1.0f, (float) l.oscShapeMod[0] / 99.0f + sum.pw[0] - envPw[0]),
-                                       juce::jlimit (0.0f, 1.0f, (float) l.oscShapeMod[1] / 99.0f + sum.pw[1] - envPw[1]), ga, gb);
+                                       juce::jlimit (0.0f, 1.0f, (float) l.oscShapeMod[1] / 99.0f + sum.pw[1] - envPw[1]),
+                                       ga, gb, v.idleSize, v.idleSize, v.idleMean);
                 v.offsetCold = false;
             }
             else
