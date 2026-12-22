@@ -143,9 +143,9 @@ juce::String Rev2Link::describeLastReceived() const
         return "FROM REV2: no MIDI in open. Pick the Rev2 under MIDI IN.";
     const int kind = lastKind.load();
     if (kind == 0 && clockCount.load() > 0)
-        return "FROM REV2: only MIDI clock so far. Turn a knob; if this stays, check GLOBAL > MIDI Param Send (NRPN) and MIDI Param Receive on the synth.";
+        return "FROM REV2: only MIDI clock so far. Turn a knob; if this stays, on the synth check GLOBAL > MIDI Out Select (USB or MIDI+USB) and MIDI Param Send (NRPN).";
     if (kind == 0)
-        return "FROM REV2: nothing yet. Turn a knob on the synth. If this never changes, set GLOBAL > MIDI Out Select to USB or MIDI+USB.";
+        return "FROM REV2: nothing yet. Turn a knob on the synth. If this never changes, on the synth check GLOBAL > MIDI Out Select (USB or MIDI+USB) and MIDI Param Send (NRPN).";
     juce::String what;
     switch (kind)
     {
