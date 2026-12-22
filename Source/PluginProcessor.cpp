@@ -29,7 +29,7 @@ Rev2LinkProcessor::Rev2LinkProcessor()
     link.mayFollow = [this]
     {
         return (editorOpen.load() || activeInstance.load() == this)
-            && ! calibrating.load() && ! calibrator.isRunning()
+            && ! calibrating.load() && ! calibrator.isRunning() && ! slotJob.isRunning()
             && measure.load() == Measure::idle && match.load() == Match::idle;
     };
     link.onHardwareParam = [this] (int nrpn, int value) { hardwareParamMoved (nrpn, value); };
@@ -65,6 +65,10 @@ Rev2LinkProcessor::~Rev2LinkProcessor()
     calibrator.onStatus = nullptr;
     calibrator.onFinished = nullptr;
     calibrator.stop();
+    slotJob.onFinished = nullptr;
+    slotJob.onProgress = nullptr;
+    slotJob.stop();
+    link.onProgramReceived = nullptr;
     discardPrint();
     printThread.stopThread (2000);
     link.onPatchReceived = nullptr;
@@ -496,6 +500,11 @@ void Rev2LinkProcessor::toggleCalibration (bool extra, bool bank)
         calibrationNote = why;
         setStatus (why);
     };
+    if (slotJob.isRunning())
+    {
+        refuse ("Still writing to the Rev2. Try again when that has finished.");
+        return;
+    }
     if (getTotalNumInputChannels() == 0 && ! audioIn.isOpen())
     {
         refuse ("Pick the Rev2's audio input in SETUP first.");
@@ -971,6 +980,7 @@ static void parseSyxFile (const juce::File& file, std::vector<Rev2LinkProcessor:
 
         Rev2LinkProcessor::Preset p;
         p.source = source;
+        p.file = file;
         const auto data = Rev2Patch::unpack (d + header, n - header);
 
         if (d[1] == Rev2Patch::deviceId && (int) data.getSize() >= Rev2Params::dataSize)
@@ -1054,6 +1064,9 @@ void Rev2LinkProcessor::rescanPresets()
         PresetTags::sortFiles (files, folder);
         for (auto& f : files)
         {
+            // Backups of the synth's own slots are kept beside the presets but aren't presets.
+            if (f.isAChildOf (getBackupFolder()))
+                continue;
             const auto first = presets.size();
             parseSyxFile (f, presets);
             const auto bank = PresetTags::bankName (f, folder);
@@ -1061,6 +1074,7 @@ void Rev2LinkProcessor::rescanPresets()
             {
                 auto& p = presets[i];
                 p.bank = bank;
+                p.inFile = (int) (presets.size() - first);
                 p.guessedType = PresetTags::guessFromName (p.name);
                 if (p.guessedType == PresetTags::untyped)
                     p.guessedType = guessTypeFromProgram (p.data);
@@ -1100,9 +1114,189 @@ void Rev2LinkProcessor::setFavourite (int index, bool on)
 
 juce::StringArray Rev2LinkProcessor::getBanks() const { return PresetTags::banks (presets); }
 
+//==============================================================================
+bool Rev2LinkProcessor::isHidden (int index) const
+{
+    return juce::isPositiveAndBelow (index, (int) presets.size()) && tags.isHidden (presets[(size_t) index].tagKey());
+}
+
+bool Rev2LinkProcessor::hasOwnFile (int index) const
+{
+    return juce::isPositiveAndBelow (index, (int) presets.size()) && presets[(size_t) index].inFile == 1;
+}
+
+juce::Result Rev2LinkProcessor::deletePreset (int index)
+{
+    if (! juce::isPositiveAndBelow (index, (int) presets.size()))
+        return juce::Result::fail ("Pick a preset first.");
+    const auto p = presets[(size_t) index];
+    if (p.inFile == 1)
+    {
+        if (! p.file.existsAsFile() || ! p.file.isAChildOf (getPresetFolder()))
+            return juce::Result::fail ("Couldn't find " + p.file.getFileName());
+        if (! p.file.moveToTrash())
+            return juce::Result::fail ("Couldn't move " + p.file.getFileName() + " to the Trash.");
+        tags.forget (p.tagKey());
+        rescanPresets();
+        setStatus ("Moved to the Trash: " + p.name);
+    }
+    else
+    {
+        tags.setHidden (p.tagKey(), true);
+        setStatus ("Hidden: " + p.name + " (MENU > Show hidden presets brings it back)");
+    }
+    return juce::Result::ok();
+}
+
+void Rev2LinkProcessor::unhidePreset (int index)
+{
+    if (juce::isPositiveAndBelow (index, (int) presets.size()))
+    {
+        tags.setHidden (presets[(size_t) index].tagKey(), false);
+        sendChangeMessage();
+    }
+}
+
+//==============================================================================
+// Writing to the Rev2's saved programs.
+juce::MemoryBlock Rev2LinkProcessor::initProgram()
+{
+    auto data = Rev2Calibrator::plainProgram (juce::MemoryBlock ((size_t) Rev2Params::dataSize, true));
+    static const char name[] = "Init                ";
+    for (int layer = 0; layer < 2; ++layer)
+    {
+        for (int i = 0; i < Rev2Params::nameLength; ++i)
+            data[(size_t) (Rev2Params::nameOffset + layer * Rev2Params::layerBOffset + i)] = name[i];
+        if (auto* d = Rev2Params::find ("seqmode"))
+            data[(size_t) (d->offset + layer * Rev2Params::layerBOffset)] = (char) d->min;
+    }
+    return data;
+}
+
+juce::File Rev2LinkProcessor::getBackupFolder() const { return getPresetFolder().getChildFile ("Rev2 Backups"); }
+
+bool Rev2LinkProcessor::slotWriteProven() const { return settings->getBoolValue ("slotWriteProven", false); }
+
+juce::StringArray Rev2LinkProcessor::slotBackups() const
+{
+    juce::StringArray names;
+    for (auto& f : getBackupFolder().findChildFiles (juce::File::findDirectories, false))
+        if (f.getNumberOfChildFiles (juce::File::findFiles, "*.syx") > 0)
+            names.add (f.getFileName());
+    names.sort (true);
+    std::reverse (names.begin(), names.end());   // the names are dates, so this is newest first
+    return names;
+}
+
+juce::Result Rev2LinkProcessor::startSlotJob (std::vector<Rev2SlotJob::Write> writes, const juce::String& what)
+{
+    if (! link.isOutputOpen() || ! link.isInputOpen())
+        return juce::Result::fail ("Connect the Rev2 first (SETUP): it needs MIDI both ways.");
+    if (calibrator.isRunning())
+        return juce::Result::fail ("A test is running. Try again when it has finished.");
+    if (copier.isTimerRunning())
+        return juce::Result::fail ("Still copying programs from the Rev2. Try again when that has finished.");
+    if (printState != PrintState::idle)
+        return juce::Result::fail ("PRINT is on. Try again when it has finished.");
+    if (writes.size() > 1 && ! slotWriteProven())
+        return juce::Result::fail ("Store one preset to one slot first (right-click a preset), to check your Rev2 takes it.");
+    if (! getPresetFolder().isDirectory() || ! getBackupFolder().createDirectory())
+        return juce::Result::fail ("Couldn't create the Rev2 Backups folder.");
+
+    const bool single = writes.size() == 1;
+    slotJob.request = [this] (int bank, int slot) { link.requestProgram (bank, slot); };
+    slotJob.send = [this] (const juce::MemoryBlock& bytes) { link.sendSysEx (bytes); };
+    slotJob.onProgress = [this] (const juce::String& s) { setStatus (s); };
+    slotJob.onFinished = [this, single] (const Rev2SlotJob::Summary& summary)
+    {
+        if (summary.ok && single && summary.written + summary.unchanged == 1)
+        {
+            settings->setValue ("slotWriteProven", true);
+            settings->saveIfNeeded();
+        }
+        if (hasPatch())
+            sendPatch();    // the synth goes back to playing what the panel shows
+        setStatus (summary.message);
+    };
+    link.onProgramReceived = [this] (const juce::MemoryBlock& raw) { slotJob.received (raw); };
+    return slotJob.start (std::move (writes), getBackupFolder(), what);
+}
+
+juce::Result Rev2LinkProcessor::storePresetToSlot (int index, int bank, int slot)
+{
+    if (! juce::isPositiveAndBelow (index, (int) presets.size()))
+        return juce::Result::fail ("Pick a preset first.");
+    const auto& p = presets[(size_t) index];
+    if ((int) p.data.getSize() < Rev2Params::dataSize)
+        return juce::Result::fail ("That one isn't a whole Rev2 program.");
+    std::vector<Rev2SlotJob::Write> writes (1);
+    writes[0].bank = bank;
+    writes[0].slot = slot;
+    writes[0].data = p.data;
+    return startSlotJob (std::move (writes), p.name + " to " + Rev2SlotJob::slotName (bank, slot));
+}
+
+std::vector<Rev2SlotJob::Write> Rev2LinkProcessor::favouritesPlan (juce::String& problem) const
+{
+    std::vector<Rev2SlotJob::Write> writes;
+    for (int i = 0; i < (int) presets.size(); ++i)
+    {
+        const auto& p = presets[(size_t) i];
+        if (! isFavourite (i) || isHidden (i) || (int) p.data.getSize() < Rev2Params::dataSize)
+            continue;
+        Rev2SlotJob::Write w;
+        w.bank = (int) writes.size() / 128;
+        w.slot = (int) writes.size() % 128;
+        w.data = p.data;
+        writes.push_back (std::move (w));
+    }
+    if (writes.empty())
+    {
+        problem = "No favourites yet. Star the presets you want on the Rev2 first.";
+        return {};
+    }
+    if (writes.size() > 512)
+    {
+        problem = "You have " + juce::String ((int) writes.size()) + " favourites and the Rev2 holds 512. Unstar some first.";
+        return {};
+    }
+    const auto blank = initProgram();
+    while (writes.size() < 512)
+    {
+        Rev2SlotJob::Write w;
+        w.bank = (int) writes.size() / 128;
+        w.slot = (int) writes.size() % 128;
+        w.data = blank;
+        writes.push_back (std::move (w));
+    }
+    return writes;
+}
+
+juce::Result Rev2LinkProcessor::sendFavouritesToSynth()
+{
+    ensurePresets();
+    juce::String problem;
+    auto writes = favouritesPlan (problem);
+    if (writes.empty())
+        return juce::Result::fail (problem);
+    return startSlotJob (std::move (writes), "Favourites sent to the Rev2");
+}
+
+juce::Result Rev2LinkProcessor::restoreBackup (const juce::String& name)
+{
+    const auto folder = getBackupFolder().getChildFile (name);
+    if (name.isEmpty() || ! folder.isDirectory())
+        return juce::Result::fail ("Couldn't find that backup.");
+    auto writes = Rev2SlotJob::readBackup (folder);
+    if (writes.empty())
+        return juce::Result::fail ("That backup has no Rev2 programs in it.");
+    return startSlotJob (std::move (writes), "Backup " + name + " restored");
+}
+
 std::vector<int> Rev2LinkProcessor::filteredPresets() const
 {
-    return PresetTags::filter (presets, browseFilter, [this] (int i) { return presetType (i); }, [this] (int i) { return isFavourite (i); });
+    return PresetTags::filter (presets, browseFilter, [this] (int i) { return presetType (i); }, [this] (int i) { return isFavourite (i); },
+                               [this] (int i) { return isHidden (i); });
 }
 
 void Rev2LinkProcessor::loadRandomPreset()
@@ -1178,6 +1372,11 @@ void Rev2LinkProcessor::toggleCopyFromSynth()
     if (! link.isOutputOpen() || ! link.isInputOpen())
     {
         setStatus ("Connect the Rev2 first (SETUP).");
+        return;
+    }
+    if (slotJob.isRunning())
+    {
+        setStatus ("Still writing to the Rev2. Try again when that has finished.");
         return;
     }
     if (! getPresetFolder().isDirectory())

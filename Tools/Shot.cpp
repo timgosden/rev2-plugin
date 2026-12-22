@@ -486,6 +486,228 @@ int main (int argc, char** argv)
         std::cout << proc.getPresets()[0].name << ": " << events.size() / 2 << " notes" << std::endl;
         return 0;
     }
+    // Deleting presets, and writing to the Rev2's own slots, against a pretend Rev2.
+    if (argc > 2 && juce::String (argv[1]) == "slottest")
+    {
+        bool ok = true;
+        const auto check = [&ok] (bool condition, const char* what)
+        {
+            if (! condition) { ok = false; std::cout << "FAIL " << what << std::endl; }
+        };
+        const auto folder = juce::File::createTempFile ("slottest");
+        folder.createDirectory();
+        const auto bankFile = folder.getChildFile ("Bank.syx");
+        juce::File (argv[2]).copyFileTo (bankFile);
+        Rev2LinkProcessor proc;
+        const auto previous = proc.getPresetFolder();
+        proc.setPresetFolder (folder);
+        const auto total = (int) proc.getPresets().size();
+        check (total > 100, "bank loaded");
+
+        // Delete inside a bank: hidden, bank file untouched, and it comes back.
+        const auto bankBytes = bankFile.getSize();
+        check (! proc.hasOwnFile (5) && proc.deletePreset (5).wasOk() && proc.isHidden (5), "hide a preset inside a bank");
+        check ((int) proc.filteredPresets().size() == total - 1 && bankFile.getSize() == bankBytes, "hidden preset leaves the list, file untouched");
+        {
+            Rev2LinkProcessor second;      // another track sees it too
+            second.rescanPresets();
+            check (second.isHidden (5), "hidden is kept in the preset folder");
+        }
+        auto f = proc.getBrowseFilter();
+        f.showHidden = true;
+        proc.setBrowseFilter (f);
+        check ((int) proc.filteredPresets().size() == total, "show hidden");
+        f.showHidden = false;
+        proc.setBrowseFilter (f);
+        proc.unhidePreset (5);
+        check (! proc.isHidden (5) && (int) proc.filteredPresets().size() == total, "unhide");
+
+        // Delete a preset in a file of its own: the file goes to the Trash.
+        juce::File ("~/.local/share/Trash/files").createDirectory();   // where JUCE looks on Linux
+        proc.loadPreset (7);
+        check (proc.savePresetAs ("Bin Me", PresetTags::bass).wasOk(), "save a single preset");
+        const auto own = proc.getCurrentPreset();
+        const auto ownFile = folder.getChildFile ("Saved/Bin Me.syx");
+        check (own >= 0 && proc.hasOwnFile (own) && ownFile.existsAsFile(), "saved preset has its own file");
+        proc.setFavourite (own, true);
+        check (proc.deletePreset (own).wasOk() && ! ownFile.existsAsFile() && (int) proc.getPresets().size() == total, "single preset goes to the Trash");
+        check (! folder.getChildFile ("Preset Tags.json").loadFileAsString().contains ("Bin Me"), "its star and type are forgotten");
+
+        // Favourites plan: starred, not hidden, in library order, then Init to the end.
+        for (int i : { 3, 10, 20 })
+            proc.setFavourite (i, true);
+        proc.deletePreset (10);
+        juce::String problem;
+        const auto plan = proc.favouritesPlan (problem);
+        const auto init = Rev2LinkProcessor::initProgram();
+        check (plan.size() == 512 && problem.isEmpty(), "plan fills 512 slots");
+        if (plan.size() == 512)
+        {
+            check (plan[0].data == proc.getPresets()[3].data && plan[1].data == proc.getPresets()[20].data, "favourites first, hidden one left out");
+            bool rest = true, places = true;
+            for (size_t i = 0; i < plan.size(); ++i)
+            {
+                rest = rest && (i < 2 || plan[i].data == init);
+                places = places && plan[i].bank == (int) i / 128 && plan[i].slot == (int) i % 128 && plan[i].bank < 4;
+            }
+            check (rest, "spare slots are Init");
+            check (places, "slots run U1 P001 to U4 P128");
+        }
+        check ((int) init.getSize() == Rev2Params::dataSize && juce::String::fromUTF8 (static_cast<const char*> (init.getData()) + Rev2Params::nameOffset, 4) == "Init", "Init program");
+
+        // A pretend Rev2: 8 banks of 128, factory banks refuse writes like the real one.
+        struct Synth
+        {
+            std::vector<juce::MemoryBlock> slots;
+            int writes = 0, factoryWrites = 0, requests = 0;
+            bool answers = true, takesWrites = true;
+            int fiddle = 0;      // bytes it changes on the way in
+        } synth;
+        for (int i = 0; i < 1024; ++i)
+        {
+            auto d = proc.getPresets()[(size_t) (i % total)].data;
+            d.setSize ((size_t) Rev2Params::dataSize);
+            d[300] = (char) (i & 0x7f);     // make every slot different
+            d[301] = (char) (i >> 7);
+            synth.slots.push_back (d);
+        }
+        const auto original = synth.slots;
+        const auto backups = folder.getChildFile ("Rev2 Backups");
+        size_t expectBackup = 0;
+        bool backupFirst = true;
+        Rev2SlotJob job;
+        Rev2SlotJob::Summary summary;
+        bool finished = false;
+        job.onFinished = [&] (const Rev2SlotJob::Summary& s) { summary = s; finished = true; };
+        job.request = [&] (int bank, int slot)
+        {
+            ++synth.requests;
+            if (synth.answers)
+                job.received (Rev2SlotJob::makeProgramDump (bank, slot, synth.slots[(size_t) (bank * 128 + slot)]));
+        };
+        job.send = [&] (const juce::MemoryBlock& bytes)
+        {
+            const auto* d = static_cast<const juce::uint8*> (bytes.getData());
+            if (! Rev2Patch::isProgramDump (d, (int) bytes.getSize()))
+                return;
+            ++synth.writes;
+            // By the first write, a whole backup must already be on disk.
+            size_t saved = 0;
+            for (auto& dir : backups.findChildFiles (juce::File::findDirectories, false))
+                saved = juce::jmax (saved, Rev2SlotJob::readBackup (dir).size());
+            backupFirst = backupFirst && saved >= expectBackup;
+            if (d[3] > 3) { ++synth.factoryWrites; return; }
+            if (! synth.takesWrites)
+                return;
+            auto data = Rev2Patch::unpack (d + 5, (int) bytes.getSize() - 5);
+            data.setSize ((size_t) Rev2Params::dataSize);
+            for (int i = 0; i < synth.fiddle; ++i)
+                data[(size_t) (900 + i)] = (char) (data[(size_t) (900 + i)] ^ 1);
+            synth.slots[(size_t) (d[3] * 128 + d[4])] = data;
+        };
+        const auto run = [&] (std::vector<Rev2SlotJob::Write> writes, const char* what)
+        {
+            finished = false;
+            summary = {};
+            synth.writes = synth.requests = 0;
+            expectBackup = writes.size();
+            const auto started = job.start (std::move (writes), backups, what);
+            for (int i = 0; started.wasOk() && ! finished && i < 5000; ++i)
+                job.timerCallback();
+            juce::Thread::sleep (1100);    // backup folders are named to the second
+            return started;
+        };
+        const auto userSame = [&] (const std::vector<juce::MemoryBlock>& a)
+        {
+            for (size_t i = 0; i < 512; ++i)
+                if (a[i] != synth.slots[i])
+                    return false;
+            return true;
+        };
+        const auto factorySame = [&]
+        {
+            for (size_t i = 512; i < 1024; ++i)
+                if (original[i] != synth.slots[i])
+                    return false;
+            return true;
+        };
+
+        // One slot.
+        std::vector<Rev2SlotJob::Write> one (1);
+        one[0].bank = 3; one[0].slot = 127; one[0].data = proc.getPresets()[3].data;
+        check (run (one, "one slot").wasOk() && finished && summary.ok && summary.written == 1 && synth.writes == 1, "one slot stored and read back");
+        check (synth.slots[511] == proc.getPresets()[3].data && backupFirst, "one slot holds the preset, backed up first");
+        const auto firstBackup = Rev2SlotJob::readBackup (summary.backup);
+        check (firstBackup.size() == 1 && firstBackup[0].bank == 3 && firstBackup[0].slot == 127 && firstBackup[0].data == original[511], "one-slot backup holds what was there");
+        check (run (firstBackup, "undo").wasOk() && summary.ok && userSame (original), "one-slot backup restores");
+
+        // All favourites.
+        std::vector<juce::MemoryBlock> wanted;
+        for (auto& w : plan)
+            wanted.push_back (w.data);
+        check (run (plan, "favourites").wasOk() && finished && summary.ok, "favourites job finishes");
+        check (summary.written + summary.unchanged == 512 && synth.writes == summary.written, "every slot written or already right");
+        check (userSame (wanted) && factorySame() && synth.factoryWrites == 0, "U banks hold the plan, factory banks untouched");
+        check (backupFirst, "the whole backup was on disk before the first write");
+        const auto fullBackup = summary.backup;
+        const auto saved = Rev2SlotJob::readBackup (fullBackup);
+        bool backupRight = saved.size() == 512 && fullBackup.getChildFile ("Rev2 U1.syx").existsAsFile() && fullBackup.getChildFile ("Rev2 U4.syx").existsAsFile();
+        for (auto& w : saved)
+            backupRight = backupRight && w.data == original[(size_t) (w.bank * 128 + w.slot)];
+        check (backupRight, "backup holds all 512 as they were");
+
+        // Again: nothing to do, nothing sent.
+        check (run (plan, "again").wasOk() && summary.ok && summary.written == 0 && summary.unchanged == 512 && synth.writes == 0, "second run writes nothing");
+
+        // Restore.
+        check (run (saved, "restore").wasOk() && summary.ok && userSame (original) && factorySame(), "restore puts every slot back");
+        proc.rescanPresets();
+        check ((int) proc.getPresets().size() == total && proc.slotBackups().size() >= 4, "backups are listed, and aren't presets");
+
+        // Refusals: factory banks, bad slots, short programs, the same slot twice.
+        auto bad = one;
+        bad[0].bank = 4;
+        check (run (bad, "factory").failed() && synth.requests == 0 && synth.writes == 0, "factory bank refused");
+        bad = one; bad[0].slot = 128;
+        check (run (bad, "slot").failed(), "slot 129 refused");
+        bad = one; bad[0].data.setSize (100);
+        check (run (bad, "short").failed(), "short program refused");
+        bad = one; bad.push_back (one[0]);
+        check (run (bad, "twice").failed(), "same slot twice refused");
+
+        // A synth that doesn't answer: no backup, so nothing is written.
+        synth.answers = false;
+        check (run (plan, "silent").wasOk() && finished && ! summary.ok && synth.writes == 0 && userSame (original), "no reply means no write");
+        synth.answers = true;
+
+        // A synth that ignores writes: stops at the first slot, says so.
+        synth.takesWrites = false;
+        check (run (plan, "deaf").wasOk() && finished && ! summary.ok && synth.writes == 3 && summary.written == 0, "a slot that doesn't take stops the job");
+        synth.takesWrites = true;
+
+        // A synth that tidies a few bytes: stored, and reported.
+        synth.fiddle = 3;
+        check (run (one, "fiddle").wasOk() && summary.ok && summary.written == 1 && summary.different == 1 && summary.differentBytes == 3, "small read-back differences are reported");
+        synth.fiddle = 200;
+        check (run (one, "mangle").wasOk() && ! summary.ok, "big read-back differences fail");
+        synth.fiddle = 0;
+
+        // STOP part way.
+        synth.slots = original;
+        finished = false;
+        expectBackup = 512;
+        check (job.start (plan, backups, "stop").wasOk(), "start for stop");
+        for (int i = 0; i < 10; ++i)
+            job.timerCallback();
+        job.stop();
+        check (finished && ! summary.ok && ! job.isRunning() && summary.message.contains ("Stopped"), "stop");
+
+        proc.setPresetFolder (previous);
+        folder.deleteRecursively();
+        std::cout << "slottest " << (ok ? "passed" : "FAILED") << std::endl;
+        return ok ? 0 : 1;
+    }
+
     // Preset browser: CANCEL puts the sound back, SAVE AS writes a named, typed preset.
     if (argc > 2 && juce::String (argv[1]) == "browsertest")
     {
@@ -682,7 +904,7 @@ int main (int argc, char** argv)
         PresetTags::Filter f;
         if (argc > 4) f.type = PresetTags::typeFromName (argv[4]);
         proc.setBrowseFilter (f);
-        panel.showPresetsForScreenshot();
+        panel.showPresetsForScreenshot (argc > 5 ? juce::String (argv[5]).getIntValue() : 0);
     }
     const auto image = panel.createComponentSnapshot (panel.getLocalBounds(), false, 2.0f);
     juce::File out (juce::File::getCurrentWorkingDirectory().getChildFile (argc > 1 ? argv[1] : "panel.png"));
