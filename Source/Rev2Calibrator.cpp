@@ -337,94 +337,91 @@ void Rev2Calibrator::buildExtraSteps()
         steps.push_back (std::move (s));
     };
     auto withExtra = [] (Set a, const Set& b) { a.insert (a.end(), b.begin(), b.end()); return a; };
-    auto silent = [] (const juce::String& layer)
+
+    const Set noFx = { { "fxon", 0 } };
+
+    // Round 6 (rounds 1 to 5 are in the git history; their recordings are fitted): how velocity
+    // drives the filter. About a minute, the last run before the Rev2 is out of reach for some
+    // weeks. Most useful first, and every step stands on its own, so a stopped run is still useful.
+    auto phrase = [this, &add] (const juce::String& section, const juce::String& name, const Set& set, std::vector<std::pair<int, int>> notesAndVelocities,
+                                float hold, float release, int patch = -1)
     {
-        return Set { { layer + "osc1shape", 0 }, { layer + "osc2shape", 0 }, { layer + "noise", 0 }, { layer + "sub", 0 } };
+        bool first = true;
+        for (auto& nv : notesAndVelocities)
+        {
+            add (section, name, set, nv.first, hold, release);
+            auto& s = steps.back();
+            s.velocity = nv.second;  s.patch = patch;  s.keep = ! first;  s.gap = 0.03f;
+            first = false;
+        }
     };
 
-    // Round 5 (rounds 1 to 4 are in the git history; their recordings are fitted). This is the
-    // last run before the Rev2 is out of reach for some weeks, so the most valuable sections
-    // come first and every step stands on its own: a run stopped part way is still useful.
-    // Sections 1 to 3, 6 and 7 play the grabbed patch (Sitcom Piano), 4 and 5 the plain patch.
-    const Set noFx = { { "fxon", 0 } };
-    const Set bOnly = withExtra (silent ("a:"), noFx), aOnly = withExtra (silent ("b:"), noFx);
-    const Set aStill = withExtra (aOnly, { { "a:slop", 0 } }), bStill = withExtra (bOnly, { { "b:slop", 0 } });
-
-    // 1. The warble, note by note. Mod slot 1 (Audio Out to Osc 2 Freq) pulls the main layer's
-    //    osc 2 off 4x osc 1, by an amount and in a direction that change with the note; that
-    //    offset is the beat on the high notes. Main layer alone, drift off, every semitone.
-    for (int note = 48; note <= 84; ++note)
-        add ("a-pull", "as-patch", aStill, note, 1.5f, 0.2f, {}, true);
-
-    // 2. The tones two notes make together: the low end under the chords. Main layer alone as
-    //    the patch has it, with slot 1 off and at half, and with the filter audio mod off; then
-    //    the whole patch, and the pad alone on two of the pairs.
-    struct Pair { int low, high; };
-    const Pair pairs[] = { { 48, 55 }, { 48, 64 }, { 55, 64 }, { 60, 67 }, { 60, 76 } };
-    for (auto& pr : pairs)
+    // 1. The velocity law itself, read from the pitch of the self-oscillating filter (plain
+    //    patch, oscillators off, envelope held at its top): Env Velocity 36 and 127.
     {
-        add ("pairs", "a-as-patch", aStill, pr.low, 3.0f, 0.3f, { pr.high }, true);
-        add ("pairs", "a-slot1-off", withExtra (aStill, { { "a:mod1amt", 127 } }), pr.low, 3.0f, 0.3f, { pr.high }, true);
-        add ("pairs", "a-slot1-53", withExtra (aStill, { { "a:mod1amt", 127 + 53 } }), pr.low, 3.0f, 0.3f, { pr.high }, true);
-        add ("pairs", "a-no-audiomod", withExtra (aStill, { { "a:audiomod", 0 } }), pr.low, 3.0f, 0.3f, { pr.high }, true);
-        add ("pairs", "whole", noFx, pr.low, 3.0f, 0.3f, { pr.high }, true);
+        const Set ring = { { "osc1shape", 0 }, { "reso", 127 }, { "keyamt", 0 }, { "fenvsustain", 127 } };
+        phrase ("vel-filter", "envvel-36", withExtra (ring, { { "cutoff", 60 }, { "fenvvel", 36 } }),
+                { { 60, 1 }, { 60, 20 }, { 60, 40 }, { 60, 60 }, { 60, 80 }, { 60, 100 }, { 60, 115 }, { 60, 127 } }, 0.3f, 0.05f);
+        phrase ("vel-filter", "envvel-127", withExtra (ring, { { "cutoff", 48 }, { "fenvvel", 127 } }),
+                { { 60, 15 }, { 60, 30 }, { 60, 45 }, { 60, 60 }, { 60, 75 } }, 0.3f, 0.05f);
+        // The decay between the two settings measured in CALIBRATE (48 and 64).
+        add ("vel-filter", "decay-59", { { "osc1shape", 0 }, { "reso", 127 }, { "keyamt", 0 }, { "cutoff", 36 }, { "fenvamt", 227 }, { "fenvdecay", 59 } }, 60, 0.6f, 0.1f);
     }
-    for (int i : { 0, 3 })
-        add ("pairs", "b-only", bOnly, pairs[i].low, 3.0f, 0.3f, { pairs[i].high }, true);
 
-    // 3. The pad layer alone across the keyboard, short and held, then one note eight times
-    //    over without reloading the patch, so each of the pad's four voices plays it twice.
-    for (int note = 48; note <= 84; note += 3)
+    // 2. The patch Tim pointed at (BoiteMusique, from the preset list), effects off: each layer
+    //    alone and both, across velocities and notes. A layer is silenced at its VCA, because
+    //    its filter rings by itself. Releases are shortened on the single-layer steps so one
+    //    note's tail is gone before the next.
+    if (! bank.empty())
     {
-        add ("b-keys", "short", bOnly, note, 0.15f, 1.0f, {}, true);
-        add ("b-keys", "held", bOnly, note, 1.5f, 0.4f, {}, true);
-    }
-    for (int note : { 67, 76 })
-        for (int i = 0; i < 8; ++i)
+        const Set quickRelease = { { "aenvrelease", 40 }, { "fenvrelease", 40 }, { "env3release", 40 } };
+        auto off = [] (const juce::String& layer)
         {
-            add ("b-keys", "voices-" + juce::String (note), bOnly, note, 0.5f, 0.6f, {}, true);
-            steps.back().keep = i > 0;  steps.back().gap = 0.0f;
+            return Set { { layer + "aenvamt", 0 }, { layer + "aenvvel", 0 }, { layer + "vcalevel", 0 },
+                         { layer + "osc1shape", 0 }, { layer + "osc2shape", 0 }, { layer + "noise", 0 }, { layer + "sub", 0 } };
+        };
+        const Set bAlone = withExtra (withExtra (off ("a:"), noFx), quickRelease), aAlone = withExtra (withExtra (off ("b:"), noFx), quickRelease);
+        std::vector<std::pair<int, int>> grid;
+        for (int note : { 60, 48, 72 })
+            for (int vel : { 30, 50, 70, 90, 110, 127 })
+                grid.push_back ({ note, vel });
+        phrase ("boite", "b-alone", bAlone, grid, 0.35f, 0.35f, 0);
+        phrase ("boite", "a-alone", aAlone, grid, 0.35f, 0.35f, 0);
+        phrase ("boite-whole", "fx-off", noFx, { { 60, 30 }, { 60, 50 }, { 60, 70 }, { 60, 90 }, { 60, 110 }, { 60, 127 },
+                                                 { 72, 30 }, { 72, 50 }, { 72, 70 }, { 72, 90 }, { 72, 110 }, { 72, 127 } }, 0.35f, 0.6f, 0);
+        phrase ("boite-whole", "as-loaded", {}, { { 60, 50 }, { 60, 90 }, { 60, 127 } }, 0.35f, 0.65f, 0);
+        // One thing taken out at a time, at two velocities: velocity into osc 1's pitch,
+        // Envelope 3 into resonance, sync, velocity into the filter envelope.
+        for (const char* layer : { "b:", "a:" })
+        {
+            const juce::String l (layer);
+            const Set& alone = l == "b:" ? bAlone : aAlone;
+            for (auto& v : std::vector<std::pair<juce::String, Set>> { { "no-vel-pitch", { { l + "velamt", 127 } } }, { "no-env3", { { l + "env3amt", 127 } } },
+                                                                      { "no-sync", { { l + "sync", 0 } } }, { "no-vel-filter", { { l + "fenvvel", 0 } } } })
+                phrase ("boite-parts", l.substring (0, 1) + "-" + v.first, withExtra (alone, v.second), { { 60, 70 }, { 60, 120 } }, 0.35f, 0.35f, 0);
         }
-
-    // 4. The filter nearly shut (plain patch). A saw at 65 Hz through cutoffs from 3 to 37 Hz:
-    //    the level should fall 6 dB a step in 2-pole and 12 in 4-pole, unless the corner stops
-    //    going down. Then noise through cutoffs of 30 to 72 at three resonances, for where the
-    //    peak sits and how tall it is that low.
-    for (int poles : { 0, 1 })
-        for (int reso : { 0, 90 })
-            for (int cutoff = 8; cutoff <= 50; cutoff += 6)
-                add ("filter-floor", poles == 0 ? "saw-2-pole" : "saw-4-pole",
-                     { { "osc1shape", 1 }, { "poles", poles }, { "reso", reso }, { "cutoff", cutoff } }, 48, 0.6f, 0.1f);
-    for (int poles : { 0, 1 })
-        for (int reso : { 0, 45, 90 })
-            for (int cutoff : { 30, 40, 50, 60, 72 })
-                add ("filter-floor", poles == 0 ? "noise-2-pole" : "noise-4-pole",
-                     { { "osc1shape", 0 }, { "noise", 127 }, { "poles", poles }, { "reso", reso }, { "cutoff", cutoff } }, 60, 1.2f, 0.1f);
-
-    // 5. The ramp's size between the Cs (plain patch): the triangle at Shape Mod 99 and the
-    //    pulse at 50 on every semitone for two octaves. The thin pulse left at 99 and the
-    //    pulse's width both follow the ramp's size.
-    for (int note = 48; note <= 72; ++note)
-    {
-        add ("semitones", "triangle-99", { { "osc1shape", 3 }, { "osc1shapemod", 99 } }, note, 0.4f, 0.08f);
-        add ("semitones", "pulse-50", { { "osc1shape", 4 }, { "osc1shapemod", 50 } }, note, 0.4f, 0.08f);
     }
 
-    // 6. The warble again with slot 1 off (where osc 2 sits by itself) and full on, every
-    //    third semitone.
-    for (int note = 48; note <= 84; note += 3)
+    // 3. Velocity into osc 1's pitch through the Velocity slot (plain saw): +21 as in that
+    //    patch, and full.
+    phrase ("vel-osc", "amount-21", { { "veldest", 1 }, { "velamt", 148 } }, { { 60, 1 }, { 60, 40 }, { 60, 80 }, { 60, 127 } }, 0.25f, 0.05f);
+    phrase ("vel-osc", "amount-127", { { "veldest", 1 }, { "velamt", 254 } }, { { 60, 40 }, { 60, 80 }, { 60, 127 } }, 0.25f, 0.05f);
+
+    // 4. The synced pair by itself (plain patch, filter open): osc 1 alone, then the mix the
+    //    patch uses.
     {
-        add ("a-pull", "slot1-off", withExtra (aStill, { { "a:mod1amt", 127 } }), note, 1.5f, 0.2f, {}, true);
-        add ("a-pull", "slot1-127", withExtra (aStill, { { "a:mod1amt", 254 } }), note, 1.5f, 0.2f, {}, true);
+        const Set sync = { { "osc1shape", 3 }, { "osc1freq", 62 }, { "osc2shape", 3 }, { "osc2freq", 24 }, { "sync", 1 } };
+        phrase ("sync", "osc1-only", withExtra (sync, { { "mix", 0 } }), { { 48, 100 }, { 60, 100 }, { 72, 100 } }, 0.4f, 0.05f);
+        phrase ("sync", "mix-75", withExtra (sync, { { "mix", 75 } }), { { 48, 100 }, { 60, 100 }, { 72, 100 } }, 0.4f, 0.05f);
     }
 
-    // 7. What the pad's filter audio mod listens to: osc 1 as a plain triangle and with its
-    //    Shape Mod 99 pulse, at three amounts.
-    for (int shapeMod : { 0, 99 })
-        for (int amount : { 35, 70, 127 })
-            for (int note : { 60, 76 })
-                add ("b-audiomod", shapeMod == 0 ? "plain-triangle" : "triangle-99",
-                     withExtra (bStill, { { "b:osc1shapemod", shapeMod }, { "b:audiomod", amount } }), note, 1.5f, 0.4f, {}, true);
+    // 5. Envelope 3 into resonance with velocity (noise through the 4-pole filter, envelope
+    //    held): the height of the peak at three velocities, with and without the knob at 96.
+    {
+        const Set noise = { { "osc1shape", 0 }, { "noise", 127 }, { "cutoff", 96 }, { "keyamt", 0 }, { "env3dest", 11 }, { "env3amt", 161 }, { "env3vel", 127 }, { "env3sustain", 127 } };
+        phrase ("vel-reso", "from-0", noise, { { 60, 1 }, { 60, 64 }, { 60, 127 } }, 0.9f, 0.05f);
+        phrase ("vel-reso", "from-64", withExtra (noise, { { "reso", 64 } }), { { 60, 1 }, { 60, 127 } }, 0.9f, 0.05f);
+    }
 }
 
 juce::MemoryBlock Rev2Calibrator::plainProgram (const juce::MemoryBlock& from)
@@ -450,7 +447,7 @@ juce::MemoryBlock Rev2Calibrator::plainProgram (const juce::MemoryBlock& from)
 //==============================================================================
 juce::String Rev2Calibrator::runName() const
 {
-    return runKind == Run::extra ? "extra5" : runKind == Run::bank ? "bank" : "full";
+    return runKind == Run::extra ? "extra6" : runKind == Run::bank ? "bank" : "full";
 }
 
 juce::String Rev2Calibrator::start (const juce::MemoryBlock& baseProgram, double sampleRate, int midiChannel, Run run)
@@ -563,15 +560,16 @@ juce::String Rev2Calibrator::start (const juce::MemoryBlock& baseProgram, double
             backup.replaceWithData (syx.getData(), syx.getSize());
     }
 
-    if (run == Run::bank)
+    if (! bank.empty())
     {
         // Each patch as it is played (effects off and so on), so the soft synth can play the same.
         const auto dir = folder.getChildFile ("patches");
         dir.createDirectory();
         for (auto& st : steps)
-            if (st.patch >= 0 && ! st.keep)
+            if (st.patch >= 0 && st.patch < (int) bank.size() && ! st.keep)
             {
-                const auto prog = programFor (st);
+                // (EXTRA TESTS: the patch as it is in the list. Each step's own settings are in the manifest.)
+                const auto prog = run == Run::bank ? programFor (st) : bank[(size_t) st.patch].second;
                 juce::MemoryBlock syx;
                 const juce::uint8 f0 = 0xF0, f7 = 0xF7;
                 const auto dump = Rev2Patch::makeEditBufferDump (static_cast<const juce::uint8*> (prog.getData()), (int) prog.getSize());
@@ -628,6 +626,28 @@ double Rev2Calibrator::minutesOf (const std::vector<Step>& list)
     return seconds / 60.0;
 }
 
+juce::String Rev2Calibrator::describeExtraSteps()
+{
+    Rev2Link dummyLink;
+    Rev2Calibrator c (dummyLink);
+    c.steps.clear();
+    c.bank = { { "the patch from the preset list", {} } };
+    c.buildExtraSteps();
+    juce::String text;
+    for (auto& s : c.steps)
+    {
+        text << s.section << " / " << s.name << "  note " << s.note << " vel " << s.velocity << " hold " << s.hold << " release " << s.release
+             << (s.keep ? " keep" : "") << (s.patch >= 0 ? " patch" : "") << " :";
+        for (auto& kv : s.set)
+        {
+            const auto id = kv.first.startsWith ("a:") || kv.first.startsWith ("b:") ? kv.first.substring (2) : kv.first;
+            text << " " << kv.first << "=" << kv.second << (Rev2Params::find (id) == nullptr ? " (UNKNOWN)" : "");
+        }
+        text << "\n";
+    }
+    return text;
+}
+
 double Rev2Calibrator::extraMinutes()
 {
     static const double minutes = []
@@ -635,6 +655,7 @@ double Rev2Calibrator::extraMinutes()
         Rev2Link dummyLink;
         Rev2Calibrator c (dummyLink);
         c.steps.clear();
+        c.bank = { { "the patch from the preset list", {} } };   // counted as found
         c.buildExtraSteps();
         return minutesOf (c.steps);
     }();

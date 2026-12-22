@@ -32,6 +32,8 @@ public:
     static juce::MemoryBlock plainProgram (const juce::MemoryBlock& from);
     static double topUpMinutes();   // the sections a top-up records again
     static double extraMinutes();
+    // The EXTRA TESTS list as text, one step a line, with any setting name the synth doesn't have marked (for checking a new round).
+    static juce::String describeExtraSteps();
 
     // Audio thread: the Rev2's audio for this block.
     void process (const float* left, const float* right, int numSamples);

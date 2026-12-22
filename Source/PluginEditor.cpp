@@ -1328,7 +1328,7 @@ void Rev2Panel::paintSetup (juce::Graphics& g, juce::Rectangle<int>)
     beside (calibrateButton, 0, "Plays about " + juce::String (juce::roundToInt (Rev2Calibrator::estimateMinutes()))
                                     + " minutes of test sounds on the Rev2 and records them, to tune the soft synth.");
     beside (extraButton, 1, "Plays about " + juce::String (juce::roundToInt (Rev2Calibrator::extraMinutes()))
-                                + " minutes of follow-up tests, playing phrases on the patch you have loaded, so GRAB Sitcom Piano first.");
+                                + " minute of velocity and filter tests. It loads its own patches (BoiteMusique from your presets), so just press it.");
     {
         const int n = processor.bankTestCount();
         beside (bankButton, 2, "Plays a chord and an arpeggio on the " + juce::String (n) + " patches in the browser's list now, effects off: about "

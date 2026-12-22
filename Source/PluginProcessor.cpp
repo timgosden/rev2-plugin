@@ -526,10 +526,20 @@ void Rev2LinkProcessor::toggleCalibration (bool extra, bool bank)
             return;
         }
     }
+    else if (extra)
+    {
+        // EXTRA TESTS plays one patch from the preset list by name, when it is there.
+        ensurePresets();
+        for (auto& p : presets)
+            if (p.data.getSize() > 0 && p.name.trim().equalsIgnoreCase ("BoiteMusique"))
+            {
+                list.emplace_back (p.name.trim(), p.data);
+                break;
+            }
+    }
     link.followHardware = false; // the test patches shouldn't be grabbed back
     calibrating = true;
-    if (bank)
-        calibrator.setBank (std::move (list));
+    calibrator.setBank (std::move (list));   // empty for CALIBRATE
     const auto error = calibrator.start (getProgram(), sampleRate, juce::jlimit (1, 16, midiChannel.load()),
                                          bank ? Rev2Calibrator::Run::bank : extra ? Rev2Calibrator::Run::extra : Rev2Calibrator::Run::full);
     if (error.isNotEmpty())

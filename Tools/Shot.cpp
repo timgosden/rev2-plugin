@@ -72,7 +72,7 @@ int main (int argc, char** argv)
                     if (syx.getSize() > 5)
                         prog = Rev2Patch::unpack (static_cast<const juce::uint8*> (syx.getData()) + 4, (int) syx.getSize() - 5);
                 }
-                else
+                // (A bank step's settings, effects off and arpeggiator off, go on top of its patch.)
                 if (auto* o = st["set"].getDynamicObject())
                     for (auto& kv : o->getProperties())
                         set (prog, kv.name.toString(), (int) kv.value);
@@ -890,6 +890,11 @@ int main (int argc, char** argv)
         return 0;
     }
 
+    if (argc > 2 && juce::String (argv[2]) == "extrasteps")
+    {
+        std::cout << Rev2Calibrator::describeExtraSteps() << std::endl;
+        return 0;
+    }
     std::cout << "calibration: " << Rev2Calibrator::estimateMinutes() << " minutes, top-up " << Rev2Calibrator::topUpMinutes() << " minutes, extra " << Rev2Calibrator::extraMinutes() << " minutes" << std::endl;
     Rev2Panel panel (proc);
     if (argc > 2 && juce::String (argv[2]) == "setup")
