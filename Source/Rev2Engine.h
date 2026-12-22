@@ -98,6 +98,7 @@ private:
         float auHeld = 0.0f, auDc = 0.0f, leak = 0.013f;
         float auOwn[128] = {};
         bool warm = false;   // its filter holds a live signal (see startVoice)
+        bool hush = false;   // silenced while a retriggered unison note waits to start (see voiceOn)
         int layer = 0, note = 60, index = 0, chordOffset = 0;
         float velocity = 1.0f, detuneCents = 0.0f, pan = 0.0f;
         float seq[4] = {};                     // gated sequencer values this voice took at its key press (Key Step)
@@ -129,6 +130,7 @@ private:
     bool layerPlays (int layer, int note) const;
     Player::Mode modeFor (int layer) const;
     void voiceOn (int layer, int note, float velocity, bool sameVoice = false);
+    void startMono (int layer, int note, float velocity);
     void voiceOff (int layer, int note);
     void advancePlayers (int samples);
     void fireStep (int layer);
@@ -180,6 +182,8 @@ private:
     struct MonoKey { int note; float velocity; };
     MonoKey monoKeys[2][16] {};
     int monoCount[2] = { 0, 0 }, monoNote[2] = { -1, -1 };
+    double monoWait[2] = { 0.0, 0.0 };       // samples until a retriggered unison note starts
+    MonoKey monoWaitNote[2] {};
     bool monoForget (int layer, int note);
     int monoWinner (int layer) const;
     void monoMove (int layer, int note);

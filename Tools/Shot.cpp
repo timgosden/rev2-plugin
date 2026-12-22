@@ -436,13 +436,13 @@ int main (int argc, char** argv)
                 Rev2Engine e;
                 e.prepare (48000.0);
                 e.setProgram (static_cast<const juce::uint8*> (d.getData()), (int) d.getSize());
-                juce::AudioBuffer<float> buffer (2, 256);
+                juce::AudioBuffer<float> buffer (2, 512);          // 10.7 ms: longer than a retrigger's wait
                 std::vector<int> got;
                 for (auto& k : keys)
                 {
                     juce::MidiBuffer midi;
                     midi.addEvent (k.second ? juce::MidiMessage::noteOn (1, k.first, (juce::uint8) 100) : juce::MidiMessage::noteOff (1, k.first), 0);
-                    e.render (buffer, midi, 256);
+                    e.render (buffer, midi, 512);
                     got.push_back (e.soundingNote (0));
                 }
                 return got;
@@ -452,6 +452,23 @@ int main (int argc, char** argv)
             expect ("unison high note", sounding (1, keys), { 60, 64, 64, 64, 64, -1 });
             expect ("unison last note", sounding (2, keys), { 60, 64, 55, 64, 64, -1 });
             expect ("unison last note retrigger", sounding (5, keys), { 60, 64, 55, 64, 64, -1 });
+            // A key that retriggers while another is held starts 8.5 ms later.
+            {
+                auto d = base();
+                set (d, 123, 1); set (d, 124, 1); set (d, 122, 5);
+                Rev2Engine e;
+                e.prepare (48000.0);
+                e.setProgram (static_cast<const juce::uint8*> (d.getData()), (int) d.getSize());
+                juce::AudioBuffer<float> buffer (2, 256);
+                juce::MidiBuffer first, second, none;
+                first.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100), 0);
+                second.addEvent (juce::MidiMessage::noteOn (1, 64, (juce::uint8) 100), 0);
+                std::vector<int> got;
+                e.render (buffer, first, 256);   got.push_back (e.soundingNote (0));
+                e.render (buffer, second, 256);  got.push_back (e.soundingNote (0));   // 5.3 ms on: still waiting
+                e.render (buffer, none, 256);    got.push_back (e.soundingNote (0));   // 10.7 ms on: started
+                expect ("unison retrigger waits 8.5 ms", got, { 60, 60, 64 });
+            }
         }
 
         std::cout << (failures == 0 ? "ALL PASS" : "FAILURES: ") << (failures == 0 ? juce::String() : juce::String (failures)) << std::endl;

@@ -326,6 +326,7 @@ void Rev2Engine::reset()
     layerRobin[0] = layerRobin[1] = 0;
     monoCount[0] = monoCount[1] = 0;
     monoNote[0] = monoNote[1] = -1;
+    monoWait[0] = monoWait[1] = 0.0;
     std::fill (std::begin (subHang), std::end (subHang), 0.0f);
     tickPos = 0;
     // Same notes in, same audio out: bounces match real time and tests can null.
@@ -573,7 +574,7 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
 {
     const auto& l = layers[layer];
     const bool wasActive = v.active;
-    v.active = true;  v.held = true;  v.sustained = false;
+    v.active = true;  v.held = true;  v.sustained = false;  v.hush = false;
     if (! wasActive)
         std::fill (std::begin (v.auOwn), std::end (v.auOwn), 0.0f);
     for (int t = 0; t < 4; ++t)
@@ -736,6 +737,30 @@ int Rev2Engine::soundingNote (int layer) const
     return -1;
 }
 
+void Rev2Engine::startMono (int layer, int note, float velocity)
+{
+    const auto& l = layers[layer];
+    monoNote[layer] = note;
+    // Measured (EXTRA TESTS, 8-voice Rev2): unison stops at 4 voices; 5 to 8 sound as 4.
+    const int n = l.chordNotes > 0 ? l.chordNotes : juce::jmin (l.unisonVoices, polyphony / 2);
+    const int first = layerMode == 0 ? 0 : layer * (polyphony / 2);
+    for (int i = 0; i < (layerMode == 0 ? polyphony : polyphony / 2); ++i)
+        if (i >= n && voices[first + i].layer == layer)
+            voices[first + i].active = false;
+    // Measured: the voices sit in pairs either side of the note, at 1, 2, 3 ... times the
+    // Detune knob in cents (4 voices at 16: -32, -16, +16, +32). An odd one out stays on the note.
+    for (int i = 0; i < n; ++i)
+    {
+        const int pair = i / 2 + 1;
+        const float side = (n % 2 == 1 && i == n - 1) ? 0.0f : (i % 2 == 0 ? -1.0f : 1.0f);
+        auto& v = voices[first + i];
+        v.chordOffset = l.chordNotes > 0 ? l.chord[i] : 0;
+        startVoice (v, layer, juce::jlimit (0, 127, note + v.chordOffset), velocity,
+                    l.chordNotes > 0 ? 0.0f : side * (float) pair * (float) l.unisonDetune, i);
+    }
+    lastPitch[layer] = (float) note;
+}
+
 void Rev2Engine::voiceOn (int layer, int note, float velocity, bool sameVoice)
 {
     note = juce::jlimit (0, 127, note);
@@ -759,28 +784,26 @@ void Rev2Engine::voiceOn (int layer, int note, float velocity, bool sameVoice)
             monoMove (layer, note);                           // no retrigger: the envelopes carry on
             return;
         }
-        monoNote[layer] = note;
-        // Measured (EXTRA TESTS, 8-voice Rev2): unison stops at 4 voices; 5 to 8 sound as 4.
-        const int n = l.chordNotes > 0 ? l.chordNotes : juce::jmin (l.unisonVoices, polyphony / 2);
-        const int first = layerMode == 0 ? 0 : layer * (polyphony / 2);
-        for (int i = 0; i < (layerMode == 0 ? polyphony : polyphony / 2); ++i)
-            if (i >= n && voices[first + i].layer == layer)
-                voices[first + i].active = false;
-        // Measured: the voices sit in pairs either side of the note, at 1, 2, 3 ... times the
-        // Detune knob in cents (4 voices at 16: -32, -16, +16, +32). An odd one out stays on the note.
-        for (int i = 0; i < n; ++i)
+        if (legato || monoWait[layer] > 0.0)
         {
-            const int pair = i / 2 + 1;
-            const float side = (n % 2 == 1 && i == n - 1) ? 0.0f : (i % 2 == 0 ? -1.0f : 1.0f);
-            auto& v = voices[first + i];
-            v.chordOffset = l.chordNotes > 0 ? l.chord[i] : 0;
-            startVoice (v, layer, juce::jlimit (0, 127, note + v.chordOffset), velocity,
-                        l.chordNotes > 0 ? 0.0f : side * (float) pair * (float) l.unisonDetune, i);
+            // A key that retriggers while another is still held costs 8.5 ms of silence before
+            // its note starts. Measured on the 300-patch play-through: with four keys landing
+            // together every Last Retrigger patch starts 25 to 28 ms late (12 of 12; three
+            // retriggers), while their single notes, and every other key mode, start on time.
+            for (auto& v : voices)
+                if (v.active && v.layer == layer)
+                    v.hush = true;
+            monoWait[layer] += 0.0085 * sr;
+            monoWaitNote[layer] = { note, velocity };
+            monoNote[layer] = note;
+            lastPitch[layer] = (float) note;
+            return;
         }
+        startMono (layer, note, velocity);
     }
     else
     {
-        monoCount[layer] = 0;  monoNote[layer] = -1;
+        monoCount[layer] = 0;  monoNote[layer] = -1;  monoWait[layer] = 0.0;
         // The gated sequencer gates the voice its key already has: each step carries on from
         // where that voice's envelopes had got to. Measured on the 300-patch play-through
         // (Stalactites, amp attack 93 on sixteenth steps): the level climbs step after step with
@@ -810,7 +833,22 @@ void Rev2Engine::voiceOff (int layer, int note)
     {
         if (note != monoNote[layer])
             return;                                           // a key that was not sounding
-        if (monoCount[layer] > 0)
+        if (monoWait[layer] > 0.0)
+        {
+            // The key came up before its note had started: the wait goes on for the key that
+            // now has priority, or ends with nothing to play.
+            if (monoCount[layer] > 0)
+            {
+                const int next = monoWinner (layer);
+                for (int i = 0; i < monoCount[layer]; ++i)
+                    if (monoKeys[layer][i].note == next)
+                        monoWaitNote[layer] = monoKeys[layer][i];
+                monoNote[layer] = next;
+                return;
+            }
+            monoWait[layer] = 0.0;
+        }
+        else if (monoCount[layer] > 0)
         {
             monoMove (layer, monoWinner (layer));             // back to a key that is still down
             return;
@@ -1000,6 +1038,17 @@ void Rev2Engine::fireStep (int layer)
 void Rev2Engine::advancePlayers (int samples)
 {
     for (int layer = 0; layer < 2; ++layer)
+        if (monoWait[layer] > 0.0)
+        {
+            monoWait[layer] -= samples;
+            if (monoWait[layer] <= 0.0)
+            {
+                monoWait[layer] = 0.0;
+                startMono (layer, monoWaitNote[layer].note, monoWaitNote[layer].velocity);
+            }
+        }
+
+    for (int layer = 0; layer < 2; ++layer)
     {
         auto& p = players[layer];
         const auto& l = layers[layer];
@@ -1164,6 +1213,7 @@ void Rev2Engine::handleMidi (const juce::MidiMessage& m)
             p.gateOpen = false;
             p.running = false;
         }
+        monoWait[0] = monoWait[1] = 0.0;
     }
     else if (m.isController())
     {
@@ -1609,7 +1659,7 @@ void Rev2Engine::updateVoice (Voice& v)
         static constexpr float volumeGain[] = { 0.0f, 0.074f, 0.234f, 0.692f, 1.0f };
         const float vpos = juce::jlimit (0.0f, 3.999f, (float) l.volume / 127.0f * 4.0f);
         const int vi = (int) vpos;
-        v.gainTarget = level * (volumeGain[vi] + (vpos - (float) vi) * (volumeGain[vi + 1] - volumeGain[vi]));
+        v.gainTarget = v.hush ? 0.0f : level * (volumeGain[vi] + (vpos - (float) vi) * (volumeGain[vi + 1] - volumeGain[vi]));
 
         // Pan Mod Mode, from the guide: Alternate sends pan modulation to the spread (each voice moves
         // further from or nearer to the centre); Fixed pans the whole program.
