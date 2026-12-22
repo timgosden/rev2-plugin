@@ -117,10 +117,10 @@ namespace
         }
         return sum / (float) n;
     }
-    inline float folded (float phase, float inc, float core, float mean, const Fold& f)
+    inline float folded (float phase, float inc, float core, float mean, const Fold& f, float hiss = 0.0f)
     {
         const bool turns = core > f.c;                     // a ramp smaller than the turn never folds, and comes out as a ramp
-        const float turn = turns ? f.c / core : 1.0f, u = core * phase - f.c;
+        const float turn = turns ? f.c / core : 1.0f, u = core * phase - f.c + hiss;
         const float lean = phase < turn ? phase / turn - 0.5f : (phase - turn) / (1.0f - turn) - 0.5f;
         // the steps, after minus before
         const float atReset = foldShape (core - f.c, f) - foldShape (f.c, f) - (turns ? 2.0f * f.step : 0.0f) - f.slip;
@@ -145,8 +145,17 @@ namespace
     //   Pulse:      1.24 peak to peak, high for `width` of the cycle; it thins out to almost
     //               nothing at 0 and 99.
     // Every shape is centred on zero, as it is after the chip's coupling capacitor.
-    inline float oscillator (int shape, float phase, float inc, float width, float core = 1.0f, float mean = 0.0f)
+    // `edge` is the oscillator's own hiss at this moment (Voice::hissFast, a fraction of the
+    // ramp's height). Measured on the plain test patch at C3 to C6 (CALIBRATE, noise between the
+    // harmonics): what the amp's flutter (see renderVoice) does not explain is a little hiss
+    // under every wave, strongest under the saw, and edges that jitter on the waves cut with a
+    // comparator: the pulse, and the step Shape Mod adds to the saw and the triangle. A saw
+    // with Shape Mod at 50 has a flat hiss right up the band, 75 dB a hertz under the note at
+    // C3, which a clean edge cannot make. With these the soft synth's haze sits within 1 to 3
+    // dB of the Rev2's for every wave.
+    inline float oscillator (int shape, float phase, float inc, float width, float core = 1.0f, float mean = 0.0f, float edge = 0.0f)
     {
+        constexpr float kSaw = 1.2f, kSawTri = 0.8f, kTri = 0.4f, kPulse = 0.6f;
         const auto wrap = [] (float p) { return p - std::floor (p); };
         const auto saw = [&] { return 2.0f * phase - 1.0f - polyBlep (phase, inc); };
         // 1 from `start` for `length` of the cycle, 0 elsewhere, less its average
@@ -158,11 +167,12 @@ namespace
         switch (shape)
         {
             // Shape Mod's step refit cycle by cycle, 21 Dec. Its place moves with the ramp's size.
-            case 1: return width > 0.004f ? core * 1.05f * saw() + 0.75f * rect (0.0f, juce::jmin (0.999f, (1.04f - width) / core)) : core * saw();
+            case 1: return kSaw * edge
+                         + (width > 0.004f ? core * 1.05f * saw() + 0.75f * rect (0.0f, juce::jlimit (0.001f, 0.999f, (1.04f - width - 0.6f * edge) / core)) : core * saw());
             case 2:
             {
                 if (width <= 0.004f)
-                    return folded (phase, inc, core, mean, sawTriFold);
+                    return folded (phase, inc, core, mean, sawTriFold) + kSawTri * edge;
                 // Measured cycle by cycle at low pitch (EXTRA TESTS round 2, Shape Mod in 15 steps): a saw
                 // plus a lopsided triangle (up for two thirds of the cycle, down for one third) that
                 // carries a small falling saw of its own. Shape Mod slides the triangle part back
@@ -170,17 +180,17 @@ namespace
                 // Not measured at high pitch, so the ramp's size is left out of it.
                 const auto lopsided = [] (float q) { return q < 0.6667f ? -1.0f + 3.0f * q : 1.0f - 6.0f * (q - 0.6667f); };
                 if (width > 0.945f)
-                    return 0.58f * saw() + 0.70f * lopsided (phase);
+                    return 0.58f * saw() + 0.70f * lopsided (phase) + kSawTri * edge;
                 const float q = wrap (phase + 0.93f * width + 0.08f * width * width);
-                return 0.69f * saw() + 0.70f * lopsided (q) - 0.14f * (2.0f * q - 1.0f - polyBlep (q, inc));
+                return 0.69f * saw() + 0.70f * lopsided (q) - 0.14f * (2.0f * q - 1.0f - polyBlep (q, inc)) + kSawTri * edge;
             }
             // Measured cycle by cycle (round 2, 15 Shape Mod steps): the added pulse stands 1.3 high
             // and is a little narrower than the knob at low settings; at 99 a sliver is left.
-            case 3: return folded (phase, inc, core, mean, triangleFold)
-                         + (width > 0.004f ? 1.3f * rect (0.0f, juce::jmin ((0.93f * width + 0.08f * width * width) / core, 0.99f)) : 0.0f);
+            case 3: return folded (phase, inc, core, mean, triangleFold) + kTri * edge
+                         + (width > 0.004f ? 1.3f * rect (0.0f, juce::jlimit (0.001f, 0.99f, (0.93f * width + 0.08f * width * width - 0.4f * edge) / core)) : 0.0f);
             // Shape Mod 50 is a 50.0% pulse where the ramp is its nominal size (C6: no even harmonics
             // at all), so the knob's 0 to 99 is 0 to 99% and not 0 to 100%.
-            case 4: return 1.24f * rect (0.0f, juce::jlimit (0.004f, 0.99f, 0.99f * width / core));
+            case 4: return 1.24f * rect (0.0f, juce::jlimit (0.004f, 0.99f, (0.99f * width - 0.25f * edge) / core)) + kPulse * edge;
             default: return 0.0f;
         }
     }
@@ -238,6 +248,11 @@ void Rev2Engine::prepare (double sampleRate)
     effects[bus].prepare (sampleRate, osFactor);
     }
     noiseScale = std::sqrt ((float) osFactor);         // same in-band noise level as at the host rate
+    hissPeriod = juce::jmax (1, juce::roundToInt ((float) osr / 2000.0f));
+    hissFastCoeff = 1.0f - std::exp (-6.2832f * 400.0f / (float) osr);
+    hissFastScale = std::sqrt (2.22e-9f * (float) osr);
+    gainFastCoeff = 1.0f - std::exp (-6.2832f * 550.0f / (float) osr);
+    gainFastScale = std::sqrt (1.5e-8f * (float) osr);
     amLpCoeff = 1.0f - std::exp (-6.2832f * 1600.0f / (float) osr);
     // The Rev2's own idle noise (see setNoiseFloor): fixed corners in Hz, and levels per Hz, so
     // it sounds the same at every host rate.
@@ -1191,15 +1206,26 @@ void Rev2Engine::updateVoice (Voice& v)
     v.subLevel = 0.25f * juce::jlimit (0.0f, 1.0f, (float) l.sub / 127.0f + sum.sub);
     {
         const float n = juce::jlimit (0.0f, 1.0f, (float) l.noise / 127.0f + sum.noise) * 127.0f;
-        const auto curve = [] (float x) { return 1.0f / (1.0f + std::exp (-(x - 58.0f) / 9.5f)); };
-        v.noiseLevel = n <= 0.0f ? 0.0f : 1.17f * (curve (n) - curve (0.0f)) / (curve (127.0f) - curve (0.0f));
+        // The Noise knob, measured at 32, 64, 96 and 127 on the plain test patch and at 24
+        // against 127 on Sitcom Piano (dB under full: 42, 26.5, 3.7, 0.5): the level climbs as
+        // a power of the knob from about 18 and flattens out above 64. The curve used until
+        // v0.6.17 had only the four upper points and put 24 ten dB too loud.
+        const auto law = [] (float x)
+        {
+            const float u = 0.66f * (x > 19.0f ? std::pow ((x - 18.0f) / 46.0f, 2.17f) : 2.5e-4f * x / 19.0f);
+            return u / std::sqrt (std::sqrt (1.0f + u * u * u * u));
+        };
+        v.noiseLevel = n <= 0.0f ? 0.0f : 1.17f * law (n);
     }
 
     // Filter
     {
-        // Velocity into the filter envelope is close to a square law (measured: velocity 32 with
-        // amount 64 adds 5 semitones, where a straight line would add 21); the amp's is linear.
-        const float velCurve = v.velocity * v.velocity + (1.0f - v.velocity) / 127.0f;
+        // Velocity into the filter envelope is a straight line, like the amp's. Measured with
+        // noise through Sitcom Piano's filter (EXTRA TESTS, 22 December; Env Velocity 3, Env
+        // Amount 0): velocity 50 lifts the cutoff 2.2 to 2.7 semitones and 110 lifts it 3.3,
+        // where the square law used until v0.6.17 gave 0.3 to 1.0 and 1.9 to 2.7. (The first
+        // CALIBRATE reading that suggested a square law was beyond what that test could measure.)
+        const float velCurve = v.velocity;
         const float envAmt = juce::jlimit (-1.0f, 1.0f, (float) l.fenv.amount / 127.0f + sum.fenvAmt
                                                          + (float) l.fenv.velocity / 127.0f * velCurve);
         // Measured on Tim's Rev2 from the self-oscillating filter (CALIBRATE, December 2026):
@@ -1223,6 +1249,13 @@ void Rev2Engine::updateVoice (Voice& v)
         // flattens. 2-pole mode only shows a small bump.
         if (l.fourPole)
         {
+            // 22 December: on the shape of the peak at cutoffs from 370 Hz to 4 kHz (noise through
+            // the filter, peak against the level an octave and a half below it: 5 dB at 32, 16 dB
+            // at 64, 23 dB at 96) the curve 4.6 * (1 - exp (-(reso / 52)^1.6)) fits within 1 dB
+            // where this one is 4 dB too tall at 32. But with it Sitcom Piano's main layer and
+            // the nearly closed filter tests (cutoffs of 90 to 320 Hz, resonance 45) fit worse
+            // (0.9 dB out becomes 1.7), and Tim's passage too. So the resonance seems to change
+            // with cutoff, and this stays until that is measured at low cutoffs.
             const float k = 4.6f * (1.0f - std::exp (-reso * 127.0f / 40.0f));
             v.k = k + 3.0f * juce::jmax (0.0f, k - 4.0f);   // firmly past the threshold once it is crossed
         }
@@ -1336,8 +1369,27 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
         v.subPhase += inc0 * 0.5f;
         if (v.subPhase >= 1.0f) v.subPhase -= 1.0f;
 
-        const float o1 = oscillator (l.oscShape[0], v.phase[0], inc0, v.pw[0], v.core[0], v.oscMean[0]);
-        const float o2 = oscillator (l.oscShape[1], v.phase[1], inc1, v.pw[1], v.core[1], v.oscMean[1]);
+        // The amp's flutter. On the Rev2 every voice's level shivers by about half a percent:
+        // a slow part (most of it under 30 Hz) and a hiss part reaching to about 1 kHz. It puts
+        // a skirt of noise round every partial that rises and dies with the note, at any
+        // velocity: 80 to 85 dB a hertz under the note out to 600 Hz either side, falling to
+        // 100 dB under at 1.8 kHz. Measured on Sitcom Piano's main layer (4 s notes at four
+        // pitches, and through the release of short notes) and on the plain test patch, where
+        // the same flutter explains most of the haze under a saw, triangle and pulse. It is
+        // after the filter: the filter does not shape it, and it is there with Audio Mod off.
+        // The slow part is stepped 2,000 times a second, as the Rev2's control voltages are.
+        if (--v.hissCount <= 0)
+        {
+            v.hissCount = hissPeriod;
+            v.gainSlow += 0.046f * (0.034f * (random.nextFloat() + random.nextFloat() + random.nextFloat() - 1.5f) * 2.0f - v.gainSlow);
+        }
+        v.gainFast[0] += gainFastCoeff * (gainFastScale * (random.nextFloat() * 2.0f - 1.0f) - v.gainFast[0]);
+        v.gainFast[1] += gainFastCoeff * (v.gainFast[0] - v.gainFast[1]);
+        for (int o = 0; o < 2; ++o)
+            if (l.oscShape[o] != 0)
+                v.hissFast[o] += hissFastCoeff * (hissFastScale * (random.nextFloat() * 2.0f - 1.0f) - v.hissFast[o]);
+        const float o1 = oscillator (l.oscShape[0], v.phase[0], inc0, v.pw[0], v.core[0], v.oscMean[0], v.hissFast[0]);
+        const float o2 = oscillator (l.oscShape[1], v.phase[1], inc1, v.pw[1], v.core[1], v.oscMean[1], v.hissFast[1]);
         const float sub = v.subLevel > 0.0f ? (v.subPhase < 0.5f ? 1.0f : -1.0f) * v.subLevel : 0.0f;
         // white noise at the raised rate: most of its power lands above the host's band, so it
         // is louder here to keep the audible level the same at every rate
@@ -1396,15 +1448,14 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
         // size the waves are cut from), and within 2 dB whether the mix knob is at 0, 46 or 127; and in the plain test patch with a closed filter, where
         // oscillator 2 is switched off but still runs. Oscillator 1 does not do it (at least
         // 11 dB less). Without it the soft synth was 20 to 40 dB short above 4 kHz on those notes.
-        { static const float bl = std::getenv ("REV2_BLEED") ? (float) std::atof (std::getenv ("REV2_BLEED")) : 7.5e-4f;
-          x += 0.35f * bl * (2.0f * v.phase[1] - 1.0f - polyBlep (v.phase[1], inc1)); }
+        x += 0.35f * 7.5e-4f * (2.0f * v.phase[1] - 1.0f - polyBlep (v.phase[1], inc1));
         v.lastOut = x * (1.0f / 0.35f);
         { const float mine = v.lastOut * (v.gain + gainStep); v.auOwn[(auBase + i) & 127] = mine; if (i < 2048) auAcc[v.layer][i] += mine; }
 
         v.gain += gainStep;
         // 1.17: the soft synth came out 1.4 dB below the Rev2 in the CALIBRATE recordings
         // (Tim's unit and interface gain, December 2026).
-        const float out = x * v.gain * 1.17f;
+        const float out = x * v.gain * 1.17f * (1.0f + v.gainSlow + v.gainFast[1]);
         left[i] += out * v.panL;
         right[i] += out * v.panR;
     }

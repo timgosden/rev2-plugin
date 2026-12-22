@@ -106,6 +106,9 @@ private:
         float core[2] = { 1.0f, 1.0f }, oscMean[2] = {};   // each oscillator's ramp size at its pitch, and its folded wave's average
         float mixA = 0.5f, mixB = 0.5f, subLevel = 0.0f, noiseLevel = 0.0f;
         float nzHeld = 0.0f, nzCount = 0.0f;
+        float hissFast[2] = { 0.0f, 0.0f };                     // each oscillator's own hiss (see oscillator)
+        float gainSlow = 0.0f, gainFast[2] = { 0.0f, 0.0f };    // the amp's flutter (see renderVoice)
+        int hissCount = 0;
         float g = 0.1f, gTarget = 0.1f, k = 0.0f, resoGain = 1.0f, audioMod = 0.0f, audioModDepth = 0.0f, s[4] = {};
         float gain = 0.0f, gainTarget = 0.0f, panL = 0.7f, panR = 0.7f;
         EnvState fenv, aenv, env3;
@@ -146,6 +149,9 @@ private:
     void updateEffects();
     int latency = 0, osFactor = 2;
     float noiseScale = 1.0f;
+    int hissPeriod = 96;
+    float hissFastCoeff = 0.013f, hissFastScale = 0.02f;
+    float gainFastCoeff = 0.023f, gainFastScale = 0.054f;
     float amLpCoeff = 1.0f, auDcCoeff = 0.001f;
     struct FloorNoise { float pink[7] = {}; float lp = 0.0f, brown = 0.0f; };
     FloorNoise floorNoise[3];                           // shared, left only, right only
