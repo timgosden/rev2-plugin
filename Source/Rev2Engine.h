@@ -103,7 +103,7 @@ private:
         float seq[4] = {};                     // gated sequencer values this voice took at its key press (Key Step)
         juce::uint32 age = 0;
         float pitch = 60.0f, glideFrom = 60.0f;        // in semitones
-        float phase[2] = {}, subPhase = 0.0f;
+        float phase[2] = {};  bool subHigh = false;
         float drift[2] = {}, driftMid[2] = {}, driftTarget[2] = {};
         bool driftStarted = false;
         float inc[2] = {}, pw[2] = { 0.5f, 0.5f };
@@ -128,7 +128,7 @@ private:
     void keyUp (int note);
     bool layerPlays (int layer, int note) const;
     Player::Mode modeFor (int layer) const;
-    void voiceOn (int layer, int note, float velocity);
+    void voiceOn (int layer, int note, float velocity, bool sameVoice = false);
     void voiceOff (int layer, int note);
     void advancePlayers (int samples);
     void fireStep (int layer);
@@ -171,6 +171,7 @@ private:
     bool splitAtKey = true;      // see layerPlays
     bool hasProgram = false;
     Voice voices[maxVoices];
+    float subHang[maxVoices] {};                    // the last program's sub level still fading on each voice, as a share of the knob
     juce::uint32 clock = 0;
     float bend = 0.0f, modWheel = 0.0f, pressure = 0.0f;
     bool sustainPedal = false;

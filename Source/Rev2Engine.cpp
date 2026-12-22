@@ -326,6 +326,7 @@ void Rev2Engine::reset()
     layerRobin[0] = layerRobin[1] = 0;
     monoCount[0] = monoCount[1] = 0;
     monoNote[0] = monoNote[1] = -1;
+    std::fill (std::begin (subHang), std::end (subHang), 0.0f);
     tickPos = 0;
     // Same notes in, same audio out: bounces match real time and tests can null.
     random.setSeed (0x5265763211LL);
@@ -436,10 +437,30 @@ void Rev2Engine::setProgram (const juce::uint8* data, int size)
 {
     if (size < Rev2Params::dataSize)
         return;
+    const int oldSub[2] = { layers[0].sub, layers[1].sub };
+    const int oldMode = layerMode;
     decodeLayer (layers[0], data, 0);
     decodeLayer (layers[1], data, Rev2Params::layerBOffset);
     layerMode = data[offsets[(size_t) layermodeId]];   // 0 normal, 1 stack, 2 split
     splitPoint = data[offsets[(size_t) splitpointId]];
+    // The sub oscillator's level does not settle at once. Measured on the 300-patch play-through
+    // (22 December), which plays each chord a quarter of a second after loading the patch: where
+    // the patch before had its sub up and the new one has it at 0, a square an octave under every
+    // note of the chord is still there, 15 to 18 dB under the old sub's level 0.4 s after the
+    // load and falling 12.5 dB a second (16 patches; none where the patch before had no sub).
+    // So a quarter of the old level hangs on and dies away with a time constant of 0.7 s, and the
+    // other three quarters are gone before the first note. In knob terms, with the knob's 1.15
+    // power law, that is 0.30 of the change and 0.8 s. It is kept voice by voice, because a voice
+    // that was layer A's keeps layer A's old level. Cutoff shows nothing of the kind (no relation
+    // between the early level error and the last patch's cutoff over 180 patches); noise and
+    // oscillator mix could not be told either way.
+    if (hasProgram)
+        for (int slot = 0; slot < maxVoices; ++slot)
+        {
+            const int was = oldMode == 0 || slot < polyphony / 2 ? 0 : 1;
+            const int now = layerMode == 0 || slot < polyphony / 2 ? 0 : 1;
+            subHang[slot] += 0.30f * (float) (oldSub[was] - layers[now].sub) / 127.0f;
+        }
     hasProgram = true;
 }
 
@@ -715,7 +736,7 @@ int Rev2Engine::soundingNote (int layer) const
     return -1;
 }
 
-void Rev2Engine::voiceOn (int layer, int note, float velocity)
+void Rev2Engine::voiceOn (int layer, int note, float velocity, bool sameVoice)
 {
     note = juce::jlimit (0, 127, note);
     if (noteLog) noteLog (sampleTime, layer, note, true);
@@ -760,7 +781,18 @@ void Rev2Engine::voiceOn (int layer, int note, float velocity)
     else
     {
         monoCount[layer] = 0;  monoNote[layer] = -1;
-        if (auto* v = findVoice (layer))
+        // The gated sequencer gates the voice its key already has: each step carries on from
+        // where that voice's envelopes had got to. Measured on the 300-patch play-through
+        // (Stalactites, amp attack 93 on sixteenth steps): the level climbs step after step with
+        // no odd and even pattern, where a fresh voice each step gave two groups of voices
+        // taking turns, each climbing at half the rate.
+        Voice* own = nullptr;
+        if (sameVoice)
+            for (auto& c : voices)
+                if (c.active && ! c.held && c.layer == layer && c.note == note && c.chordOffset == 0
+                    && (own == nullptr || c.age > own->age))
+                    own = &c;
+        if (auto* v = own != nullptr ? own : findVoice (layer))
         {
             v->chordOffset = 0;
             startVoice (*v, layer, note, velocity, 0.0f, (int) (clock & 0xffff));
@@ -888,11 +920,11 @@ void Rev2Engine::fireStep (int layer)
 
     p.gateOpen = true;
 
-    auto play = [&] (int note, float velocity)
+    auto play = [&] (int note, float velocity, bool sameVoice = false)
     {
         if (p.numSounding >= 16)
             return;
-        voiceOn (layer, note, velocity);
+        voiceOn (layer, note, velocity, sameVoice);
         p.sounding[p.numSounding++] = juce::jlimit (0, 127, note);
     };
 
@@ -927,7 +959,7 @@ void Rev2Engine::fireStep (int layer)
         fireGatedValues (layer);
         if (! p.rest)
             for (int i = 0; i < p.numKeys; ++i)
-                play (p.keyNote[i], p.keyVel[i]);
+                play (p.keyNote[i], p.keyVel[i], true);
     }
     else if (p.mode == Player::polySeq)
     {
@@ -1010,7 +1042,10 @@ void Rev2Engine::advancePlayers (int samples)
         if (p.untilStep <= 0.0)
         {
             const double length = stepSamples (layer, p.stepCount++);
-            if (freeRun)
+            // With the keys up the gated sequencer's tracks keep stepping; only the gating
+            // stops. Measured on the 300-patch play-through (Stalactites, Blip N Time): the
+            // release tail goes on changing in step time until the next key starts it again.
+            if (freeRun || (mode == Player::gatedSeq && p.numKeys == 0))
                 fireGatedValues (layer);
             else
                 fireStep (layer);
@@ -1102,6 +1137,8 @@ void Rev2Engine::keyUp (int note)
         const bool gated = p.mode == Player::gatedSeq;
         if (p.mode == Player::direct || (gated && layers[layer].seqMode >= 2))
             voiceOff (layer, note);
+        else if (p.numKeys == 0 && gated)
+            releaseSounding (layer, true);               // the tracks step on: see advancePlayers
         else if (p.numKeys == 0)
             stopPlayer (layer);
         else if (gated)
@@ -1331,7 +1368,7 @@ void Rev2Engine::updateVoice (Voice& v)
                 if (dest != 1) sum.osc[1] += value * 0.5f;
             }
             else if (dest != 0)
-                apply (dest, value / 125.0f);
+                apply (dest, value / 125.0f);            // checked on the 300-patch play-through: half or double this depth scores 4 points worse on the 31 patches that use it
         }
 
     for (int a = 0; a < 3; ++a)
@@ -1417,7 +1454,9 @@ void Rev2Engine::updateVoice (Voice& v)
         v.mixA = gainA[i] + (gainA[i + 1] - gainA[i]) * f;
         v.mixB = gainB[i] + (gainB[i + 1] - gainB[i]) * f;
     }
-    v.subLevel = 0.25f * juce::jlimit (0.0f, 1.0f, (float) l.sub / 127.0f + sum.sub);
+    // The Sub Octave knob, measured at 32, 64, 96 and 127 on the plain test patch (dB under full:
+    // 14.4, 6.9, 2.6): the knob to the power 1.15, the same law as the envelopes' sustain.
+    v.subLevel = 0.25f * std::pow (juce::jlimit (0.0f, 1.0f, (float) l.sub / 127.0f + subHang[&v - voices] + sum.sub), 1.15f);
     {
         const float n = juce::jlimit (0.0f, 1.0f, (float) l.noise / 127.0f + sum.noise) * 127.0f;
         // The Noise knob, measured at 32, 64, 96 and 127 on the plain test patch and at 24
@@ -1648,12 +1687,24 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
         v.phase[1] += inc1;
         bool wrapped = false;
         if (v.phase[1] >= 1.0f) { v.phase[1] -= 1.0f; wrapped = true; }
+        // The sub oscillator is a divider on oscillator 1: it flips each time oscillator 1 starts
+        // a cycle, whether on its own or because sync forced it. Without sync that is a square an
+        // octave under oscillator 1. With sync it repeats with oscillator 2 instead (play-through
+        // of 22 December: Trancetta, osc 1 nine semitones over osc 2, has nothing at half osc 1's
+        // pitch where a free-running sub would sit; Pixels, osc 1 below osc 2, and MassmorphWheel,
+        // osc 1 a shade over the octave, both have a square at half osc 2's pitch, which is what
+        // one and three flips a cycle give).
         v.phase[0] += inc0;
-        if (v.phase[0] >= 1.0f) v.phase[0] -= 1.0f;
+        if (v.phase[0] >= 1.0f) { v.phase[0] -= 1.0f;  v.subHigh = ! v.subHigh; }
         if (l.sync && wrapped)
+        {
+            // A forced start that lands on oscillator 1's own (the two at the same pitch) is one
+            // start, not two: Let's Go Slow, both oscillators at the same pitch with Slop at 0,
+            // has a clean square an octave down on every note.
+            if (v.phase[0] > 0.01f)
+                v.subHigh = ! v.subHigh;
             v.phase[0] = juce::jmin (0.999f, v.phase[1] * inc0 / inc1);
-        v.subPhase += inc0 * 0.5f;
-        if (v.subPhase >= 1.0f) v.subPhase -= 1.0f;
+        }
 
         // The amp's flutter. On the Rev2 every voice's level shivers by about half a percent:
         // a slow part (most of it under 30 Hz) and a hiss part reaching to about 1 kHz. It puts
@@ -1676,7 +1727,7 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
                 v.hissFast[o] += hissFastCoeff * (hissFastScale * (random.nextFloat() * 2.0f - 1.0f) - v.hissFast[o]);
         const float o1 = oscillator (l.oscShape[0], v.phase[0], inc0, v.pw[0], v.core[0], v.oscMean[0], v.hissFast[0]);
         const float o2 = oscillator (l.oscShape[1], v.phase[1], inc1, v.pw[1], v.core[1], v.oscMean[1], v.hissFast[1]);
-        const float sub = v.subLevel > 0.0f ? (v.subPhase < 0.5f ? 1.0f : -1.0f) * v.subLevel : 0.0f;
+        const float sub = v.subLevel > 0.0f ? (v.subHigh ? 1.0f : -1.0f) * v.subLevel : 0.0f;
         // white noise at the raised rate: most of its power lands above the host's band, so it
         // is louder here to keep the audible level the same at every rate
         const float noise = v.noiseLevel > 0.0f ? (random.nextFloat() * 2.0f - 1.0f) * v.noiseLevel * noiseScale : 0.0f;
@@ -1826,6 +1877,11 @@ void Rev2Engine::render (juce::AudioBuffer<float>& buffer, const juce::MidiBuffe
             upR[bus] = up.getChannelPointer (1);
         }
         updateEffects();
+        {
+            const float keep = std::exp (-(float) chunk / (0.80f * (float) sr));
+            for (auto& h : subHang)
+                h *= keep;
+        }
 
         for (int pos = 0; pos < chunk;)
         {
