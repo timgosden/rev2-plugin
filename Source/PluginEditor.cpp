@@ -1151,19 +1151,10 @@ void Rev2Panel::paint (juce::Graphics& g)
     for (auto side : { 0, panelWidth - cheek })
     {
         const auto r = juce::Rectangle<float> ((float) side, 0.0f, (float) cheek, (float) panelHeight);
-        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff5a3420), r.getX(), 0, juce::Colour (0xff3e2214), r.getRight(), 0, false));
-        g.fillRect (r);
-        juce::Random rng (side + 7);
-        for (int i = 0; i < 26; ++i)
-        {
-            const auto gx = r.getX() + rng.nextFloat() * r.getWidth();
-            juce::Path grain;
-            grain.startNewSubPath (gx, 0);
-            for (int yy = 0; yy <= panelHeight; yy += 40)
-                grain.lineTo (gx + std::sin ((float) yy * 0.01f + (float) i) * 1.5f, (float) yy);
-            g.setColour (juce::Colour (0xff2a160c).withAlpha (0.15f + rng.nextFloat() * 0.25f));
-            g.strokePath (grain, juce::PathStrokeType (0.6f + rng.nextFloat()));
-        }
+        // 4x the panel's own size, so it stays sharp when the window is enlarged on a Retina screen.
+        static const juce::Image woodL = Rev2Look::woodImage (cheek * 4, panelHeight * 4, 11);
+        static const juce::Image woodR = Rev2Look::woodImage (cheek * 4, panelHeight * 4, 23);
+        g.drawImage (side == 0 ? woodL : woodR, r, juce::RectanglePlacement::stretchToFit);
         g.setColour (juce::Colours::black.withAlpha (0.5f));
         g.drawVerticalLine (side == 0 ? cheek - 1 : side, 0.0f, (float) panelHeight);
     }
@@ -1248,12 +1239,13 @@ Rev2LinkEditor::Rev2LinkEditor (Rev2LinkProcessor& p)
     setResizeLimits (Rev2Panel::panelWidth / 2, Rev2Panel::panelHeight / 2,
                      Rev2Panel::panelWidth * 2, Rev2Panel::panelHeight * 2);
     getConstrainer()->setFixedAspectRatio ((double) Rev2Panel::panelWidth / Rev2Panel::panelHeight);
+    setLookAndFeel (&panel.getLookAndFeel());   // the resize grip, drawn to sit on the wood
     setSize (Rev2Panel::panelWidth * 9 / 10, Rev2Panel::panelHeight * 9 / 10);
 
     stopButtonsTakingKeys (*this);
 }
 
-Rev2LinkEditor::~Rev2LinkEditor() = default;
+Rev2LinkEditor::~Rev2LinkEditor() { setLookAndFeel (nullptr); }
 
 void Rev2LinkEditor::resized()
 {

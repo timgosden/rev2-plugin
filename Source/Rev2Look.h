@@ -31,6 +31,57 @@ public:
         setColour (juce::TextButton::textColourOnId, juce::Colours::white);
     }
 
+    // The window's resize grip sits on the wooden cheek: a few faint dark score marks.
+    void drawCornerResizer (juce::Graphics& g, int w, int h, bool isMouseOver, bool isMouseDragging) override
+    {
+        const auto s = (float) juce::jmin (w, h);
+        g.setColour (juce::Colour (0xff120904).withAlpha (isMouseOver || isMouseDragging ? 0.75f : 0.4f));
+        for (float i = 0.3f; i < 1.0f; i += 0.3f)
+            g.drawLine ((float) w - s * i, (float) h - 1.5f, (float) w - 1.5f, (float) h - s * i, 1.2f);
+    }
+
+    // Walnut for the end cheeks: one continuous grain, drawn once at high resolution.
+    static juce::Image woodImage (int width, int height, int seed)
+    {
+        juce::Image img (juce::Image::RGB, width, height, false);
+        juce::Random rng (seed);
+        const float sx = (float) width / 24.0f;                // pixels per panel unit
+        float ph[8];
+        for (auto& p : ph) p = rng.nextFloat() * juce::MathConstants<float>::twoPi;
+
+        // Fine streaks: a random value per column, smoothed so neighbouring fibres differ gently.
+        std::vector<float> streak ((size_t) width);
+        for (auto& v : streak) v = rng.nextFloat();
+        for (int pass = 0; pass < 2; ++pass)
+            for (int x = 1; x + 1 < width; ++x)
+                streak[(size_t) x] = 0.25f * streak[(size_t) x - 1] + 0.5f * streak[(size_t) x] + 0.25f * streak[(size_t) x + 1];
+
+        const juce::Colour light (0xff80502f), mid (0xff58331b), dark (0xff2a140b);
+        juce::Image::BitmapData px (img, juce::Image::BitmapData::writeOnly);
+        for (int y = 0; y < height; ++y)
+        {
+            const float v = (float) y / sx;                     // panel units down the cheek
+            const float warp = 3.2f * std::sin (v * 0.0045f + ph[0]) + 1.4f * std::sin (v * 0.017f + ph[1])
+                             + 0.5f * std::sin (v * 0.061f + ph[2]);
+            for (int x = 0; x < width; ++x)
+            {
+                const float u = (float) x / sx;
+                // Growth rings: bands across the width that drift and wave down the length.
+                const float ring = 0.5f + 0.5f * std::sin ((u + warp) * 0.95f + 0.8f * std::sin (v * 0.0023f + ph[3] + u * 0.05f));
+                const float band = std::pow (ring, 4.0f);
+                const float fine = streak[(size_t) x] + 0.25f * std::sin (v * 0.31f + (float) x * 1.7f + ph[4]) * 0.2f;
+                float t = 0.35f + 0.45f * band + 0.35f * (fine - 0.5f);
+                // Rounded edge: darker towards both long edges.
+                const float e = 2.0f * std::abs (u / 24.0f - 0.5f);
+                t += 0.22f * e * e * e;
+                t = juce::jlimit (0.0f, 1.0f, t);
+                const auto c = t < 0.5f ? light.interpolatedWith (mid, t * 2.0f) : mid.interpolatedWith (dark, (t - 0.5f) * 2.0f);
+                px.setPixelColour (x, y, c);
+            }
+        }
+        return img;
+    }
+
     static juce::Font legendFont (float size = 10.5f)
     {
         static const juce::String name = []
