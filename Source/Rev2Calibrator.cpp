@@ -397,6 +397,53 @@ void Rev2Calibrator::buildExtraSteps()
         for (int note : { 48, 60 })
             add ("own-level", part.name, withExtra (aOnly, part.set), note, 1.0f, 0.3f, {}, true);
 
+    // 2b. The warble (Sitcom Piano's main layer: mod slot 1 is Audio Out to Osc 2 Freq). On
+    //     the Rev2 that slot drags osc 2 15 to 20 cents off 4x osc 1, and which way depends on
+    //     the filter audio mod, so the two beat. Layer A alone, no effects, drift off, 4 s
+    //     holds for fine pitch resolution: as the patch has it, slot 1 off and at four
+    //     amounts, filter audio mod off, osc 2 fine tune centred; then the patch's own drift
+    //     three times over.
+    {
+        const Set still = withExtra (aOnly, { { "a:slop", 0 } });
+        for (int note : { 60, 72, 79, 84 })
+        {
+            add ("own-warble", "as-patch", still, note, 4.0f, 0.3f, {}, true);
+            add ("own-warble", "slot1-off", withExtra (still, { { "a:mod1amt", 127 } }), note, 4.0f, 0.3f, {}, true);
+            add ("own-warble", "no-audiomod", withExtra (still, { { "a:audiomod", 0 } }), note, 4.0f, 0.3f, {}, true);
+            add ("own-warble", "no-audiomod-slot1-off", withExtra (still, { { "a:audiomod", 0 }, { "a:mod1amt", 127 } }), note, 4.0f, 0.3f, {}, true);
+        }
+        for (int amount : { 32, 64, 96, 127 })
+            for (int note : { 72, 79 })
+                add ("own-warble", "slot1-" + juce::String (amount), withExtra (still, { { "a:mod1amt", 127 + amount } }), note, 4.0f, 0.3f, {}, true);
+        for (int note : { 72, 79 })
+            add ("own-warble", "fine-centred", withExtra (still, { { "a:osc2fine", 50 } }), note, 4.0f, 0.3f, {}, true);
+        for (int pass = 1; pass <= 3; ++pass)
+            for (int note : { 72, 79 })
+                add ("own-warble", "drift-" + juce::String (pass), aOnly, note, 4.0f, 0.3f, {}, true);
+    }
+
+    // 2c. Noise through the envelopes. In Tim's passage the Rev2's hiss from 5 to 18 kHz
+    //     jumps about 8 dB at each note and dies away with it; the soft synth's stays flat.
+    //     Layer A with its oscillators off, so only its noise goes through the filter and amp
+    //     envelopes (as the patch has it, and at full), then oscillators on with no noise:
+    //     short and held notes, soft and hard, each left to ring out.
+    {
+        const Part noiseParts[] = {
+            { "noise-only", { { "a:osc1shape", 0 }, { "a:osc2shape", 0 } } },
+            { "noise-full", { { "a:osc1shape", 0 }, { "a:osc2shape", 0 }, { "a:noise", 127 } } },
+            { "no-noise",   { { "a:noise", 0 } } },
+        };
+        for (auto& part : noiseParts)
+            for (int note : { 60, 79 })
+                for (int velocity : { 50, 110 })
+                    for (float hold : { 0.1f, 1.5f })
+                    {
+                        add ("own-noise", juce::String (part.name) + (hold < 1.0f ? "-short" : "-held"),
+                             withExtra (aOnly, part.set), note, hold, 1.5f, {}, true);
+                        steps.back().velocity = velocity;
+                    }
+    }
+
     // 3. Oscillator mix in fine steps. Osc 2 sits a tritone above osc 1, so none of their
     //    harmonics land on each other and each oscillator's level can be read on its own.
     for (int shape : { 1, 3 })
