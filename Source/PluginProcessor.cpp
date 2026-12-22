@@ -1166,20 +1166,41 @@ void Rev2LinkProcessor::programArrived (const juce::MemoryBlock& raw)
 
 juce::Result Rev2LinkProcessor::saveCurrentToFolder()
 {
+    return savePresetAs (getPatchName(), -1);
+}
+
+// Saves the sound in the panel as one .syx in the Saved folder, under the name given
+// (the Rev2 keeps 20 characters), and files it under a sound type.
+juce::Result Rev2LinkProcessor::savePresetAs (const juce::String& nameToUse, int type)
+{
     const auto folder = getPresetFolder();
     if (! folder.isDirectory())
         return juce::Result::fail ("Choose a preset folder first.");
     if (! hasPatch())
         return juce::Result::fail ("No patch to save. Press GRAB first.");
 
+    juce::String name;
+    for (auto c : nameToUse.trim())
+        if (c >= 32 && c < 127)
+            name += c;
+    name = name.substring (0, Rev2Params::nameLength).trim();
+    if (name.isEmpty())
+        return juce::Result::fail ("Give the sound a name first.");
+
     juce::MemoryBlock dump;
+    bool renamed = false;
     {
         const juce::ScopedLock sl (stateLock);
+        for (int i = 0; i < Rev2Params::nameLength; ++i)
+        {
+            const auto c = (char) (i < name.length() ? (name[i] & 0x7F) : ' ');
+            renamed = renamed || program[Rev2Params::nameOffset + i] != c;
+            program[Rev2Params::nameOffset + i] = c;
+        }
         dump = Rev2Patch::makeEditBufferDump (static_cast<const juce::uint8*> (program.getData()), (int) program.getSize());
     }
 
-    const auto name = juce::File::createLegalFileName (getPatchName().isNotEmpty() ? getPatchName() : "Rev2 patch");
-    const auto file = folder.getChildFile ("Saved").getNonexistentChildFile (name, ".syx", false);
+    const auto file = folder.getChildFile ("Saved").getNonexistentChildFile (juce::File::createLegalFileName (name), ".syx", false);
     if (! file.getParentDirectory().createDirectory())
         return juce::Result::fail ("Couldn't create the Saved folder.");
 
@@ -1191,9 +1212,41 @@ juce::Result Rev2LinkProcessor::saveCurrentToFolder()
     if (! file.replaceWithData (out.getData(), out.getSize()))
         return juce::Result::fail ("Couldn't write " + file.getFileName());
 
+    if (renamed)
+        sendPatch();    // so the Rev2 shows the new name too
     rescanPresets();
+    const auto bank = PresetTags::bankName (file, folder);
+    for (int i = 0; i < (int) presets.size(); ++i)
+        if (presets[(size_t) i].bank == bank)
+        {
+            currentPreset = i;
+            if (type >= 0)
+                setPresetType (i, type);
+        }
     setStatus ("Saved " + file.getFileName());
+    sendChangeMessage();
     return juce::Result::ok();
+}
+
+void Rev2LinkProcessor::browserRemember()
+{
+    rememberedProgram = getProgram();
+    rememberedKey = juce::isPositiveAndBelow (currentPreset, (int) presets.size()) ? presets[(size_t) currentPreset].tagKey() : juce::String();
+}
+
+void Rev2LinkProcessor::browserRestore()
+{
+    if (rememberedProgram.getSize() < (size_t) Rev2Params::dataSize || rememberedProgram == getProgram())
+        return;
+    currentPreset = -1;
+    for (int i = 0; i < (int) presets.size(); ++i)
+        if (rememberedKey.isNotEmpty() && presets[(size_t) i].tagKey() == rememberedKey)
+        {
+            currentPreset = i;
+            break;
+        }
+    setProgram (rememberedProgram, "Back to the sound you had");
+    sendChangeMessage();
 }
 
 //==============================================================================

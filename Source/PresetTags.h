@@ -149,6 +149,8 @@ namespace PresetTags
         juce::String search, bank;      // bank: empty = all banks
         int type = -1;                  // -1 = all types
         bool favouritesOnly = false;
+        int sortColumn = 0;             // 0 = library order, 1 = name, 2 = type, 3 = bank
+        bool sortDescending = false;
     };
 
     struct Colours { juce::Colour text, dim, on, frame, back, onText = juce::Colours::white; };
@@ -184,6 +186,19 @@ namespace PresetTags
             if (match)
                 rows.push_back (i);
         }
+        if (f.sortColumn > 0)
+            std::stable_sort (rows.begin(), rows.end(), [&] (int a, int b)
+            {
+                const auto& pa = presets[(size_t) a];
+                const auto& pb = presets[(size_t) b];
+                int c = 0;
+                if (f.sortColumn == 1)       c = pa.name.compareIgnoreCase (pb.name);
+                else if (f.sortColumn == 2)  c = juce::String (typeName (typeOf (a))).compare (typeName (typeOf (b)));
+                else                         c = pa.bank.compareNatural (pb.bank);
+                return f.sortDescending ? c > 0 : c < 0;
+            });
+        else if (f.sortDescending)
+            std::reverse (rows.begin(), rows.end());
         return rows;
     }
 
@@ -230,240 +245,398 @@ namespace PresetTags
     }
 
     //==========================================================================
-    // Row of type buttons: ALL, a star for favourites, then each type with its count.
-    class TypeBar : public juce::Component
+    // A list driven by callbacks, so one component can own several lists.
+    struct ListModel : public juce::ListBoxModel
+    {
+        std::function<int()> rows;
+        std::function<void (int, juce::Graphics&, int, int, bool)> paint;
+        std::function<void (int, const juce::MouseEvent&)> clicked, doubleClicked;
+        std::function<void (int)> selected;
+        std::function<void()> returnKey;
+
+        int getNumRows() override { return rows ? rows() : 0; }
+        void paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool sel) override { if (paint) paint (row, g, w, h, sel); }
+        void listBoxItemClicked (int row, const juce::MouseEvent& e) override { if (clicked) clicked (row, e); }
+        void listBoxItemDoubleClicked (int row, const juce::MouseEvent& e) override { if (doubleClicked) doubleClicked (row, e); }
+        void selectedRowsChanged (int row) override { if (selected) selected (row); }
+        void returnKeyPressed (int) override { if (returnKey) returnKey(); }
+    };
+
+    //==========================================================================
+    // The preset library, laid out the way Serum 2's works: a sidebar on the left (All,
+    // Favourites, sound types, then folders and banks), a sortable table on the right,
+    // search, SAVE AS and a MENU along the top, and CANCEL / DONE along the bottom.
+    //
+    // Click a preset to hear it, double-click or Return to load it and close, Esc or
+    // CANCEL to go back to the sound you had when the browser opened.
+    //
+    // Proc needs the preset calls that Rev2 Link's processor has.
+    template <typename Proc>
+    class Browser : public juce::Component
     {
     public:
-        TypeBar (Colours c, std::function<juce::Font (float)> fontFn) : colours (c), font (std::move (fontFn)) {}
+        Browser (Proc& p, Colours c, FontFn fontFn)
+            : proc (p), colours (c), font (fontFn)
+        {
+            proc.browserRemember();
+            setWantsKeyboardFocus (true);
 
-        std::function<void()> onChange;
-        int type = -1;
-        bool favouritesOnly = false;
-        std::array<int, numTypes> counts {};
-        int favouriteCount = 0, total = 0;
+            for (auto* e : { &search, &nameBox })
+            {
+                e->setFont (font (12.0f));
+                e->setColour (juce::TextEditor::backgroundColourId, colours.back);
+                e->setColour (juce::TextEditor::textColourId, colours.text);
+                e->setColour (juce::TextEditor::outlineColourId, colours.frame);
+                e->setColour (juce::TextEditor::focusedOutlineColourId, colours.text.withAlpha (0.5f));
+                e->onEscapeKey = [this] { if (saving) showSave (false); else table.grabKeyboardFocus(); };
+            }
+            search.setTextToShowWhenEmpty ("Search names, banks or types", colours.dim);
+            search.setText (proc.getBrowseFilter().search, juce::dontSendNotification);
+            search.onTextChange = [this] { auto f = proc.getBrowseFilter(); f.search = search.getText(); setFilter (f); };
+            search.onReturnKey = [this] { table.grabKeyboardFocus(); };
+            nameBox.setTextToShowWhenEmpty ("Name for this sound", colours.dim);
+            nameBox.onReturnKey = [this] { save(); };
+
+            typeBox.setColour (juce::ComboBox::backgroundColourId, colours.back);
+            typeBox.setColour (juce::ComboBox::outlineColourId, colours.frame);
+            typeBox.setColour (juce::ComboBox::textColourId, colours.text);
+            typeBox.setColour (juce::ComboBox::arrowColourId, colours.dim);
+            for (int t = 1; t <= numTypes; ++t)
+                typeBox.addItem (typeName (t % numTypes), t % numTypes + 1);   // OTHER last
+
+            for (auto* l : { &countLabel, &saveLabel })
+            {
+                l->setFont (font (10.0f));
+                l->setColour (juce::Label::textColourId, colours.dim);
+            }
+            saveLabel.setText ("SAVE AS", juce::dontSendNotification);
+
+            for (auto* l : { &sidebar, &table })
+            {
+                l->setColour (juce::ListBox::backgroundColourId, colours.back);
+                l->setColour (juce::ListBox::outlineColourId, colours.frame);
+                l->setOutlineThickness (1);
+            }
+            sidebar.setRowHeight (22);
+            table.setRowHeight (24);
+
+            sideModel.rows = [this] { return (int) side.size(); };
+            sideModel.paint = [this] (int row, juce::Graphics& g, int w, int h, bool) { paintSide (row, g, w, h); };
+            sideModel.clicked = [this] (int row, const juce::MouseEvent&) { sideClicked (row); };
+            sidebar.setModel (&sideModel);
+
+            tableModel.rows = [this] { return (int) rows.size(); };
+            tableModel.paint = [this] (int row, juce::Graphics& g, int w, int h, bool sel) { paintRow (row, g, w, h, sel); };
+            tableModel.clicked = [this] (int row, const juce::MouseEvent& e) { rowClicked (row, e); };
+            tableModel.doubleClicked = [this] (int row, const juce::MouseEvent& e) { if (e.x >= starWidth) { audition (row); done(); } };
+            tableModel.selected = [this] (int row) { audition (row); };
+            tableModel.returnKey = [this] { done(); };
+            table.setModel (&tableModel);
+
+            saveAsButton.onClick = [this] { showSave (true); };
+            menuButton.onClick = [this] { showMenu(); };
+            closeButton.onClick = [this] { done(); };
+            doneButton.onClick = [this] { done(); };
+            cancelButton.onClick = [this] { cancel(); };
+            randomButton.onClick = [this] { proc.loadRandomPreset(); loaded(); rebuild(); };
+            saveButton.onClick = [this] { save(); };
+            saveCancelButton.onClick = [this] { showSave (false); };
+            cancelButton.setTooltip ("Close and go back to the sound you had before opening the presets");
+            doneButton.setTooltip ("Close and keep the sound you're hearing");
+
+            for (juce::Component* comp : std::initializer_list<juce::Component*> { &search, &saveAsButton, &menuButton, &closeButton, &sidebar, &table,
+                                                                                  &countLabel, &randomButton, &cancelButton, &doneButton,
+                                                                                  &saveLabel, &nameBox, &typeBox, &saveButton, &saveCancelButton })
+                addChildComponent (comp);
+            // Buttons never keep the keyboard, or Enter in the host would press them again.
+            for (auto* b : { &saveAsButton, &menuButton, &closeButton, &randomButton, &cancelButton, &doneButton, &saveButton, &saveCancelButton })
+            {
+                b->setWantsKeyboardFocus (false);
+                b->setMouseClickGrabsKeyboardFocus (false);
+            }
+            showSave (false);
+        }
+
+        std::function<void()> onClose;      // the plugin closes the browser
+        std::function<void()> onLoaded;     // after a preset is auditioned from here
+        std::function<void (const juce::String&)> onError;
+        // The plugin's own jobs for the MENU (choose folder, copy from synth...)
+        std::vector<std::pair<juce::String, std::function<void()>>> menuItems;
+        juce::String title { "PRESETS" };
+
+        void resized() override
+        {
+            auto r = getLocalBounds();
+            auto top = r.removeFromTop (28);
+            closeButton.setBounds (top.removeFromRight (34));
+            top.removeFromRight (8);
+            menuButton.setBounds (top.removeFromRight (70));
+            top.removeFromRight (8);
+            saveAsButton.setBounds (top.removeFromRight (90));
+            top.removeFromRight (12);
+            titleArea = top.removeFromLeft (sidebarWidth);
+            top.removeFromLeft (8);
+            search.setBounds (top);
+            r.removeFromTop (8);
+
+            auto bottom = r.removeFromBottom (28);
+            r.removeFromBottom (8);
+            footer = bottom;
+            doneButton.setBounds (bottom.removeFromRight (90));
+            bottom.removeFromRight (8);
+            cancelButton.setBounds (bottom.removeFromRight (90));
+            bottom.removeFromRight (16);
+            randomButton.setBounds (bottom.removeFromRight (90));
+            bottom.removeFromRight (8);
+            countLabel.setBounds (bottom);
+
+            auto saveRow = footer;
+            saveLabel.setBounds (saveRow.removeFromLeft (60));
+            saveCancelButton.setBounds (saveRow.removeFromRight (90));
+            saveRow.removeFromRight (8);
+            saveButton.setBounds (saveRow.removeFromRight (90));
+            saveRow.removeFromRight (8);
+            typeBox.setBounds (saveRow.removeFromRight (110));
+            saveRow.removeFromRight (8);
+            nameBox.setBounds (saveRow);
+
+            sidebar.setBounds (r.removeFromLeft (sidebarWidth));
+            r.removeFromLeft (8);
+            headerArea = r.removeFromTop (22);
+            table.setBounds (r);
+        }
 
         void paint (juce::Graphics& g) override
         {
-            for (int i = 0; i < numChips; ++i)
+            g.setColour (colours.text);
+            g.setFont (font (13.0f));
+            g.drawText (title, titleArea, juce::Justification::centredLeft);
+
+            // Column headings: click to sort
+            g.setColour (colours.back);
+            g.fillRect (headerArea);
+            g.setColour (colours.frame);
+            g.drawRect (headerArea);
+            const auto& f = proc.getBrowseFilter();
+            for (int col = 1; col <= 3; ++col)
             {
-                const auto r = chipBounds (i).toFloat().reduced (1.5f, 1.0f);
-                const bool on = isOn (i);
-                const bool empty = countFor (i) == 0 && ! on;
-                g.setColour (on ? colours.on : colours.back);
-                g.fillRoundedRectangle (r, 4.0f);
-                g.setColour (on ? colours.on.brighter (0.3f) : colours.frame);
-                g.drawRoundedRectangle (r, 4.0f, 1.0f);
-                g.setColour (on ? colours.onText : (empty ? colours.dim.withAlpha (0.5f) : colours.text));
-                g.setFont (font (10.5f));
-                g.drawText (labelFor (i), r.toNearestInt().withTrimmedBottom (r.getHeight() > 30 ? 12 : 0), juce::Justification::centred);
-                if (r.getHeight() > 30)
-                {
-                    g.setColour (on ? colours.onText.withAlpha (0.75f) : colours.dim);
-                    g.setFont (font (9.0f));
-                    g.drawText (juce::String (countFor (i)), r.toNearestInt().withTrimmedTop ((int) r.getHeight() - 16), juce::Justification::centred);
-                }
+                const auto r = columnBounds (col, headerArea.getWidth(), headerArea.getHeight()).translated (headerArea.getX(), headerArea.getY());
+                const bool on = f.sortColumn == col;
+                g.setColour (on ? colours.text : colours.dim);
+                g.setFont (font (10.0f));
+                static const char* names[] = { "", "NAME", "TYPE", "BANK" };
+                g.drawText (juce::String (names[col]) + (on ? (f.sortDescending ? juce::String (juce::CharPointer_UTF8 ("  \xe2\x96\xbc")) : juce::String (juce::CharPointer_UTF8 ("  \xe2\x96\xb2"))) : juce::String()),
+                            r, juce::Justification::centredLeft);
             }
         }
 
         void mouseUp (const juce::MouseEvent& e) override
         {
-            for (int i = 0; i < numChips; ++i)
-                if (chipBounds (i).contains (e.getPosition()))
+            if (! headerArea.contains (e.getPosition()))
+                return;
+            const auto x = e.x - headerArea.getX();
+            for (int col = 1; col <= 3; ++col)
+            {
+                const auto r = columnBounds (col, headerArea.getWidth(), headerArea.getHeight());
+                if (x >= r.getX() && x < r.getRight())
                 {
-                    if (i == 1)
-                        favouritesOnly = ! favouritesOnly;
-                    else if (i == 0)
-                    {
-                        type = -1;
-                        favouritesOnly = false;
-                    }
-                    else
-                        type = (type == chipType (i)) ? -1 : chipType (i);
-                    repaint();
-                    if (onChange)
-                        onChange();
+                    // name up, name down, then back to library order
+                    auto f = proc.getBrowseFilter();
+                    if (f.sortColumn != col)      { f.sortColumn = col; f.sortDescending = false; }
+                    else if (! f.sortDescending)  f.sortDescending = true;
+                    else                          { f.sortColumn = 0; f.sortDescending = false; }
+                    setFilter (f);
                     return;
                 }
-        }
-
-    private:
-        // ALL, FAV, then PAD .. FX, then OTHER last
-        static constexpr int numChips = 2 + numTypes;
-        static int chipType (int i) { return i - 2 + 1 < numTypes ? i - 2 + 1 : untyped; }
-
-        juce::Rectangle<int> chipBounds (int i) const
-        {
-            const auto w = (float) getWidth() / (float) numChips;
-            return { juce::roundToInt (w * (float) i), 0, juce::roundToInt (w * (float) (i + 1)) - juce::roundToInt (w * (float) i), getHeight() };
-        }
-        bool isOn (int i) const { return i == 0 ? (type < 0 && ! favouritesOnly) : i == 1 ? favouritesOnly : type == chipType (i); }
-        int countFor (int i) const { return i == 0 ? total : i == 1 ? favouriteCount : counts[(size_t) chipType (i)]; }
-        juce::String labelFor (int i) const { return i == 0 ? "ALL" : i == 1 ? juce::String (juce::CharPointer_UTF8 ("\xe2\x98\x85 FAV")) : typeName (chipType (i)); }
-
-        Colours colours;
-        std::function<juce::Font (float)> font;
-    };
-
-    //==========================================================================
-    // The browser's list and filters: search, bank menu, RANDOM, type buttons, a count
-    // and the list itself. Each plugin puts its own buttons (folder, save, get from synth)
-    // above it. Proc needs the preset calls that Rev2 Link's processor has.
-    template <typename Proc>
-    class Browser : public juce::Component,
-                    private juce::ListBoxModel
-    {
-    public:
-        Browser (Proc& p, Colours c, FontFn fontFn)
-            : proc (p), colours (c), font (fontFn), typeBar (c, fontFn)
-        {
-            search.setTextToShowWhenEmpty ("Search names, banks or types", colours.dim);
-            search.setFont (font (12.0f));
-            search.setColour (juce::TextEditor::backgroundColourId, colours.back);
-            search.setColour (juce::TextEditor::textColourId, colours.text);
-            search.setColour (juce::TextEditor::outlineColourId, colours.frame);
-            search.setColour (juce::TextEditor::focusedOutlineColourId, colours.text.withAlpha (0.5f));
-            search.setText (proc.getBrowseFilter().search, juce::dontSendNotification);
-            search.onTextChange = [this] { updateFilter(); };
-            search.onReturnKey = [this] { list.grabKeyboardFocus(); };
-
-            bankBox.setColour (juce::ComboBox::backgroundColourId, colours.back);
-            bankBox.setColour (juce::ComboBox::outlineColourId, colours.frame);
-            bankBox.setColour (juce::ComboBox::textColourId, colours.text);
-            bankBox.setColour (juce::ComboBox::arrowColourId, colours.dim);
-            bankBox.onChange = [this] { updateFilter(); };
-
-            typeBar.type = proc.getBrowseFilter().type;
-            typeBar.favouritesOnly = proc.getBrowseFilter().favouritesOnly;
-            typeBar.onChange = [this] { updateFilter(); };
-
-            for (auto* l : { &folderLabel, &countLabel })
-            {
-                l->setFont (font (10.0f));
-                l->setColour (juce::Label::textColourId, colours.dim);
             }
-            countLabel.setJustificationType (juce::Justification::centredRight);
-
-            list.setModel (this);
-            list.setRowHeight (24);
-            list.setColour (juce::ListBox::backgroundColourId, colours.back);
-            list.setColour (juce::ListBox::outlineColourId, colours.frame);
-            list.setOutlineThickness (1);
-
-            randomButton.onClick = [this] { proc.loadRandomPreset(); if (onLoaded) onLoaded(); };
-
-            for (juce::Component* comp : std::initializer_list<juce::Component*> { &search, &bankBox, &randomButton, &typeBar, &folderLabel, &countLabel, &list })
-                addAndMakeVisible (comp);
         }
 
-        std::function<void()> onLoaded;     // after a preset is auditioned from here
-        int typeBarHeight = 38;
-
-        void resized() override
+        bool keyPressed (const juce::KeyPress& key) override
         {
-            auto r = getLocalBounds();
-            auto top = r.removeFromTop (26);
-            randomButton.setBounds (top.removeFromRight (90));
-            top.removeFromRight (8);
-            bankBox.setBounds (top.removeFromRight (juce::jmin (260, top.getWidth() / 2)));
-            top.removeFromRight (8);
-            search.setBounds (top);
-            r.removeFromTop (8);
-            typeBar.setBounds (r.removeFromTop (typeBarHeight));
-            r.removeFromTop (4);
-            auto info = r.removeFromTop (18);
-            countLabel.setBounds (info.removeFromRight (160));
-            folderLabel.setBounds (info);
-            r.removeFromTop (4);
-            list.setBounds (r);
+            if (key == juce::KeyPress::escapeKey)
+            {
+                if (saving) showSave (false); else cancel();
+                return true;
+            }
+            return false;
         }
 
-        void setFolderText (const juce::String& text) { folderLabel.setText (text, juce::dontSendNotification); }
+        void setFolderText (const juce::String& text) { folderText = text; }
 
         void rebuild()
         {
-            refreshBanks();
+            auto& f = proc.getBrowseFilter();
+            const auto typeOf = [this] (int i) { return proc.presetType (i); };
+            const auto favOf = [this] (int i) { return proc.isFavourite (i); };
 
-            // Counts on the type buttons follow the bank and search, not the type itself.
-            auto any = proc.getBrowseFilter();
-            any.type = -1;
-            any.favouritesOnly = false;
-            const auto all = filter (proc.getPresets(), any, [this] (int i) { return proc.presetType (i); }, [this] (int i) { return proc.isFavourite (i); });
-            typeBar.counts.fill (0);
-            typeBar.favouriteCount = 0;
-            typeBar.total = (int) all.size();
-            for (auto i : all)
+            // A bank that has gone (folder changed) can't stay selected.
+            const auto banksNow = proc.getBanks();
+            if (f.bank.isNotEmpty())
             {
-                ++typeBar.counts[(size_t) proc.presetType (i)];
-                if (proc.isFavourite (i))
-                    ++typeBar.favouriteCount;
+                bool found = false;
+                for (auto& b : banksNow)
+                    found = found || b == f.bank || b.startsWith (f.bank + "/");
+                if (! found)
+                {
+                    auto cleared = f;
+                    cleared.bank = {};
+                    proc.setBrowseFilter (cleared);
+                }
             }
-            typeBar.repaint();
 
-            rows = proc.filteredPresets();
-            countLabel.setText (juce::String ((int) rows.size()) + " of " + juce::String ((int) proc.getPresets().size()) + " presets", juce::dontSendNotification);
-            list.updateContent();
-            const auto it = std::find (rows.begin(), rows.end(), proc.getCurrentPreset());
-            if (it != rows.end())
-                list.selectRow ((int) (it - rows.begin()), true, false);
-            else
-                list.deselectAllRows();
-            list.repaint();
-        }
+            // Sidebar counts: each section counts what the other filters leave.
+            auto noType = proc.getBrowseFilter();
+            noType.type = -1;
+            noType.favouritesOnly = false;
+            noType.sortColumn = 0;
+            const auto forTypes = filter (proc.getPresets(), noType, typeOf, favOf);
+            std::array<int, numTypes> typeCounts {};
+            int favCount = 0;
+            for (auto i : forTypes)
+            {
+                ++typeCounts[(size_t) proc.presetType (i)];
+                if (proc.isFavourite (i))
+                    ++favCount;
+            }
+            auto noBank = proc.getBrowseFilter();
+            noBank.bank = {};
+            noBank.sortColumn = 0;
+            std::map<juce::String, int> bankCounts;
+            for (auto i : filter (proc.getPresets(), noBank, typeOf, favOf))
+                ++bankCounts[proc.getPresets()[(size_t) i].bank];
 
-    private:
-        void updateFilter()
-        {
-            Filter f;
-            f.search = search.getText();
-            f.bank = bankFor (bankBox.getSelectedId());
-            f.type = typeBar.type;
-            f.favouritesOnly = typeBar.favouritesOnly;
-            proc.setBrowseFilter (f);
-            rebuild();
-        }
-
-        // Bank menu: all banks, the loose banks, then each subfolder with "all of it" and its banks.
-        void refreshBanks()
-        {
-            const auto all = proc.getBanks();
-            if (all == shownBanks && bankBox.getNumItems() > 0)
-                return;
-            shownBanks = all;
-            bankIds.clear();
-            bankBox.clear (juce::dontSendNotification);
-            bankBox.addItem ("All banks", 1);
-            bankIds.add ({});
+            side.clear();
+            side.push_back ({ SideRow::all, "All presets", {}, (int) forTypes.size(), 0 });
+            side.push_back ({ SideRow::favourites, juce::String (juce::CharPointer_UTF8 ("\xe2\x98\x85  Favourites")), {}, favCount, 0 });
+            side.push_back ({ SideRow::heading, "TYPE", {}, 0, 0 });
+            for (int t = 1; t <= numTypes; ++t)
+            {
+                const int type = t % numTypes; // OTHER last
+                const auto word = juce::String (typeName (type));
+                side.push_back ({ SideRow::type, type == fx ? word : word.substring (0, 1) + word.substring (1).toLowerCase(), {}, typeCounts[(size_t) type], type });
+            }
+            side.push_back ({ SideRow::heading, "BANKS", {}, 0, 0 });
             juce::String lastFolder;
-            for (auto& b : all)
+            for (auto& b : banksNow)
             {
                 const auto folderName = b.containsChar ('/') ? b.upToLastOccurrenceOf ("/", false, false) : juce::String();
                 if (folderName != lastFolder && folderName.isNotEmpty())
                 {
-                    bankBox.addSectionHeading (folderName);
-                    bankIds.add (folderName);
-                    bankBox.addItem ("All of " + folderName, bankIds.size());
+                    int total = 0;
+                    for (auto& [name, n] : bankCounts)
+                        if (name.startsWith (folderName + "/"))
+                            total += n;
+                    side.push_back ({ SideRow::bank, folderName, folderName, total, 0 });
                 }
                 lastFolder = folderName;
-                bankIds.add (b);
-                bankBox.addItem (b.fromLastOccurrenceOf ("/", false, false), bankIds.size());
+                side.push_back ({ SideRow::bank, b.fromLastOccurrenceOf ("/", false, false), b, bankCounts[b], folderName.isNotEmpty() ? 1 : 0 });
             }
-            auto f = proc.getBrowseFilter();
-            const auto idx = bankIds.indexOf (f.bank);
-            bankBox.setSelectedId (idx >= 0 ? idx + 1 : 1, juce::dontSendNotification);
-            if (idx < 0 && f.bank.isNotEmpty())
-            {
-                f.bank = {};
-                proc.setBrowseFilter (f);
-            }
+            sidebar.updateContent();
+            sidebar.repaint();
+
+            rows = proc.filteredPresets();
+            countLabel.setText (juce::String ((int) rows.size()) + " of " + juce::String ((int) proc.getPresets().size()) + " presets"
+                                    + (folderText.isNotEmpty() ? "     " + folderText : juce::String()), juce::dontSendNotification);
+            table.updateContent();
+            const auto it = std::find (rows.begin(), rows.end(), proc.getCurrentPreset());
+            ignoreSelection = true;
+            if (it != rows.end())
+                table.selectRow ((int) (it - rows.begin()), true, false);
+            else
+                table.deselectAllRows();
+            ignoreSelection = false;
+            table.repaint();
+            repaint (headerArea);
         }
 
-        juce::String bankFor (int id) const { return juce::isPositiveAndBelow (id - 1, bankIds.size()) ? bankIds[id - 1] : juce::String(); }
+    private:
+        struct SideRow
+        {
+            enum Kind { all, favourites, heading, type, bank };
+            Kind kind;
+            juce::String text, value;
+            int count, number;      // number: the type, or the indent of a bank
+        };
 
-        int getNumRows() override { return (int) rows.size(); }
+        static constexpr int starWidth = 26, sidebarWidth = 210;
 
-        static constexpr int starWidth = 26;
+        // 0 = star, 1 = name, 2 = type, 3 = bank
+        static juce::Rectangle<int> columnBounds (int col, int w, int h)
+        {
+            const int typeW = 70, nameW = juce::jmax (120, (w - starWidth - typeW) * 55 / 100);
+            if (col == 0) return { 0, 0, starWidth, h };
+            if (col == 1) return { starWidth + 2, 0, nameW - 2, h };
+            if (col == 2) return { starWidth + nameW + 6, 0, typeW - 12, h };
+            return { starWidth + nameW + typeW + 4, 0, w - starWidth - nameW - typeW - 18, h };
+        }
 
-        void paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected) override
+        void setFilter (const Filter& f)
+        {
+            proc.setBrowseFilter (f);
+            rebuild();
+        }
+
+        bool sideIsOn (const SideRow& r) const
+        {
+            const auto& f = proc.getBrowseFilter();
+            switch (r.kind)
+            {
+                case SideRow::all:        return f.type < 0 && ! f.favouritesOnly && f.bank.isEmpty();
+                case SideRow::favourites: return f.favouritesOnly;
+                case SideRow::type:       return f.type == r.number;
+                case SideRow::bank:       return f.bank == r.value;
+                case SideRow::heading:    break;
+            }
+            return false;
+        }
+
+        void paintSide (int row, juce::Graphics& g, int w, int h)
+        {
+            if (! juce::isPositiveAndBelow (row, (int) side.size()))
+                return;
+            const auto& r = side[(size_t) row];
+            if (r.kind == SideRow::heading)
+            {
+                g.setColour (colours.dim);
+                g.setFont (font (9.5f));
+                g.drawText (r.text, 10, 4, w - 20, h - 4, juce::Justification::centredLeft);
+                g.setColour (colours.frame);
+                g.drawHorizontalLine (h - 1, 10.0f, (float) w - 10.0f);
+                return;
+            }
+            const bool on = sideIsOn (r);
+            if (on)
+            {
+                g.setColour (colours.on);
+                g.fillRoundedRectangle (juce::Rectangle<int> (4, 1, w - 8, h - 2).toFloat(), 3.0f);
+            }
+            const int indent = 12 + (r.kind == SideRow::bank ? r.number * 12 : 0);
+            g.setColour (on ? colours.onText : (r.count == 0 ? colours.dim.withAlpha (0.55f) : colours.text));
+            g.setFont (font (11.5f));
+            g.drawText (r.text, indent, 0, w - indent - 44, h, juce::Justification::centredLeft);
+            g.setColour (on ? colours.onText.withAlpha (0.8f) : colours.dim);
+            g.setFont (font (9.5f));
+            g.drawText (juce::String (r.count), w - 46, 0, 36, h, juce::Justification::centredRight);
+        }
+
+        void sideClicked (int row)
+        {
+            if (! juce::isPositiveAndBelow (row, (int) side.size()))
+                return;
+            const auto& r = side[(size_t) row];
+            auto f = proc.getBrowseFilter();
+            switch (r.kind)
+            {
+                case SideRow::all:        f.type = -1; f.favouritesOnly = false; f.bank = {}; break;
+                case SideRow::favourites: f.favouritesOnly = ! f.favouritesOnly; break;
+                case SideRow::type:       f.type = (f.type == r.number) ? -1 : r.number; break;
+                case SideRow::bank:       f.bank = (f.bank == r.value) ? juce::String() : r.value; break;
+                case SideRow::heading:    return;
+            }
+            setFilter (f);
+        }
+
+        void paintRow (int row, juce::Graphics& g, int w, int h, bool selected)
         {
             if (! juce::isPositiveAndBelow (row, (int) rows.size()))
                 return;
@@ -474,20 +647,24 @@ namespace PresetTags
                 g.setColour (colours.on);
                 g.fillRect (0, 0, w, h);
             }
-            const auto text = selected ? colours.onText : colours.text;
+            else if (row % 2 == 1)
+            {
+                g.setColour (colours.text.withAlpha (0.035f));
+                g.fillRect (0, 0, w, h);
+            }
             const bool fav = proc.isFavourite (index);
             g.setColour (fav ? (selected ? colours.onText : colours.on) : (selected ? colours.onText.withAlpha (0.5f) : colours.dim.withAlpha (0.45f)));
             g.setFont (juce::Font (juce::FontOptions (15.0f)));
-            g.drawText (juce::String (juce::CharPointer_UTF8 (fav ? "\xe2\x98\x85" : "\xe2\x98\x86")), 0, 0, starWidth, h, juce::Justification::centred);
+            g.drawText (juce::String (juce::CharPointer_UTF8 (fav ? "\xe2\x98\x85" : "\xe2\x98\x86")), columnBounds (0, w, h), juce::Justification::centred);
 
-            g.setColour (text);
+            g.setColour (selected ? colours.onText : colours.text);
             g.setFont (font (12.0f));
-            g.drawText (p.name, starWidth + 2, 0, w / 2 - starWidth, h, juce::Justification::centredLeft);
+            g.drawText (p.name, columnBounds (1, w, h), juce::Justification::centredLeft);
 
             const auto type = proc.presetType (index);
-            const auto badge = juce::Rectangle<int> (w / 2 + 8, 4, 54, h - 8);
             if (type != untyped)
             {
+                const auto badge = columnBounds (2, w, h).reduced (0, 4);
                 g.setColour (selected ? colours.onText.withAlpha (0.25f) : colours.frame);
                 g.fillRoundedRectangle (badge.toFloat(), 3.0f);
                 g.setColour (selected ? colours.onText : colours.text.withAlpha (0.85f));
@@ -496,10 +673,10 @@ namespace PresetTags
             }
             g.setColour (selected ? colours.onText.withAlpha (0.75f) : colours.dim);
             g.setFont (font (10.0f));
-            g.drawText (p.source, badge.getRight() + 8, 0, w - badge.getRight() - 18, h, juce::Justification::centredRight);
+            g.drawText (p.source, columnBounds (3, w, h), juce::Justification::centredLeft);
         }
 
-        void listBoxItemClicked (int row, const juce::MouseEvent& e) override
+        void rowClicked (int row, const juce::MouseEvent& e)
         {
             if (! juce::isPositiveAndBelow (row, (int) rows.size()))
                 return;
@@ -516,7 +693,7 @@ namespace PresetTags
                     const int type = t % numTypes; // OTHER last
                     menu.addItem (100 + type, typeName (type), true, current == type);
                 }
-                menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&list).withMousePosition(),
+                menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&table).withMousePosition(),
                                     [safe = juce::Component::SafePointer<Browser> (this), index] (int result)
                                     {
                                         if (safe == nullptr || result == 0)
@@ -536,26 +713,102 @@ namespace PresetTags
             }
         }
 
-        void selectedRowsChanged (int row) override
+        void audition (int row)
         {
-            if (juce::isPositiveAndBelow (row, (int) rows.size()) && rows[(size_t) row] != proc.getCurrentPreset())
+            if (ignoreSelection || ! juce::isPositiveAndBelow (row, (int) rows.size()) || rows[(size_t) row] == proc.getCurrentPreset())
+                return;
+            proc.loadPreset (rows[(size_t) row]);
+            loaded();
+        }
+
+        void loaded()
+        {
+            if (onLoaded)
+                onLoaded();
+        }
+
+        void done()
+        {
+            if (onClose)
+                juce::MessageManager::callAsync ([close = onClose] { close(); });
+        }
+
+        void cancel()
+        {
+            proc.browserRestore();
+            done();
+        }
+
+        void showSave (bool show)
+        {
+            saving = show;
+            for (juce::Component* c : std::initializer_list<juce::Component*> { &saveLabel, &nameBox, &typeBox, &saveButton, &saveCancelButton })
+                c->setVisible (show);
+            for (juce::Component* c : std::initializer_list<juce::Component*> { &countLabel, &randomButton, &cancelButton, &doneButton })
+                c->setVisible (! show);
+            for (juce::Component* c : std::initializer_list<juce::Component*> { &search, &saveAsButton, &menuButton, &closeButton, &sidebar, &table })
+                c->setVisible (true);
+            if (show)
             {
-                proc.loadPreset (rows[(size_t) row]);
-                if (onLoaded)
-                    onLoaded();
+                nameBox.setText (proc.getPatchName(), juce::dontSendNotification);
+                const auto current = proc.getCurrentPreset();
+                auto type = current >= 0 ? proc.presetType (current) : guessFromName (proc.getPatchName());
+                typeBox.setSelectedId (type + 1, juce::dontSendNotification);
+                nameBox.grabKeyboardFocus();
+                nameBox.selectAll();
             }
+        }
+
+        void save()
+        {
+            const auto result = proc.savePresetAs (nameBox.getText().trim(), typeBox.getSelectedId() - 1);
+            if (result.failed())
+            {
+                if (onError)
+                    onError (result.getErrorMessage());
+                return;
+            }
+            showSave (false);
+            rebuild();
+        }
+
+        void showMenu()
+        {
+            juce::PopupMenu menu;
+            menu.addItem (1, "Save as...");
+            menu.addItem (2, "Rescan the preset folder");
+            menu.addItem (3, "Show the preset folder in Finder");
+            if (! menuItems.empty())
+                menu.addSeparator();
+            for (int i = 0; i < (int) menuItems.size(); ++i)
+                menu.addItem (100 + i, menuItems[(size_t) i].first);
+            menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&menuButton),
+                                [safe = juce::Component::SafePointer<Browser> (this)] (int result)
+                                {
+                                    if (safe == nullptr || result == 0)
+                                        return;
+                                    if (result == 1)       safe->showSave (true);
+                                    else if (result == 2)  safe->proc.rescanPresets();
+                                    else if (result == 3)  safe->proc.getPresetFolder().revealToUser();
+                                    else if (juce::isPositiveAndBelow (result - 100, (int) safe->menuItems.size()))
+                                        safe->menuItems[(size_t) (result - 100)].second();
+                                });
         }
 
         Proc& proc;
         Colours colours;
         FontFn font;
-        juce::TextEditor search;
-        juce::ComboBox bankBox;
-        juce::TextButton randomButton { "RANDOM" };
-        TypeBar typeBar;
-        juce::Label folderLabel, countLabel;
-        juce::ListBox list;
+        juce::TextEditor search, nameBox;
+        juce::ComboBox typeBox;
+        juce::TextButton saveAsButton { "SAVE AS" }, menuButton { "MENU" }, closeButton { "X" }, randomButton { "RANDOM" },
+                         cancelButton { "CANCEL" }, doneButton { "DONE" }, saveButton { "SAVE" }, saveCancelButton { "BACK" };
+        juce::Label countLabel, saveLabel;
+        ListModel sideModel, tableModel;
+        juce::ListBox sidebar, table;
+        std::vector<SideRow> side;
         std::vector<int> rows;
-        juce::StringArray shownBanks, bankIds;
+        juce::Rectangle<int> titleArea, headerArea, footer;
+        juce::String folderText;
+        bool saving = false, ignoreSelection = false;
     };
 }

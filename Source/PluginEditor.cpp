@@ -258,49 +258,35 @@ public:
 };
 
 //==============================================================================
-// Preset list: every program found in the chosen folder and its subfolders. Click or
-// arrow keys to audition. Filter by sound type, bank, favourites or words; the panel's
-// < > buttons then step through the same list. Right-click a preset to set its type.
+// The preset library, over the whole panel (see PresetTags.h). It closes with its own
+// buttons, Esc, Return or a double-click, never by clicking beside it.
 class PresetBrowser : public Overlay
 {
 public:
     explicit PresetBrowser (Rev2Panel& p)
-        : Overlay (p, "PRESETS", juce::Rectangle<int> (780, 650).withCentre ({ Rev2Panel::panelWidth / 2, Rev2Panel::panelHeight / 2 })),
+        : Overlay (p, {}, juce::Rectangle<int> (Rev2Panel::panelWidth - 80, Rev2Panel::panelHeight - 50).withCentre ({ Rev2Panel::panelWidth / 2, Rev2Panel::panelHeight / 2 })),
           browser (p.processor, { lcdText, dimLegend, led.withAlpha (0.85f), frame, lcdBack }, [] (float size) { return Rev2Look::legendFont (size); })
     {
-        auto inner = box.reduced (16).withTrimmedTop (22);
-        auto top = inner.removeFromTop (26);
-        folderButton.setBounds (top.removeFromLeft (120));
-        top.removeFromLeft (8);
-        rescanButton.setBounds (top.removeFromLeft (80));
-        top.removeFromLeft (8);
-        copyButton.setBounds (top.removeFromLeft (130));
-        saveButton.setBounds (top.removeFromRight (120));
-        inner.removeFromTop (8);
-        browser.setBounds (inner);
-
-        folderButton.onClick = [this] { chooseFolder(); };
-        rescanButton.onClick = [this] { panel.processor.rescanPresets(); };
-        copyButton.onClick = [this] { panel.processor.toggleCopyFromSynth(); };
-        saveButton.onClick = [this]
-        {
-            const auto result = panel.processor.saveCurrentToFolder();
-            if (result.failed())
-                panel.showValue ("Save", result.getErrorMessage());
+        browser.setBounds (box.reduced (16, 14));
+        browser.onClose = [this] { panel.closeOverlays(); };
+        browser.onError = [this] (const juce::String& message) { panel.showValue ("Save", message); };
+        browser.menuItems = {
+            { "Choose the preset folder...", [this] { chooseFolder(); } },
+            { panel.processor.isCopyingFromSynth() ? "Stop copying from the Rev2" : "Copy every program from the Rev2", [this] { panel.processor.toggleCopyFromSynth(); } },
         };
-
-        for (juce::Component* c : std::initializer_list<juce::Component*> { &folderButton, &rescanButton, &copyButton, &saveButton, &browser })
-            addAndMakeVisible (c);
+        addAndMakeVisible (browser);
 
         // Look again every time it opens, so banks added since (like From Diva) show up.
         panel.processor.rescanPresets();
         rebuild();
     }
 
+    void mouseDown (const juce::MouseEvent&) override {}
+
     void rebuild()
     {
         const auto folder = panel.processor.getPresetFolder();
-        browser.setFolderText (folder.isDirectory() ? folder.getFullPathName() : "Choose a folder containing .syx preset files");
+        browser.setFolderText (folder.isDirectory() ? folder.getFullPathName() : "Choose a folder containing .syx preset files (MENU)");
         browser.rebuild();
     }
 
@@ -319,7 +305,6 @@ private:
                               });
     }
 
-    juce::TextButton folderButton { "CHOOSE FOLDER" }, rescanButton { "RESCAN" }, copyButton { "COPY FROM SYNTH" }, saveButton { "SAVE CURRENT" };
     PresetTags::Browser<Rev2LinkProcessor> browser;
     std::unique_ptr<juce::FileChooser> chooser;
 };

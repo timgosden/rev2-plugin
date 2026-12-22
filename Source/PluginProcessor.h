@@ -87,6 +87,9 @@ public:
     void setBrowseFilter (const PresetTags::Filter& f) { browseFilter = f; }
     std::vector<int> filteredPresets() const;      // indices matching the filter
     void loadRandomPreset();                       // from the filtered list
+    juce::Result savePresetAs (const juce::String& name, int type);   // into Saved, under a new name
+    void browserRemember();                        // the sound as the browser opens
+    void browserRestore();                         // CANCEL: back to that sound
     juce::Result saveCurrentToFolder();
 
     // Ports and options (message thread)
@@ -184,6 +187,8 @@ private:
     int currentPreset = -1;
     PresetTags::Store tags;
     PresetTags::Filter browseFilter;
+    juce::MemoryBlock rememberedProgram;
+    juce::String rememberedKey;
     juce::Random random;
     std::unique_ptr<juce::PropertiesFile> settings;
 
