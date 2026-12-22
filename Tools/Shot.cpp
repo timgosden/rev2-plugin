@@ -904,7 +904,7 @@ int main (int argc, char** argv)
         PresetTags::Filter f;
         if (argc > 4) f.type = PresetTags::typeFromName (argv[4]);
         proc.setBrowseFilter (f);
-        panel.showPresetsForScreenshot();
+        panel.showPresetsForScreenshot (argc > 5 ? juce::String (argv[5]).getIntValue() : 0);
     }
     const auto image = panel.createComponentSnapshot (panel.getLocalBounds(), false, 2.0f);
     juce::File out (juce::File::getCurrentWorkingDirectory().getChildFile (argc > 1 ? argv[1] : "panel.png"));

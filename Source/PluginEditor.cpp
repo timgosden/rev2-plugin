@@ -319,6 +319,13 @@ public:
 
     void mouseDown (const juce::MouseEvent&) override {}
 
+    void askForScreenshot (int question)
+    {
+        if (question == 1)       askStore (3);
+        else if (question == 2)  askSendFavourites();
+        else if (question == 3)  askDelete (3);
+    }
+
     void rebuild()
     {
         const auto folder = panel.processor.getPresetFolder();
@@ -1460,4 +1467,11 @@ void Rev2LinkEditor::resized()
 {
     const auto scale = (float) getWidth() / (float) Rev2Panel::panelWidth;
     panel.setTransform (juce::AffineTransform::scale (scale));
+}
+
+void Rev2Panel::showPresetsForScreenshot (int question)
+{
+    presetsButton.onClick();
+    if (auto* browser = dynamic_cast<PresetBrowser*> (presetOverlay.get()))
+        browser->askForScreenshot (question);
 }

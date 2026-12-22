@@ -51,7 +51,7 @@ public:
     void showMapMenu (int target, juce::Component& control);   // MIDI mapping: MAP, then turn a knob
     void showVaryForScreenshot() { varyButton.onClick(); }
     void showStepsForScreenshot() { stepsButton.onClick(); }
-    void showPresetsForScreenshot() { presetsButton.onClick(); }
+    void showPresetsForScreenshot (int question = 0);   // 1 store in a slot, 2 send favourites, 3 delete
     void showSetupForScreenshot() { refreshAudioChoices(); setupOverlay->setVisible (true); setupOverlay->toFront (false); }
 
 private:
