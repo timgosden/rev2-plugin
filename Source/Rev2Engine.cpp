@@ -1177,7 +1177,9 @@ void Rev2Engine::updateVoice (Voice& v)
 // Depth law refit on round 3, cycle by cycle against the Rev2's wave shape (plain patch,
         // 2-pole and 4-pole, triangle and saw) and on layer B's spectrum, and on layer A (4-pole, round 2): 1.5 x amount^1.1.
         // The square root rose too fast: amounts of 20 and 40 came out 7 to 10 dB too bright.
-        v.audioModDepth = 1.725f * std::pow (v.audioMod, 1.1f);
+        // 2-pole 1.725 (fitted on Sitcom Piano's pad layer, round 3); 4-pole 1.5 (CALIBRATE's audio
+        // mod test and the same patch's main layer: 1.725 left that layer 0.4 dB further out).
+        v.audioModDepth = (l.fourPole ? 1.5f : 1.725f) * std::pow (v.audioMod, 1.1f);
     }
 
     // Amp and pan
@@ -1308,15 +1310,21 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
         constexpr float limit = 0.12f;
         float x = std::tanh (in) - v.k * limit * std::tanh (yLinear / limit);
         const int stages = fourPole ? 4 : 2;
+        float stage1 = 0.0f;
         for (int st = 0; st < stages; ++st)
         {
             const float vv = (x - v.s[st]) * G;
             x = vv + v.s[st];
             v.s[st] = x + vv;
+            if (st == 0) stage1 = x;
         }
-        // (v0.6.5 let 0.8% of the mixer's signal past the filter, to match "air" seen on layer A.
-        // Taken out again: CALIBRATE's noise-through-the-filter test shows the Rev2 leaks at
-        // least 30 dB less than that, and the "air" was the recording's own floor.)
+        // The Rev2's filter never shuts completely: a little of its first stage reaches the output,
+        // upside down. Past about 35 dB down the slope therefore eases from 24 (or 12) dB an octave
+        // to 6, and the patch's noise and the oscillators' top end ride on every note, through the
+        // amp envelope. Measured from CALIBRATE's noise-through-the-filter test at every cutoff
+        // (December 2026): 1.3% in 4-pole mode, 2.5% in 2-pole. With no leak the 4-pole response
+        // was 17 dB out on average over cutoffs 30 to 120, with it 2 dB; 2-pole 2.1 dB to 0.8 dB.
+        x -= (fourPole ? 0.013f : 0.025f) * stage1;
         v.lastOut = x * v.resoGain * (1.0f / 0.35f);
         { const float mine = v.lastOut * (v.gain + gainStep); v.auOwn[(auBase + i) & 127] = mine; if (i < 2048) auAcc[v.layer][i] += mine; }
 
