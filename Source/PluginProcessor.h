@@ -8,6 +8,7 @@
 #include "PresetTags.h"
 #include <juce_data_structures/juce_data_structures.h>
 #include <juce_audio_formats/juce_audio_formats.h>
+#include <array>
 
 class Rev2LinkProcessor : public juce::AudioProcessor,
                           public juce::ChangeBroadcaster,
@@ -152,7 +153,34 @@ public:
     // A knob or switch moved on the Rev2 itself (public for the tests).
     void hardwareParamMoved (int nrpn, int value);
 
+    // MIDI mapping: right-click a control, MAP, turn a knob on the controller. The map is one
+    // controller number (CC) per control, kept for every project on this computer and shared
+    // by every Rev2 Link that is open. A "target" names what a CC moves: a patch parameter on
+    // one layer, or the VOLUME or NOISE knob.
+    static constexpr int midiTargetVolume = 0x4000, midiTargetNoise = 0x4001;
+    static int midiTargetFor (const Rev2Params::Def&, int layer);
+    static juce::String midiTargetName (int target);
+    void startMidiLearn (int target);
+    void cancelMidiLearn();
+    int getMidiLearnTarget() const { return learnTarget.load(); }
+    static int midiCcFor (int target);             // -1 = not mapped
+    static int midiMappingCount();
+    void clearMidiMapping (int target);
+    void clearAllMidiMappings();
+    std::atomic<juce::uint32> midiMoves { 0 };     // counts patch values moved by the controller
+
 private:
+    static juce::File midiMapFile();
+    static void loadMidiMap();
+    static void saveMidiMap();
+    void applyMappedControllers (juce::MidiBuffer&);   // audio thread
+    std::atomic<int> learnTarget { -1 }, learnedCc { -1 };
+    std::atomic<int> volumeCc { -1 }, noiseCc { -1 };   // values waiting for the message thread
+    struct PendingByte { int offset, value; };
+    std::array<PendingByte, 64> pendingBytes {};
+    int numPendingBytes = 0;
+    juce::MidiBuffer midiScratch;
+
     void updateFollow() { link.followHardware = follow.load(); if (editorOpen) activeInstance = this; }
     // The Rev2 Link that last had its window open or played the Rev2 is the one that follows
     // the synth, so two tracks with two patches don't both copy whatever the synth is doing.

@@ -56,6 +56,11 @@ public:
             slider.onValueChange = [this] { if (! updating) changed ((int) slider.getValue()); };
             addAndMakeVisible (slider);
         }
+        led.onContext = slider.onContext = combo.onContext = [this]
+        {
+            if (auto* dd = def())
+                panel.showMapMenu (Rev2LinkProcessor::midiTargetFor (*dd, panel.layer), *this);
+        };
         refresh();
     }
 
@@ -110,9 +115,17 @@ public:
     void paint (juce::Graphics& g) override
     {
         auto r = getLocalBounds();
+        // Waiting for a controller knob: the name lights up.
+        auto* d = def();
+        const bool learning = d != nullptr && panel.processor.getMidiLearnTarget() == Rev2LinkProcessor::midiTargetFor (*d, panel.layer);
+        if (learning && kind == Kind::led)
+        {
+            g.setColour (Rev2Colours::led);
+            g.drawRoundedRectangle (r.toFloat().reduced (1.5f), 4.0f, 1.0f);
+        }
         if (kind != Kind::led)
         {
-            g.setColour (legend);
+            g.setColour (learning ? Rev2Colours::led : legend);
             g.setFont (Rev2Look::legendFont());
             g.drawFittedText (juce::String (label).toUpperCase(), r.removeFromBottom (24), juce::Justification::centredTop, 2);
         }
@@ -158,9 +171,9 @@ private:
     juce::String idTemplate;
     juce::String label;
     Kind kind = Kind::knob;
-    juce::Slider slider;
-    juce::ComboBox combo;
-    juce::ToggleButton led;
+    MapClick<juce::Slider> slider;
+    MapClick<juce::ComboBox> combo;
+    MapClick<juce::ToggleButton> led;
     juce::String valueText;
     bool updating = false;
 };
@@ -744,6 +757,8 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
         repaint (volumeLabel);
     };
     addAndMakeVisible (volumeKnob);
+    volumeKnob.onContext = [this] { showMapMenu (Rev2LinkProcessor::midiTargetVolume, volumeKnob); };
+    noiseKnob.onContext = [this] { showMapMenu (Rev2LinkProcessor::midiTargetNoise, noiseKnob); };
 
     // Soft synth noise floor: 0 dB is the Rev2's own, the bottom of the knob is none.
     noiseKnob.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
@@ -782,6 +797,8 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
 
 Rev2Panel::~Rev2Panel()
 {
+    juce::PopupMenu::dismissAllActiveMenus();
+    processor.cancelMidiLearn();
     processor.setEditorOpen (false);
     processor.removeChangeListener (this);
     presetOverlay.reset();
@@ -1048,8 +1065,49 @@ void Rev2Panel::changeListenerCallback (juce::ChangeBroadcaster*)
         browser->rebuild();
 }
 
+void Rev2Panel::showMapMenu (int target, juce::Component& control)
+{
+    if (target < 0)
+        return;
+    const int cc = Rev2LinkProcessor::midiCcFor (target);
+    const bool waiting = processor.getMidiLearnTarget() == target;
+    juce::PopupMenu menu;
+    menu.setLookAndFeel (&getLookAndFeel());
+    menu.addSectionHeader (Rev2LinkProcessor::midiTargetName (target).toUpperCase() + (cc >= 0 ? "  (CC " + juce::String (cc) + ")" : juce::String()));
+    menu.addItem (1, waiting ? "Stop waiting for a knob" : cc >= 0 ? "Map to a different knob" : "Map");
+    menu.addItem (2, "Remove mapping", cc >= 0);
+    menu.addItem (3, "Remove all mappings", Rev2LinkProcessor::midiMappingCount() > 0);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (control),
+                        [safe = juce::Component::SafePointer<Rev2Panel> (this), target, waiting] (int choice)
+    {
+        if (safe == nullptr)
+            return;
+        auto& p = safe->processor;
+        if (choice == 1)
+        {
+            safe->touchedAt = 0;   // the display shows what to do next
+            if (waiting) p.cancelMidiLearn(); else p.startMidiLearn (target);
+        }
+        else if (choice == 2) { safe->touchedAt = 0; p.clearMidiMapping (target); }
+        else if (choice == 3) { safe->touchedAt = 0; p.clearAllMidiMappings(); }
+    });
+}
+
 void Rev2Panel::timerCallback()
 {
+    // Knobs moved from the controller, and a mapping being made or finished.
+    if (const auto moves = processor.midiMoves.load(); moves != seenMidiMoves)
+    {
+        seenMidiMoves = moves;
+        refreshAll();
+    }
+    if (const int learning = processor.getMidiLearnTarget(); learning != seenLearnTarget)
+    {
+        seenLearnTarget = learning;
+        for (auto* c : controls)
+            c->repaint();
+        repaint (volumeLabel.getUnion (noiseLabel));
+    }
     if (! noiseKnob.isMouseButtonDown() && std::abs ((float) noiseKnob.getValue() - processor.getNoise().get()) > 0.2f)
     {
         noiseKnob.setValue (processor.getNoise().get(), juce::dontSendNotification);
@@ -1140,10 +1198,12 @@ void Rev2Panel::paint (juce::Graphics& g)
     const auto paintVolumeLabel = [this, &g]
     {
         const auto db = volumeKnob.getValue();
-        g.setColour (legend);
+        const int learning = processor.getMidiLearnTarget();
         g.setFont (Rev2Look::legendFont());
+        g.setColour (learning == Rev2LinkProcessor::midiTargetVolume ? Rev2Colours::led : legend);
         g.drawFittedText (db <= -59.9 ? "OFF" : (db > 0.04 ? "+" : "") + juce::String (db, 1) + " DB", volumeLabel, juce::Justification::centredTop, 1);
         const auto nz = noiseKnob.getValue();
+        g.setColour (learning == Rev2LinkProcessor::midiTargetNoise ? Rev2Colours::led : legend);
         g.drawFittedText (nz <= -39.9 ? "NOISE OFF" : "NOISE " + juce::String (nz > 0.2 ? "+" : "") + juce::String (juce::roundToInt (nz)), noiseLabel, juce::Justification::centredTop, 1);
     };
 

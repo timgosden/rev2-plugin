@@ -8,6 +8,7 @@ Rev2LinkProcessor::Rev2LinkProcessor()
                         .withOutput ("Output", juce::AudioChannelSet::stereo(), true))
 {
     loadMatch();
+    loadMidiMap();
     // Output volume for whatever the plugin is passing on: the Rev2's audio or the soft synth.
     // A host parameter, so Logic can automate it.
     addParameter (volumeParam = new juce::AudioParameterFloat (juce::ParameterID { "volume", 1 }, "Volume",
@@ -101,6 +102,7 @@ void Rev2LinkProcessor::prepareToPlay (double sr, int)
     engineDelay.setSize (2, (int) (sr * 0.25) + 1);
     engineDelay.clear();
     engineDelayPos = 0;
+    midiScratch.ensureSize (4096);
     setLatencySamples (juce::roundToInt (latencyMs * sampleRate / 1000.0));
 }
 
@@ -110,6 +112,9 @@ void Rev2LinkProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     const int n = buffer.getNumSamples();
     const int inChannels = getTotalNumInputChannels();
     const int outChannels = getTotalNumOutputChannels();
+
+    // Controller knobs that are mapped to a control move it here, and go no further.
+    applyMappedControllers (midi);
 
     // The input bus is Logic's side chain: the Rev2's audio coming back in.
     // In JUCE the input and output share channels, so stereo in passes straight through.
@@ -392,6 +397,22 @@ void Rev2LinkProcessor::handleAsyncUpdate()
         link.openPorts (outId, inId);
         portsOpened = true;
     }
+
+    if (const int cc = learnedCc.exchange (-1); cc >= 0)
+    {
+        saveMidiMap();
+        for (int target : { midiCcFor (midiTargetVolume) == cc ? midiTargetVolume : -1, midiCcFor (midiTargetNoise) == cc ? midiTargetNoise : -1 })
+            if (target >= 0)
+                status = midiTargetName (target) + " is mapped to CC " + juce::String (cc);
+        for (int i = 0; i < (int) Rev2Params::all().size(); ++i)
+            for (int layer = 0; layer < 2; ++layer)
+                if (midiCcFor (i | (layer << 12)) == cc)
+                    status = midiTargetName (i | (layer << 12)) + " is mapped to CC " + juce::String (cc);
+    }
+    if (const int v = volumeCc.exchange (-1); v >= 0)
+        volumeParam->setValueNotifyingHost ((float) v / 127.0f);
+    if (const int v = noiseCc.exchange (-1); v >= 0)
+        noiseParam->setValueNotifyingHost ((float) v / 127.0f);
 
     if (printState == PrintState::finishing)
         finishPrint();
@@ -1316,6 +1337,235 @@ void Rev2LinkProcessor::browserRestore()
         }
     setProgram (rememberedProgram, "Back to the sound you had");
     sendChangeMessage();
+}
+
+//==============================================================================
+// MIDI mapping. One table for the whole process: CC number -> target, -1 = not mapped.
+// Read on the audio thread, so it is plain atomics.
+namespace
+{
+    struct MidiMapTable
+    {
+        MidiMapTable() { for (auto& t : cc) t.store (-1); }
+        std::array<std::atomic<int>, 128> cc;
+        std::atomic<bool> loaded { false };
+    };
+    MidiMapTable midiMap;
+
+    // Controllers that mean something else: bank select, NRPN and RPN, data entry,
+    // the sustain pedal, and the channel mode messages.
+    bool canBeMapped (int cc)
+    {
+        return cc > 0 && cc < 120 && cc != 6 && cc != 32 && cc != 38 && cc != 64 && (cc < 96 || cc > 101);
+    }
+
+    bool validTarget (int target)
+    {
+        if (target == Rev2LinkProcessor::midiTargetVolume || target == Rev2LinkProcessor::midiTargetNoise)
+            return true;
+        return target >= 0 && (target >> 12) <= 1 && (target & 0xFFF) < (int) Rev2Params::all().size();
+    }
+}
+
+int Rev2LinkProcessor::midiTargetFor (const Rev2Params::Def& def, int layer)
+{
+    const auto& all = Rev2Params::all();
+    for (int i = 0; i < (int) all.size(); ++i)
+        if (&all[(size_t) i] == &def || all[(size_t) i].id == def.id)
+            return i | ((layer == 1 && ! def.global ? 1 : 0) << 12);
+    return -1;
+}
+
+juce::String Rev2LinkProcessor::midiTargetName (int target)
+{
+    if (target == midiTargetVolume) return "Volume";
+    if (target == midiTargetNoise)  return "Noise";
+    if (! validTarget (target))     return {};
+    const auto& def = Rev2Params::all()[(size_t) (target & 0xFFF)];
+    return juce::String (def.label) + (def.global ? "" : (target >> 12) == 1 ? " (layer B)" : " (layer A)");
+}
+
+juce::File Rev2LinkProcessor::midiMapFile() { return matchFile().getSiblingFile ("midi-map.xml"); }
+
+void Rev2LinkProcessor::loadMidiMap()
+{
+    if (midiMap.loaded.exchange (true))
+        return;
+    if (const auto xml = juce::parseXML (midiMapFile()))
+        for (auto* e : xml->getChildWithTagNameIterator ("map"))
+        {
+            const int cc = e->getIntAttribute ("cc", -1);
+            const auto id = e->getStringAttribute ("control");
+            int target = id == "volume" ? midiTargetVolume : id == "noise" ? midiTargetNoise : -1;
+            if (target < 0)
+                if (auto* def = Rev2Params::find (id))
+                    target = midiTargetFor (*def, e->getIntAttribute ("layer", 0));
+            if (canBeMapped (cc) && validTarget (target))
+                midiMap.cc[(size_t) cc] = target;
+        }
+}
+
+void Rev2LinkProcessor::saveMidiMap()
+{
+    juce::XmlElement xml ("Rev2LinkMidiMap");
+    for (int cc = 0; cc < 128; ++cc)
+    {
+        const int target = midiMap.cc[(size_t) cc].load();
+        if (! validTarget (target))
+            continue;
+        auto* e = xml.createNewChildElement ("map");
+        e->setAttribute ("cc", cc);
+        if (target == midiTargetVolume)      e->setAttribute ("control", "volume");
+        else if (target == midiTargetNoise)  e->setAttribute ("control", "noise");
+        else
+        {
+            e->setAttribute ("control", Rev2Params::all()[(size_t) (target & 0xFFF)].id);
+            e->setAttribute ("layer", target >> 12);
+        }
+    }
+    const auto file = midiMapFile();
+    file.getParentDirectory().createDirectory();
+    xml.writeTo (file);
+}
+
+void Rev2LinkProcessor::startMidiLearn (int target)
+{
+    if (! validTarget (target))
+        return;
+    learnTarget = target;
+    setStatus ("Map " + midiTargetName (target) + ": turn a knob on your controller");
+}
+
+void Rev2LinkProcessor::cancelMidiLearn()
+{
+    if (learnTarget.exchange (-1) >= 0)
+        setStatus ("Mapping cancelled");
+}
+
+int Rev2LinkProcessor::midiCcFor (int target)
+{
+    if (target >= 0)
+        for (int cc = 0; cc < 128; ++cc)
+            if (midiMap.cc[(size_t) cc].load() == target)
+                return cc;
+    return -1;
+}
+
+int Rev2LinkProcessor::midiMappingCount()
+{
+    int n = 0;
+    for (auto& t : midiMap.cc)
+        n += t.load() >= 0 ? 1 : 0;
+    return n;
+}
+
+void Rev2LinkProcessor::clearMidiMapping (int target)
+{
+    for (auto& t : midiMap.cc)
+        if (t.load() == target)
+            t = -1;
+    learnTarget.compare_exchange_strong (target, -1);
+    saveMidiMap();
+    setStatus (midiTargetName (target) + ": mapping removed");
+}
+
+void Rev2LinkProcessor::clearAllMidiMappings()
+{
+    for (auto& t : midiMap.cc)
+        t = -1;
+    learnTarget = -1;
+    saveMidiMap();
+    setStatus ("All controller mappings removed");
+}
+
+// Audio thread. Takes mapped controllers out of the buffer and moves what they are mapped to:
+// the patch value (so the soft synth and the window follow) and the same NRPN the panel's
+// own knobs send to the Rev2.
+void Rev2LinkProcessor::applyMappedControllers (juce::MidiBuffer& midi)
+{
+    bool removed = false, tellMessageThread = false;
+    bool anyController = false;
+    for (const auto meta : midi)
+        if (meta.getMessage().isController()) { anyController = true; break; }
+
+    if (anyController)
+    {
+        midiScratch.clear();
+        const int ch = juce::jlimit (1, 16, midiChannel.load());
+        for (const auto meta : midi)
+        {
+            const auto m = meta.getMessage();
+            const int cc = m.isController() ? m.getControllerNumber() : -1;
+            if (cc < 0 || ! canBeMapped (cc))
+            {
+                midiScratch.addEvent (m, meta.samplePosition);
+                continue;
+            }
+
+            if (const int wanted = learnTarget.exchange (-1); wanted >= 0)
+            {
+                for (auto& t : midiMap.cc)
+                    if (t.load() == wanted)
+                        t = -1;
+                midiMap.cc[(size_t) cc] = wanted;
+                learnedCc = cc;
+                tellMessageThread = true;
+            }
+
+            const int target = midiMap.cc[(size_t) cc].load();
+            if (! validTarget (target))
+            {
+                midiScratch.addEvent (m, meta.samplePosition);
+                continue;
+            }
+
+            removed = true;
+            const int v = m.getControllerValue();
+            if (target == midiTargetVolume)      { volumeCc = v; tellMessageThread = true; }
+            else if (target == midiTargetNoise)  { noiseCc = v;  tellMessageThread = true; }
+            else
+            {
+                const auto& def = Rev2Params::all()[(size_t) (target & 0xFFF)];
+                const bool b = (target >> 12) == 1 && ! def.global;
+                const int value = def.min + juce::roundToInt ((double) v * (def.max - def.min) / 127.0);
+                const int offset = def.offset + (b ? Rev2Params::layerBOffset : 0);
+
+                int slot = 0;
+                while (slot < numPendingBytes && pendingBytes[(size_t) slot].offset != offset)
+                    ++slot;
+                if (slot < (int) pendingBytes.size())
+                {
+                    pendingBytes[(size_t) slot] = { offset, value };
+                    numPendingBytes = juce::jmax (numPendingBytes, slot + 1);
+                }
+
+                const int nrpn = def.nrpn + (b ? Rev2Params::layerBNrpn : 0);
+                link.sendNow (juce::MidiMessage::controllerEvent (ch, 99, (nrpn >> 7) & 0x7F));
+                link.sendNow (juce::MidiMessage::controllerEvent (ch, 98, nrpn & 0x7F));
+                link.sendNow (juce::MidiMessage::controllerEvent (ch, 6, (value >> 7) & 0x7F));
+                link.sendNow (juce::MidiMessage::controllerEvent (ch, 38, value & 0x7F));
+            }
+        }
+        if (removed)
+            midi.swapWith (midiScratch);
+    }
+
+    // The message thread may be holding the patch for a moment: then these wait for the next block.
+    if (numPendingBytes > 0)
+    {
+        const juce::ScopedTryLock sl (stateLock);
+        if (sl.isLocked())
+        {
+            if (program.getSize() >= (size_t) Rev2Params::dataSize)
+                for (int i = 0; i < numPendingBytes; ++i)
+                    if (pendingBytes[(size_t) i].offset < Rev2Params::dataSize)
+                        program[pendingBytes[(size_t) i].offset] = (char) pendingBytes[(size_t) i].value;
+            numPendingBytes = 0;
+            ++midiMoves;   // the window redraws its knobs when it sees this change
+        }
+    }
+    if (tellMessageThread)
+        triggerAsyncUpdate();
 }
 
 //==============================================================================

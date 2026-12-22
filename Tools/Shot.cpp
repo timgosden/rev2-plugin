@@ -180,6 +180,99 @@ int main (int argc, char** argv)
         return ok ? 0 : 1;
     }
 
+    if (argc > 1 && juce::String (argv[1]) == "maptest")
+    {
+        // MIDI mapping: MAP, turn a controller knob, and from then on that knob moves the control.
+        Rev2LinkProcessor proc;
+        proc.clearAllMidiMappings();
+        proc.soundMode = 2;
+        proc.setPlayConfigDetails (0, 2, 48000.0, 256);
+        proc.prepareToPlay (48000.0, 256);
+        juce::MemoryBlock data ((size_t) Rev2Params::dataSize, true);
+        proc.setProgram (data, "test");
+        bool ok = true;
+        const auto check = [&ok] (bool cond, const char* what) { if (! cond) { ok = false; std::cout << "FAIL " << what << std::endl; } };
+        const auto send = [&proc] (int cc, int value)
+        {
+            juce::AudioBuffer<float> buffer (2, 256);
+            buffer.clear();
+            juce::MidiBuffer midi;
+            midi.addEvent (juce::MidiMessage::controllerEvent (3, cc, value), 10);
+            proc.processBlock (buffer, midi);
+        };
+        const auto byteAt = [&proc] (const Rev2Params::Def& d, int layer) { return (int) (juce::uint8) proc.getProgram()[d.offset + (layer ? Rev2Params::layerBOffset : 0)]; };
+
+        const auto* cutoff = Rev2Params::find ("cutoff");
+        const auto* reso = Rev2Params::find ("reso");
+        if (cutoff == nullptr || reso == nullptr) { std::cout << "FAIL no cutoff or resonance parameter" << std::endl; return 1; }
+        const int cutA = Rev2LinkProcessor::midiTargetFor (*cutoff, 0), cutB = Rev2LinkProcessor::midiTargetFor (*cutoff, 1);
+        const int resA = Rev2LinkProcessor::midiTargetFor (*reso, 0);
+
+        send (74, 90);
+        check (byteAt (*cutoff, 0) == 0, "an unmapped controller moved something");
+
+        proc.startMidiLearn (cutA);
+        send (64, 127);   // the sustain pedal can't be mapped
+        check (proc.getMidiLearnTarget() == cutA, "the sustain pedal ended the learn");
+        send (74, 127);
+        check (proc.getMidiLearnTarget() < 0, "learn did not finish");
+        check (Rev2LinkProcessor::midiCcFor (cutA) == 74, "cutoff A is not on CC 74");
+        check (byteAt (*cutoff, 0) == cutoff->max, "CC 127 is not the top of the knob");
+        send (74, 0);
+        check (byteAt (*cutoff, 0) == cutoff->min, "CC 0 is not the bottom of the knob");
+        send (74, 64);
+        check (std::abs (byteAt (*cutoff, 0) - (cutoff->min + cutoff->max) / 2) <= 1, "CC 64 is not the middle");
+        check (byteAt (*cutoff, 1) == 0, "layer B moved with layer A");
+
+        proc.startMidiLearn (cutB);
+        send (21, 127);
+        check (Rev2LinkProcessor::midiCcFor (cutB) == 21 && byteAt (*cutoff, 1) == cutoff->max, "layer B cutoff on CC 21");
+
+        proc.startMidiLearn (resA);       // a knob that is already in use moves to the new control
+        send (74, 127);
+        check (Rev2LinkProcessor::midiCcFor (resA) == 74 && Rev2LinkProcessor::midiCcFor (cutA) < 0, "CC 74 did not move to resonance");
+        check (byteAt (*reso, 0) == reso->max, "resonance did not follow CC 74");
+
+        proc.startMidiLearn (cutA);       // one knob per control: the old one lets go
+        send (22, 10);
+        send (21, 0);
+        check (Rev2LinkProcessor::midiCcFor (cutA) == 22 && Rev2LinkProcessor::midiCcFor (cutB) == 21, "remapping");
+
+        proc.startMidiLearn (Rev2LinkProcessor::midiTargetVolume);
+        send (23, 127);
+        check (Rev2LinkProcessor::midiCcFor (Rev2LinkProcessor::midiTargetVolume) == 23, "volume on CC 23");
+        // The message thread saves the map and moves the volume.
+        juce::MessageManager::callAsync ([] { juce::MessageManager::getInstance()->stopDispatchLoop(); });
+        juce::Timer::callAfterDelay (300, [] { juce::MessageManager::getInstance()->stopDispatchLoop(); });
+        juce::MessageManager::getInstance()->runDispatchLoop();
+        juce::Thread::sleep (50);
+        juce::MessageManager::callAsync ([] { juce::MessageManager::getInstance()->stopDispatchLoop(); });
+        juce::MessageManager::getInstance()->runDispatchLoop();
+        check (proc.getVolume().get() > 11.9f, "volume did not follow its controller");
+        check (Rev2LinkProcessor::midiMappingCount() == 4, "four mappings expected");
+
+        // What was written for the next time the plugin opens.
+        const auto file = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                            .getChildFile ("Norcoast Audio").getChildFile ("Rev2 Link").getChildFile ("midi-map.xml");
+        int saved = 0;
+        bool sawCutoffB = false;
+        if (const auto xml = juce::parseXML (file))
+            for (auto* e : xml->getChildWithTagNameIterator ("map"))
+            {
+                ++saved;
+                sawCutoffB = sawCutoffB || (e->getIntAttribute ("cc") == 21 && e->getStringAttribute ("control") == "cutoff" && e->getIntAttribute ("layer") == 1);
+            }
+        check (saved == 4 && sawCutoffB, "the saved map");
+
+        proc.clearMidiMapping (resA);
+        send (74, 0);
+        check (byteAt (*reso, 0) == reso->max, "a removed mapping still moves its control");
+        proc.clearAllMidiMappings();
+        check (Rev2LinkProcessor::midiMappingCount() == 0, "remove all");
+        std::cout << (ok ? "ALL PASS map" : "MAP FAILED") << std::endl;
+        return ok ? 0 : 1;
+    }
+
     if (argc > 1 && juce::String (argv[1]) == "selftest")
     {
         // SysEx packing must survive a round trip, and a full program must come to the
