@@ -91,7 +91,7 @@ private:
     struct Voice
     {
         bool active = false, held = false, sustained = false;
-        float amLp = 0.0f, auHeld = 0.0f, auDc = 0.0f;
+        float auHeld = 0.0f, auDc = 0.0f, leak = 0.013f;
         float auOwn[128] = {};
         bool warm = false;   // its filter holds a live signal (see startVoice)
         int layer = 0, note = 60, index = 0;
@@ -152,7 +152,7 @@ private:
     int hissPeriod = 96;
     float hissFastCoeff = 0.013f, hissFastScale = 0.02f;
     float gainFastCoeff = 0.023f, gainFastScale = 0.054f;
-    float amLpCoeff = 1.0f, auDcCoeff = 0.001f;
+    float dcCoeff = 0.0001f, auDcCoeff = 0.001f, dcState[2][2] = {};
     struct FloorNoise { float pink[7] = {}; float lp = 0.0f, brown = 0.0f; };
     FloorNoise floorNoise[3];                           // shared, left only, right only
     juce::Random floorRandom;

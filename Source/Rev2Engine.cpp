@@ -41,10 +41,20 @@ namespace
         const int i = juce::jlimit (0, 8, rate / 10);
         return hz[i] * std::pow (hz[i + 1] / hz[i], (float) (rate - i * 10) / 10.0f);
     }
-    // Slop: each oscillator wanders slowly (it turns round every 10 to 40 seconds), far more
-    // at high settings than a linear knob would suggest. Spread (standard deviation) in cents,
-    // measured from single notes and from 16-voice unison stacks.
-    constexpr float slopCents[] = { 0.0f, 1.4f, 2.0f, 10.0f, 36.0f, 60.0f, 85.0f, 108.0f, 125.0f };   // refit 21 Dec on 8 s single notes, 8 per setting
+    // Slop: each oscillator wanders slowly and a long way. How far it sits from its pitch (the
+    // spread, in cents) and how fast it moves are two different things on the Rev2 (CALIBRATE,
+    // osc 1 alone, 8 notes of 8 s at each setting, read as one 64 s track): at 16 the notes sat
+    // 1.4 to 6.5 cents out, at 32 6 to 15, at 64 up to 60, at 127 up to 163 - a spread of about
+    // 96 x (slop / 127)^1.55 - while inside one 8 s note the pitch moved only 0.6, 1.1, 13.5 and
+    // 71 cents. So low settings wander slowly (a turn takes a minute) and high ones quickly.
+    // The 21 Dec table was fitted to the movement inside a note alone and left low settings a
+    // quarter of their real spread: Sitcom Piano (slop 23) had osc 2 within 3 cents of where
+    // Fine put it, where the Rev2's voices sat 4 and 14 cents away and stayed there (Tim's
+    // passage, 22 Dec: the same voice 8 s later had moved 2 to 3 cents). That offset sets how
+    // fast osc 2 beats against osc 1's 4th harmonic: the fast warble on the high notes.
+    constexpr float slopCents[] = { 0.0f, 3.5f, 9.5f, 21.0f, 38.0f, 52.0f, 65.0f, 76.0f, 86.5f };
+    // How fast the wander runs, against the 21 Dec speed (a new target every 20 s or so).
+    constexpr float slopSpeed[] = { 0.45f, 0.45f, 0.45f, 0.75f, 1.1f, 1.5f, 1.9f, 2.25f, 2.6f };
     // Glide, measured over two octaves: a constant rate (Fixed Rate modes) or a fixed time
     // (Fixed Time modes). Seconds for 24 semitones, or seconds for any glide.
     constexpr float glideRate24[] = { 0.001f, 0.012f, 0.03f, 0.044f, 0.06f, 0.09f, 0.13f, 0.53f, 2.2f };
@@ -70,15 +80,24 @@ namespace
     //     a 50% pulse is 63% wide and the triangle has a step in it where the ramp resets early.
     //     One number per pitch fits the saw's level to 0.2 dB and the pulse width to 1%, and the
     //     folded shapes fit each recorded cycle to about -30 dB (triangle) and -27 dB (Saw + Tri).
-    // The ramp's size against pitch, in steps of two semitones from C5 (523 Hz). Below C5 it is
-    // taken as constant (not measured in fine steps); above 6.6 kHz the last slope carries on.
+    // The ramp's size against pitch, in steps of two semitones from C5 (523 Hz); above 6.6 kHz
+    // the last slope carries on. Below C5 the size is right on every C and bulges in between,
+    // by (1 + x) / 2^x for a pitch the fraction x of an octave above a C: 6% at F sharp. That is
+    // what a ramp current set exactly at each octave and drawn in a straight line between them
+    // gives. Measured on Sitcom Piano's pad layer (22 Dec): its oscillator 1 sits a fifth above
+    // the key, where Shape Mod 99 leaves a 5.9% pulse on the triangle (null at harmonic 17, on
+    // all four pad voices), against 0.5% on a C.
     inline float coreSize (float hz)
     {
         static const float size[] = { 1.006f, 1.053f, 1.076f, 1.083f, 1.052f, 1.030f, 1.000f, 0.979f, 0.949f, 0.914f, 0.876f, 0.835f, 0.793f,
                                       0.883f, 0.944f, 0.980f, 1.000f, 1.000f, 0.991f, 0.952f, 0.910f, 0.870f, 0.832f, 0.795f, 0.760f };
         const float pos = 6.0f * std::log2 (hz / 523.25f);
         if (pos <= 0.0f)
-            return 1.012f;     // Shape Mod 50 is a 49.4% pulse on every C from C1 to C5 (CALIBRATE), and the triangle at A3 is the same as on the Cs
+        {
+            const float oct = std::log2 (hz / 523.25f);
+            const float x = oct - std::floor (oct);
+            return 1.012f * (1.0f + x) / std::exp2 (x);
+        }     // Shape Mod 50 is a 49.4% pulse on every C from C1 to C5 (CALIBRATE)
         const int i = juce::jmin (23, (int) pos);
         return size[i] + (size[i + 1] - size[i]) * juce::jmin (1.0f, pos - (float) i);
     }
@@ -186,8 +205,11 @@ namespace
             }
             // Measured cycle by cycle (round 2, 15 Shape Mod steps): the added pulse stands 1.3 high
             // and is a little narrower than the knob at low settings; at 99 a sliver is left.
+            // On a C that sliver was 1.1% in the first CALIBRATE run and 0.55% on all eight voices
+            // eight hours later, so it drifts with the day: 0.8% here. Between the Cs the ramp is
+            // bigger (coreSize) and the sliver widens with it, to 5.8% a fifth up.
             case 3: return folded (phase, inc, core, mean, triangleFold) + kTri * edge
-                         + (width > 0.004f ? 1.3f * rect (0.0f, juce::jlimit (0.001f, 0.99f, (0.93f * width + 0.08f * width * width - 0.4f * edge) / core)) : 0.0f);
+                         + (width > 0.004f ? 1.3f * rect (0.0f, juce::jlimit (0.001f, 0.992f, (0.93f * width + 0.078f * width * width - 0.4f * edge) / core)) : 0.0f);
             // Shape Mod 50 is a 50.0% pulse where the ramp is its nominal size (C6: no even harmonics
             // at all), so the knob's 0 to 99 is 0 to 99% and not 0 to 100%.
             case 4: return 1.24f * rect (0.0f, juce::jlimit (0.004f, 0.99f, (0.99f * width - 0.25f * edge) / core)) + kPulse * edge;
@@ -253,7 +275,7 @@ void Rev2Engine::prepare (double sampleRate)
     hissFastScale = std::sqrt (2.22e-9f * (float) osr);
     gainFastCoeff = 1.0f - std::exp (-6.2832f * 550.0f / (float) osr);
     gainFastScale = std::sqrt (1.5e-8f * (float) osr);
-    amLpCoeff = 1.0f - std::exp (-6.2832f * 1600.0f / (float) osr);
+    dcCoeff = 1.0f - std::exp (-6.2832f * 4.0f / (float) osr);
     // The Rev2's own idle noise (see setNoiseFloor): fixed corners in Hz, and levels per Hz, so
     // it sounds the same at every host rate.
     floorHpCoeff = std::exp (-6.2832f * 9000.0f / (float) sampleRate);
@@ -273,6 +295,7 @@ void Rev2Engine::reset()
     bend = modWheel = pressure = 0.0f;
     std::memset (auRing, 0, sizeof (auRing));
     std::memset (auAcc, 0, sizeof (auAcc));
+    std::memset (dcState, 0, sizeof (dcState));
     auBase = 0;
     sustainPedal = false;
     layerRobin[0] = layerRobin[1] = 0;
@@ -1151,10 +1174,11 @@ void Rev2Engine::updateVoice (Voice& v)
     for (int o = 0; o < 2; ++o)
     {
         // Slow wander, smoothed twice so it turns round gently; in units of the spread.
-        if (random.nextFloat() < dt / 20.0f)
+        const float dw = dt * knobTable (slopSpeed, (float) l.slop);
+        if (random.nextFloat() < dw / 20.0f)
             v.driftTarget[o] = (random.nextFloat() * 2.0f - 1.0f) * 2.2f;
-        v.driftMid[o] += (v.driftTarget[o] - v.driftMid[o]) * dt / 3.5f;
-        v.drift[o] += (v.driftMid[o] - v.drift[o]) * dt / 3.5f;
+        v.driftMid[o] += (v.driftTarget[o] - v.driftMid[o]) * dw / 3.5f;
+        v.drift[o] += (v.driftMid[o] - v.drift[o]) * dw / 3.5f;
         const float driftCents = v.drift[o] * knobTable (slopCents, (float) l.slop);
 
         const float base = l.oscKey[o] ? v.pitch : 60.0f;
@@ -1175,11 +1199,8 @@ void Rev2Engine::updateVoice (Voice& v)
                      : l.oscShape[o] == 2 ? foldMean (v.core[o], sawTriFold) : 0.0f;
         const float width = (float) l.oscShapeMod[o] / 99.0f + sum.pw[o];
         v.pw[o] = juce::jlimit (0.0f, 1.0f, width);
-        // Measured (EXTRA TESTS rounds 2 and 3): at Shape Mod 99 voices 1 to 4 leave a 1.5%
-        // pulse on the triangle, but layer B's first voice in a stack (voice 5) leaves about 6%.
-        // Voices 6 to 8 were not measured and are left alone.
-        if ((int) (&v - voices) == 4)
-            v.pw[o] -= 0.05f * juce::jlimit (0.0f, 1.0f, (v.pw[o] - 0.9f) / 0.09f);
+        // (The 6% pulse once pinned on "voice 5" at Shape Mod 99 was the pitch, not the voice:
+        // see coreSize. All eight voices leave the same pulse on the same note.)
     }
 
     const float mix = juce::jlimit (0.0f, 1.0f, (float) l.mix / 127.0f + sum.mix);
@@ -1234,13 +1255,17 @@ void Rev2Engine::updateVoice (Voice& v)
         // semitones; and above about 1 kHz it runs a little sharp (17% at 14 kHz).
         float semis = (float) l.cutoff + v.pitch * (float) l.keyAmt / 64.0f
                     + fenv * envAmt * 163.0f + sum.cutoff;
-        // Measured (noise through the filter, and EXTRA TESTS round 2): in 2-pole mode any
-        // resonance lifts the corner by about 8 semitones; with none it sits where 4-pole does.
-        if (! l.fourPole)
-            semis += 8.0f * (1.0f - std::exp (-(float) l.reso / 15.0f));
+        // (An 8-semitone lift of the 2-pole corner with resonance used to sit here. It was the
+        // resonant peak read as the corner: with the feedback law below the corner is where
+        // 4-pole puts it.)
         if (semis > 108.0f)
             semis += 0.06f * (semis - 108.0f);
-        const float hz = juce::jlimit (4.0f, (float) osr * 0.45f, semitonesToHz (semis - 24.0f));
+        // In 2-pole mode the corner never gets below about 13 Hz: Sitcom Piano's pad layer
+        // (cutoff 26, no key tracking, opened by the envelope) on notes of 160, 250 and 500 ms
+        // follows the envelope from that floor, not from the 9 Hz the knob alone gives. An
+        // empirical fit from one patch (22 Dec); the cause is not known and the 4-pole mode
+        // self-oscillates down to 22 Hz, so it is left alone there.
+        const float hz = juce::jlimit (4.0f, (float) osr * 0.45f, semitonesToHz (semis - 24.0f) + (l.fourPole ? 0.0f : 13.0f));
         v.gTarget = std::tan (juce::MathConstants<float>::pi * hz / (float) osr);
         const float reso = juce::jlimit (0.0f, 1.0f, (float) l.reso / 127.0f + sum.reso);
         // A four-pole ladder self-oscillates at a feedback of 4. Measured with noise through the
@@ -1258,9 +1283,17 @@ void Rev2Engine::updateVoice (Voice& v)
             // with cutoff, and this stays until that is measured at low cutoffs.
             const float k = 4.6f * (1.0f - std::exp (-reso * 127.0f / 40.0f));
             v.k = k + 3.0f * juce::jmax (0.0f, k - 4.0f);   // firmly past the threshold once it is crossed
+            v.leak = 0.013f;
         }
         else
-            v.k = reso * 3.0f;
+        {
+            // Measured on all eight voices (round 3, a saw through 2-pole at cutoff 84 and
+            // resonance 90, spread under 1 dB): harmonics 1 to 36 fall 0, 0, -4, -11, -16, -20,
+            // -23, -26, then -29 at 10, -37 at 16, -46 at 30. Feedback of 3.4 at that setting, no
+            // lift of the corner and the 4% leak below fit that within 0.7 dB rms (it was 3.8).
+            v.k = 4.0f * (1.0f - std::exp (-reso * 127.0f / 45.0f));
+            v.leak = 0.025f + 0.015f * (1.0f - std::exp (-reso * 127.0f / 25.0f));
+        }
         // The pass band drops about 7 dB as soon as there is some resonance and then holds
         // (measured), where a plain ladder would keep falling.
         v.resoGain = juce::Decibels::decibelsToGain (-8.5f * (1.0f - std::exp (-reso * 127.0f / 25.0f)) - 3.0f * reso * reso * reso * reso) * (1.0f + v.k);
@@ -1352,6 +1385,16 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
             // Audio Out reaches the oscillators without its DC and bends them the same amount
             // up and down, so their average pitch stays put: with the DC left in and the bend
             // done in octaves, oscillator 2 drifted off its harmonic and beat against osc 1.
+            // The Rev2 does move osc 2 a little (EXTRA TESTS 22 Dec, Sitcom Piano layer A alone,
+            // drift off, 4 s notes at C4, C5, G5, C6: slot off, osc 2 sat 6.9 cents under 4 x
+            // osc 1 on every note; slot on with the filter's audio mod off it rose 5.5, 6.8, 13.0
+            // and 10.2 cents, and on the two low notes it then followed osc 1's vibrato, pulled
+            // on to 4 x osc 1; with the audio mod on, as the patch has it, 3, 3, 8 and 0.7 cents
+            // after a jump of about 12 cents in the first 0.3 s). A bend in octaves at 0.7 of this
+            // depth gives the first set (8 to 10 cents) but follows the level of the whole layer,
+            // and on Tim's passage swept osc 2 by 20 to 30 cents as each chord died away, where
+            // the Rev2's osc 2 holds still to within 2 cents. So it is left even until a test
+            // shows what the pull follows.
             v.auDc += auDcCoeff * (v.lastOut * v.gain - v.auDc);
             incMul[0] = std::exp2 (d[0] * nz / 12.0f) * juce::jmax (0.0f, 1.0f + 0.05776f * d[3] * au);
             incMul[1] = std::exp2 (d[1] * nz / 12.0f) * juce::jmax (0.0f, 1.0f + 0.05776f * d[4] * au);
@@ -1400,18 +1443,24 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
         v.g += gStep;
         float g = fm ? juce::jlimit (0.0005f, 3.0f, v.g * cutMul) : v.g;
         // Osc 1 pushes the cutoff the other way up: the filter opens on the low half of the
-        // wave (measured, round 3: with a saw or the triangle's thin pulse as the source, the
-        // other polarity came out 10 dB too dark; a plain triangle cannot tell the two apart).
+        // wave (measured, round 3: with a saw as the source the other polarity came out 10 dB
+        // too dark; a plain triangle cannot tell the two apart).
         if (v.audioMod > 0.0f)
         {
-            // The path from osc 1 to the cutoff is band-limited (round 3: with osc 1's thin
-            // pulse as the source, full bandwidth left layer B 4 to 10 dB too bright from 3 kHz
-            // up). 800 Hz tamed that but also cut the tones the modulation throws off around
-            // 1 to 2 kHz on notes above C5 (Sitcom Piano, whole patch: 7 to 13 dB short at C6),
-            // which is where the patch's character sits. 1.6 kHz is the compromise: those tones
-            // within 3 to 9 dB, the top octaves about 2 dB brighter than at 800.
-            v.amLp += amLpCoeff * (o1 - v.amLp);
-            g = juce::jlimit (0.0005f, 3.0f, g * juce::jmax (0.02f, 1.0f - v.amLp * v.audioModDepth));
+            // What reaches the cutoff is osc 1's triangle alone, without the pulse Shape Mod
+            // adds to it, and at full bandwidth. Measured on Sitcom Piano's pad layer (rounds 3
+            // and 4, 22 Dec), whose osc 1 is a triangle at Shape Mod 99: with the whole wave as
+            // the source, held notes came out 14 to 23 dB too strong from harmonic 16 up at
+            // amounts of 70 and 127; with the triangle alone they sit within 3 to 5 dB at every
+            // amount. Earlier builds hid that excess by smoothing the path (800 Hz, then
+            // 1.6 kHz), which also took away the tones the modulation throws off at 1 to 2 kHz on
+            // high notes and the top end of both layers on Tim's passages.
+            const float src = (l.oscShape[0] == 3 && v.pw[0] > 0.004f)
+                                ? oscillator (3, v.phase[0], inc0, 0.0f, v.core[0], v.oscMean[0], v.hissFast[0]) : o1;
+            // The lower limit is far under any cutoff the knobs can set. It used to be 30 Hz,
+            // which froze the modulation whenever the filter was nearly shut: on short pad notes
+            // the tones at osc 1 minus osc 2 came out 21 dB short.
+            g = juce::jlimit (0.00001f, 3.0f, g * juce::jmax (0.02f, 1.0f - src * v.audioModDepth));
         }
         const float a = 1.0f / (1.0f + g), G = g * a;
         const float S = fourPole ? a * (G * G * G * v.s[0] + G * G * v.s[1] + G * v.s[2] + v.s[3])
@@ -1438,17 +1487,24 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
         // amp envelope. Measured from CALIBRATE's noise-through-the-filter test at every cutoff
         // (December 2026): 1.3% in 4-pole mode, 2.5% in 2-pole. With no leak the 4-pole response
         // was 17 dB out on average over cutoffs 30 to 120, with it 2 dB; 2-pole 2.1 dB to 0.8 dB.
-        x -= (fourPole ? 0.013f : 0.025f) * stage1;
+        // In 2-pole mode the leak grows with resonance, to 4% at 90 (see the feedback law).
+        x -= v.leak * stage1;
         x *= v.resoGain;
-        // Oscillator 2's ramp also reaches the amplifier directly, round the mixer and the filter:
-        // faint (65 dB under a full-level saw), but with the filter nearly shut it is all there is
-        // above the note, a buzz at every harmonic of oscillator 2 out to 12 kHz and beyond that
-        // rides the amp envelope. Measured on Sitcom Piano's main layer (EXTRA TESTS, 22 Dec): the
-        // same strength with oscillator 2 at 261 Hz and at 2.1 kHz (so not the pitch-dependent ramp
-        // size the waves are cut from), and within 2 dB whether the mix knob is at 0, 46 or 127; and in the plain test patch with a closed filter, where
-        // oscillator 2 is switched off but still runs. Oscillator 1 does not do it (at least
-        // 11 dB less). Without it the soft synth was 20 to 40 dB short above 4 kHz on those notes.
+        // Both oscillators' ramps also reach the amplifier directly, round the mixer and the
+        // filter: faint (65 dB under a full-level saw), but with the filter nearly shut it is all
+        // there is above the note, a buzz at every harmonic of the oscillator out to 12 kHz and
+        // beyond that rides the amp envelope. Measured on Sitcom Piano (EXTRA TESTS, 22 Dec).
+        // Oscillator 2, on the main layer: the same strength at 261 Hz and at 2.1 kHz (so not the
+        // pitch-dependent ramp size the waves are cut from), within 2 dB whether the mix knob is
+        // at 0, 46 or 127, and there in the plain test patch with a closed filter, where
+        // oscillator 2 is switched off but still runs. Oscillator 1, on the pad layer alone
+        // (notes of 160 to 500 ms, and Tim's bounce of that layer): a 1/k series on its own
+        // harmonics, the same at every hold time, a little stronger than oscillator 2's. On the
+        // pad layer it sits a fifth above the key, which is the "other notes" ringing from 2 kHz
+        // up. (An earlier reading that oscillator 1 does not leak came from the main layer, where
+        // it is two octaves under oscillator 2 and so 12 dB lower at any one frequency.)
         x += 0.35f * 7.5e-4f * (2.0f * v.phase[1] - 1.0f - polyBlep (v.phase[1], inc1));
+        x += 0.35f * 9.7e-4f * (2.0f * v.phase[0] - 1.0f - polyBlep (v.phase[0], inc0));
         v.lastOut = x * (1.0f / 0.35f);
         { const float mine = v.lastOut * (v.gain + gainStep); v.auOwn[(auBase + i) & 127] = mine; if (i < 2048) auAcc[v.layer][i] += mine; }
 
@@ -1565,6 +1621,16 @@ void Rev2Engine::render (juce::AudioBuffer<float>& buffer, const juce::MidiBuffe
         {
             // Ring mod, distortion and the high-pass run up here, the other effects after the
             // voices are back at the host rate.
+            // The voices' sum carries a slow offset that moves with the notes (the filter's
+            // audio mod rectifies its own input); the Rev2's output has none. A 4 Hz high-pass,
+            // 0.2 dB down at 20 Hz, takes it out before the effects.
+            for (int i = 0, m = osFactor * chunk; i < m; ++i)
+            {
+                dcState[bus][0] += dcCoeff * (upL[bus][i] - dcState[bus][0]);
+                dcState[bus][1] += dcCoeff * (upR[bus][i] - dcState[bus][1]);
+                upL[bus][i] -= dcState[bus][0];
+                upR[bus][i] -= dcState[bus][1];
+            }
             effects[bus].processOversampled (upL[bus], upR[bus], osFactor * chunk);
             juce::dsp::AudioBlock<float> hostBlock (hostChunk[bus].getArrayOfWritePointers(), 2, (size_t) chunk);
             oversampler[bus]->processSamplesDown (hostBlock);
