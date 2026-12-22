@@ -25,6 +25,9 @@ public:
     void render (juce::AudioBuffer<float>& buffer, const juce::MidiBuffer& midi, int numSamples); // overwrites L/R
     // The Rev2's own idle noise under the sound: 1 = as measured on Tim's unit, 0 = none.
     void setNoiseFloor (float gain) { noiseFloorGain = juce::jmax (0.0f, gain); }
+    int soundingNote (int layer) const;                              // tests: the key a layer's first held voice is on, or -1
+    void seedRandom (juce::int64 seed) { random.setSeed (seed); }   // tests: the same draws for a patch whatever was played before it
+    void setSplitAtKey (bool atKey) { splitAtKey = atKey; }   // false: a split patch plays layer A on every note (scoring only)
     void reset();
     void resetVoiceOrder();   // the next note starts again at the first voice, as after a program load
 
@@ -48,7 +51,8 @@ private:
         int cutoff, reso, keyAmt, audioMod; bool fourPole;
         Env fenv, aenv, env3; int env3Dest; bool env3Repeat;
         int spread, volume, vcaLevel; bool panFixed;
-        bool unison; int unisonDetune, unisonVoices;
+        bool unison; int unisonDetune, unisonVoices, keyMode;
+        int chordNotes, chord[4];              // Unison Mode "Chord": semitones above the key, one voice each
         int bendRange, bpm;
         Lfo lfo[4];
         Slot mod[8];
@@ -94,7 +98,7 @@ private:
         float auHeld = 0.0f, auDc = 0.0f, leak = 0.013f;
         float auOwn[128] = {};
         bool warm = false;   // its filter holds a live signal (see startVoice)
-        int layer = 0, note = 60, index = 0;
+        int layer = 0, note = 60, index = 0, chordOffset = 0;
         float velocity = 1.0f, detuneCents = 0.0f, pan = 0.0f;
         float seq[4] = {};                     // gated sequencer values this voice took at its key press (Key Step)
         juce::uint32 age = 0;
@@ -164,12 +168,20 @@ private:
     int auBase = 0, auDelay = 64;
     Layer layers[2] {};
     int layerMode = 0, splitPoint = 60;
+    bool splitAtKey = true;      // see layerPlays
     bool hasProgram = false;
     Voice voices[maxVoices];
     juce::uint32 clock = 0;
     float bend = 0.0f, modWheel = 0.0f, pressure = 0.0f;
     bool sustainPedal = false;
     float lastPitch[2] = { 60.0f, 60.0f };
+    // Unison: the keys held on each layer in the order they went down, and the one sounding.
+    struct MonoKey { int note; float velocity; };
+    MonoKey monoKeys[2][16] {};
+    int monoCount[2] = { 0, 0 }, monoNote[2] = { -1, -1 };
+    bool monoForget (int layer, int note);
+    int monoWinner (int layer) const;
+    void monoMove (int layer, int note);
     int layerRobin[2] = { 0, 0 };
     juce::Random random;
     std::vector<int> offsets;

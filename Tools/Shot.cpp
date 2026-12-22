@@ -54,7 +54,7 @@ int main (int argc, char** argv)
             for (auto& kv : b->getProperties())
                 set (base, kv.name.toString(), (int) kv.value);
 
-        struct Ev { juce::int64 at; int kind; int note, vel; juce::MemoryBlock prog; bool carry = false; };   // 0 program, 1 on, 2 off
+        struct Ev { juce::int64 at; int kind; int note, vel; juce::MemoryBlock prog; bool carry = false, bank = false; };   // 0 program, 1 on, 2 off
         std::map<juce::String, std::vector<Ev>> files;
         std::map<juce::String, juce::int64> lengths;
         if (auto* list = manifest["steps"].getArray())
@@ -65,6 +65,10 @@ int main (int argc, char** argv)
                     continue;
                 auto prog = (bool) st["ownPatch"] && own.getSize() > 0 ? own : base;
                 const bool keep = (bool) st["keep"];   // a phrase: the patch is not sent again
+                // What is sounding carries on through the patch send (see below). In the bank run
+                // the last patch's tail is still ringing, with the new patch's release, when the
+                // next chord starts: 38 to 48 dB under full scale on many patches.
+                const bool carry = (bool) st["ownPatch"] || st.hasProperty ("patchFile");
                 if (st.hasProperty ("patchFile"))      // bank run: the patch as it was played
                 {
                     juce::MemoryBlock syx;
@@ -82,7 +86,7 @@ int main (int argc, char** argv)
                 if (st.hasProperty ("firstNote"))
                 {
                     const juce::int64 first = on - (juce::int64) (0.5 * rate);
-                    ev.push_back ({ first - settle, 0, 0, 0, prog, (bool) st["ownPatch"] });
+                    ev.push_back ({ first - settle, 0, 0, 0, prog, carry });
                     ev.push_back ({ first, 1, (int) st["firstNote"], vel, {} });
                     ev.push_back ({ on, 1, note, vel, {} });
                     ev.push_back ({ on + 1, 2, (int) st["firstNote"], 0, {} });
@@ -90,7 +94,7 @@ int main (int argc, char** argv)
                 else
                 {
                     if (! keep)
-                        ev.push_back ({ on - settle, 0, 0, 0, prog, (bool) st["ownPatch"] });
+                        ev.push_back ({ on - settle, 0, 0, 0, prog, carry, st.hasProperty ("patchFile") });
                     ev.push_back ({ on, 1, note, vel, {} });
                 }
                 ev.push_back ({ off, 2, note, 0, {} });
@@ -110,6 +114,9 @@ int main (int argc, char** argv)
             Rev2Engine engine;
             engine.prepare (rate);
             if (const char* nz = std::getenv ("REV2_NOISE_DB")) engine.setNoiseFloor (juce::Decibels::decibelsToGain ((float) std::atof (nz)));
+            // The Rev2 played layer A on every note of the split patches in the play-through
+            // recording; a manifest copy with this set is rendered the same way.
+            if ((bool) manifest["splitNotesPlayLayerA"]) engine.setSplitAtKey (false);
             const int block = 64;
             const auto total = lengths[file] + block;
             juce::AudioBuffer<float> out (2, (int) total), buffer (2, block);
@@ -133,6 +140,10 @@ int main (int argc, char** argv)
                         else
                             engine.reset();
                         engine.setProgram (static_cast<const juce::uint8*> (e.prog.getData()), (int) e.prog.getSize());
+                        // Bank run: each patch gets its own random draws, so a change that touches
+                        // some patches leaves the others' renders as they were.
+                        if (e.bank)
+                            engine.seedRandom (0x5265763211LL + e.at);
                     }
                     else if (e.kind == 1) midi.addEvent (juce::MidiMessage::noteOn (1, e.note, (juce::uint8) e.vel), offset);
                     else                  midi.addEvent (juce::MidiMessage::noteOff (1, e.note), offset);
@@ -416,6 +427,33 @@ int main (int argc, char** argv)
             std::cout << (ok ? "ok   " : "FAIL ") << "poly seq tie holds the note (" << (off - on) << " samples)" << std::endl;
             failures += ok ? 0 : 1;
         }
+        // Unison key priority (Key Mode): which key sounds as keys go down and come up.
+        {
+            auto sounding = [&] (int keyMode, std::vector<std::pair<int, bool>> keys)
+            {
+                auto d = base();
+                set (d, 123, 1); set (d, 124, 1); set (d, 122, keyMode);      // unison on, 2 voices
+                Rev2Engine e;
+                e.prepare (48000.0);
+                e.setProgram (static_cast<const juce::uint8*> (d.getData()), (int) d.getSize());
+                juce::AudioBuffer<float> buffer (2, 256);
+                std::vector<int> got;
+                for (auto& k : keys)
+                {
+                    juce::MidiBuffer midi;
+                    midi.addEvent (k.second ? juce::MidiMessage::noteOn (1, k.first, (juce::uint8) 100) : juce::MidiMessage::noteOff (1, k.first), 0);
+                    e.render (buffer, midi, 256);
+                    got.push_back (e.soundingNote (0));
+                }
+                return got;
+            };
+            const std::vector<std::pair<int, bool>> keys { { 60, true }, { 64, true }, { 55, true }, { 55, false }, { 60, false }, { 64, false } };
+            expect ("unison low note",  sounding (0, keys), { 60, 60, 55, 60, 64, -1 });
+            expect ("unison high note", sounding (1, keys), { 60, 64, 64, 64, 64, -1 });
+            expect ("unison last note", sounding (2, keys), { 60, 64, 55, 64, 64, -1 });
+            expect ("unison last note retrigger", sounding (5, keys), { 60, 64, 55, 64, 64, -1 });
+        }
+
         std::cout << (failures == 0 ? "ALL PASS" : "FAILURES: ") << (failures == 0 ? juce::String() : juce::String (failures)) << std::endl;
         return failures;
     }

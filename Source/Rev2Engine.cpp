@@ -251,7 +251,7 @@ namespace
         "aenvamt", "aenvvel", "aenvdelay", "aenvattack", "aenvdecay", "aenvsustain", "aenvrelease",
         "env3amt", "env3vel", "env3delay", "env3attack", "env3decay", "env3sustain", "env3release", "env3dest", "env3repeat",
         "spread", "volume", "vcalevel", "panmode", "unison", "unisondetune", "unisonmode", "bendrange", "bpm",
-        "wheelamt", "wheeldest", "pressamt", "pressdest", "velamt", "veldest", "layermode", "splitpoint" };
+        "wheelamt", "wheeldest", "pressamt", "pressdest", "velamt", "veldest", "layermode", "splitpoint", "keymode" };
     enum Id {
         osc1freq, osc2freq, osc1fine, osc2fine, osc1shape, osc2shape, osc1shapemod, osc2shapemod,
         osc1glide, osc2glide, osc1key, osc2key, osc1reset, osc2reset, syncId, glideId, glidemodeId, slopId, mixId, noiseId, subId,
@@ -260,7 +260,7 @@ namespace
         aenvamt, aenvvel, aenvdelay, aenvattack, aenvdecay, aenvsustain, aenvrelease,
         env3amt, env3vel, env3delay, env3attack, env3decay, env3sustain, env3release, env3dest, env3repeat,
         spreadId, volumeId, vcalevel, panmode, unisonId, unisondetune, unisonmode, bendrange, bpmId,
-        wheelamt, wheeldest, pressamt, pressdest, velamt, veldest, layermodeId, splitpointId, numIds };
+        wheelamt, wheeldest, pressamt, pressdest, velamt, veldest, layermodeId, splitpointId, keymodeId, numIds };
 }
 
 Rev2Engine::Rev2Engine()
@@ -324,6 +324,8 @@ void Rev2Engine::reset()
     auBase = 0;
     sustainPedal = false;
     layerRobin[0] = layerRobin[1] = 0;
+    monoCount[0] = monoCount[1] = 0;
+    monoNote[0] = monoNote[1] = -1;
     tickPos = 0;
     // Same notes in, same audio out: bounces match real time and tests can null.
     random.setSeed (0x5265763211LL);
@@ -335,6 +337,8 @@ void Rev2Engine::reset()
         for (auto& m : fxMod[bus]) m = 0.0f;
     }
 }
+
+static constexpr int chordOffset = 126;   // in a layer's data; not a panel parameter
 
 void Rev2Engine::decodeLayer (Layer& l, const juce::uint8* data, int base) const
 {
@@ -358,6 +362,29 @@ void Rev2Engine::decodeLayer (Layer& l, const juce::uint8* data, int base) const
     l.spread = get (spreadId);    l.volume = get (volumeId);  l.vcaLevel = get (vcalevel);  l.panFixed = get (panmode) != 0;
     l.unison = get (unisonId) != 0;  l.unisonDetune = get (unisondetune);
     l.unisonVoices = get (unisonmode) >= 16 ? 1 : get (unisonmode) + 1;
+    l.keyMode = juce::jlimit (0, 5, get (keymodeId));
+    // Unison Mode 16 is Chord: one key plays a stored chord, one voice a note. Measured on the
+    // 300-patch play-through (Chord Shadowland, Lush House, Wobbly Stab): the notes sit in the
+    // four bytes after Unison Mode's neighbour, as semitones above the key, 127 for an unused
+    // slot (0 3 5 8, 0 5 10, 0 4 7 11 match the pitches the Rev2 played). Programs saved by an
+    // older OS hold 60 in all four, which is taken as the key alone.
+    l.chordNotes = 0;
+    if (get (unisonmode) >= 16)
+    {
+        const int first = data[base + chordOffset];
+        for (int i = 0; i < 4; ++i)
+        {
+            const int value = data[base + chordOffset + i];
+            const int semis = value - (first >= 24 && first != 127 ? first : 0);   // older OS: MIDI notes
+            bool fresh = value != 127 && semis >= 0 && semis <= 60;
+            for (int j = 0; j < l.chordNotes; ++j)
+                fresh = fresh && l.chord[j] != semis;
+            if (fresh)
+                l.chord[l.chordNotes++] = semis;
+        }
+        if (l.chordNotes == 0)
+            l.chord[l.chordNotes++] = 0;
+    }
     l.bendRange = get (bendrange);   l.bpm = get (bpmId);
     l.wheel = { 13, get (wheelamt) - 127, get (wheeldest) };
     l.pressure = { 14, get (pressamt) - 127, get (pressdest) };
@@ -533,7 +560,7 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
     v.layer = layer;  v.note = note;  v.velocity = velocity;  v.detuneCents = detune;  v.index = index;
     v.age = ++clock;
     newestAge[layer] = v.age;
-    v.glideFrom = l.glideOn ? lastPitch[layer] : (float) note;
+    v.glideFrom = l.glideOn ? lastPitch[layer] + (float) v.chordOffset : (float) note;
     v.pitch = v.glideFrom;
     // Pan spread, from the guide: every other voice goes the other way, each by a different amount.
     // The spacing between voices is an estimate until calibration.
@@ -620,9 +647,72 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
 
 bool Rev2Engine::layerPlays (int layer, int note) const
 {
-    return layerMode == 0 ? layer == 0
-         : layerMode == 1 ? true
-         : (layer == 0 ? note < splitPoint : note >= splitPoint);
+    if (layerMode == 0) return layer == 0;
+    if (layerMode == 1) return true;
+    // Split: layer A below the stored key, layer B from that key up, as on the Rev2's own keys
+    // (the stored value is a MIDI note; factory patches use 60 to 76).
+    // Measured, and NOT followed here: in the 300-patch play-through (41 split patches) every
+    // note the plugin sent over MIDI, 48 to 72, played layer A on the Rev2, on its 4 voices
+    // (those patches fit the recording at 66% that way, 49% split at the key, and 48% with both
+    // layers on every note). Why is not known and nothing above 72 was recorded, so the plugin
+    // keeps the split and both sounds stay playable. Rev2Shot clears splitAtKey when it scores
+    // against that recording, so the score judges the sound and not the key split.
+    if (! splitAtKey) return layer == 0;
+    return layer == 0 ? note < splitPoint : note >= splitPoint;
+}
+
+// Unison key priority. Key Mode: 0 Low, 1 High, 2 Last, 3 to 5 the same with the envelopes
+// started again on every key that takes over.
+// Measured (the 300-patch play-through: four keys down together, 48 55 60 64 in that order, and
+// up in the same order): Low-priority patches sound 48 while the chord is held and ring out on
+// 64, so as each sounding key comes up the Rev2 falls back to the next one still held; Last and
+// High patches sound 64 throughout.
+bool Rev2Engine::monoForget (int layer, int note)
+{
+    auto& n = monoCount[layer];
+    for (int i = 0; i < n; ++i)
+        if (monoKeys[layer][i].note == note)
+        {
+            for (int j = i; j < n - 1; ++j)
+                monoKeys[layer][j] = monoKeys[layer][j + 1];
+            --n;
+            return true;
+        }
+    return false;
+}
+
+int Rev2Engine::monoWinner (int layer) const
+{
+    const int n = monoCount[layer], priority = layers[layer].keyMode % 3;
+    if (n == 0)
+        return -1;
+    int best = monoKeys[layer][n - 1].note;                    // last
+    if (priority != 2)
+        for (int i = 0; i < n; ++i)
+            best = priority == 0 ? juce::jmin (best, monoKeys[layer][i].note)
+                                 : juce::jmax (best, monoKeys[layer][i].note);
+    return best;
+}
+
+// The sounding unison voices move to another key without their envelopes starting again.
+void Rev2Engine::monoMove (int layer, int note)
+{
+    for (auto& v : voices)
+        if (v.active && v.held && v.layer == layer)
+        {
+            v.glideFrom = v.pitch;
+            v.note = juce::jlimit (0, 127, note + v.chordOffset);
+        }
+    monoNote[layer] = note;
+    lastPitch[layer] = (float) note;
+}
+
+int Rev2Engine::soundingNote (int layer) const
+{
+    for (auto& v : voices)
+        if (v.active && v.held && v.layer == layer)
+            return v.note;
+    return -1;
 }
 
 void Rev2Engine::voiceOn (int layer, int note, float velocity)
@@ -632,9 +722,25 @@ void Rev2Engine::voiceOn (int layer, int note, float velocity)
     const auto& l = layers[layer];
     if (l.unison)
     {
-        // Mono: every unison voice moves to the new note.
+        // Mono: every unison voice plays the key that has priority.
+        monoForget (layer, note);
+        if (monoCount[layer] == 16)
+            monoForget (layer, monoKeys[layer][0].note);
+        monoKeys[layer][monoCount[layer]++] = { note, velocity };
+        bool legato = false;                                  // a key of this layer is still sounding
+        if (monoNote[layer] >= 0)
+            for (auto& v : voices)
+                legato = legato || (v.active && v.held && v.layer == layer);
+        if (monoWinner (layer) != note)
+            return;                                           // remembered, but another key has priority
+        if (legato && l.keyMode < 3)
+        {
+            monoMove (layer, note);                           // no retrigger: the envelopes carry on
+            return;
+        }
+        monoNote[layer] = note;
         // Measured (EXTRA TESTS, 8-voice Rev2): unison stops at 4 voices; 5 to 8 sound as 4.
-        const int n = juce::jmin (l.unisonVoices, polyphony / 2);
+        const int n = l.chordNotes > 0 ? l.chordNotes : juce::jmin (l.unisonVoices, polyphony / 2);
         const int first = layerMode == 0 ? 0 : layer * (polyphony / 2);
         for (int i = 0; i < (layerMode == 0 ? polyphony : polyphony / 2); ++i)
             if (i >= n && voices[first + i].layer == layer)
@@ -645,12 +751,20 @@ void Rev2Engine::voiceOn (int layer, int note, float velocity)
         {
             const int pair = i / 2 + 1;
             const float side = (n % 2 == 1 && i == n - 1) ? 0.0f : (i % 2 == 0 ? -1.0f : 1.0f);
-            startVoice (voices[first + i], layer, note, velocity, side * (float) pair * (float) l.unisonDetune, i);
+            auto& v = voices[first + i];
+            v.chordOffset = l.chordNotes > 0 ? l.chord[i] : 0;
+            startVoice (v, layer, juce::jlimit (0, 127, note + v.chordOffset), velocity,
+                        l.chordNotes > 0 ? 0.0f : side * (float) pair * (float) l.unisonDetune, i);
         }
     }
-    else if (auto* v = findVoice (layer))
+    else
     {
-        startVoice (*v, layer, note, velocity, 0.0f, (int) (clock & 0xffff));
+        monoCount[layer] = 0;  monoNote[layer] = -1;
+        if (auto* v = findVoice (layer))
+        {
+            v->chordOffset = 0;
+            startVoice (*v, layer, note, velocity, 0.0f, (int) (clock & 0xffff));
+        }
     }
     lastPitch[layer] = (float) note;
 }
@@ -659,8 +773,21 @@ void Rev2Engine::voiceOff (int layer, int note)
 {
     note = juce::jlimit (0, 127, note);
     if (noteLog) noteLog (sampleTime, layer, note, false);
+    bool wholeLayer = false;
+    if (layers[layer].unison && monoForget (layer, note))
+    {
+        if (note != monoNote[layer])
+            return;                                           // a key that was not sounding
+        if (monoCount[layer] > 0)
+        {
+            monoMove (layer, monoWinner (layer));             // back to a key that is still down
+            return;
+        }
+        monoNote[layer] = -1;
+        wholeLayer = true;
+    }
     for (auto& v : voices)
-        if (v.active && v.held && v.layer == layer && v.note == note)
+        if (v.active && v.held && v.layer == layer && (wholeLayer || v.note - v.chordOffset == note))
         {
             v.held = false;
             if (sustainPedal)
@@ -1139,7 +1266,12 @@ void Rev2Engine::updateVoice (Voice& v)
             case 13: return modWheel;
             case 14: return pressure;
             case 18: return v.velocity;
-            case 19: return ((float) v.note - 60.0f) / 60.0f;
+            // Note Number runs from 0 at the bottom of the MIDI range to 1 at the top. Measured
+            // on the 300-patch play-through: a factory patch that sends it to the cutoff of a
+            // ringing filter (Gamelan Ensemble, amount 64) rings at 0.373, 0.424, 0.470 and 0.510
+            // of the cutoff's full reach above the knob on notes 48, 55, 60 and 64, and note / 127
+            // is 0.378, 0.433, 0.472 and 0.504. (It was taken to be centred on middle C before.)
+            case 19: return (float) v.note / 127.0f;
             case 20: return random.nextFloat() * 2.0f - 1.0f;
             case 21: return 1.0f;
             default: return 0.0f;
@@ -1423,7 +1555,17 @@ void Rev2Engine::updateVoice (Voice& v)
         // Modulation into the VCA (LFO or mod matrix) measured: full amount adds 3.0, and the
         // total stops near 2.9 (about where VCA Level at full sits).
         const float base = juce::jmin (4.3f, vcaLevel + aenv * std::pow (envAmt, 1.15f));
-        const float level = juce::jlimit (0.0f, juce::jmax (2.9f, base), base + sum.vca * 3.0f);
+        // Downwards the modulation reaches about half as far. Measured on the play-through:
+        // eleven factory patches send Note Number to VCA Level at -54 to -83 with the level coming
+        // from the envelope alone, and the Rev2 is 3.7 dB down on note 48 and 5.6 dB down on 72
+        // (15 dB for a full amount, on every note within 0.5 dB). In the units of the knob, where
+        // VCA Level at full is 1 and the envelope at full is 0.39, that is 0.45 of the amount.
+        // (Only the upward side was measured before, with the DC source.)
+        float level;
+        if (sum.vca >= 0.0f)
+            level = juce::jlimit (0.0f, juce::jmax (2.9f, base), base + sum.vca * 3.0f);
+        else
+            level = 2.95f * std::pow (juce::jmax (0.0f, std::pow (base / 2.95f, 1.0f / 1.15f) + 0.45f * sum.vca), 1.15f);
         // Volume, measured at 0, 32, 64, 96 and 127: silent, -22.6, -12.6, -3.2 and 0 dB.
         static constexpr float volumeGain[] = { 0.0f, 0.074f, 0.234f, 0.692f, 1.0f };
         const float vpos = juce::jlimit (0.0f, 3.999f, (float) l.volume / 127.0f * 4.0f);
