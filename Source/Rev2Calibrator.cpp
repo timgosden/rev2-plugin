@@ -342,157 +342,89 @@ void Rev2Calibrator::buildExtraSteps()
         return Set { { layer + "osc1shape", 0 }, { layer + "osc2shape", 0 }, { layer + "noise", 0 }, { layer + "sub", 0 } };
     };
 
-    // Round 4 (rounds 1 to 3 are in the git history; their recordings are fitted).
-    // A phrase is one patch load and then notes with "keep", so the Rev2 carries its voices,
-    // envelopes and drift from note to note as it does when played.
-    auto phrase = [&] (const juce::String& section, const juce::String& name, const Set& set)
-    {
-        auto note = [&] (int n, int velocity, float hold, float release, float gap, std::vector<int> chord = {})
-        {
-            add (section, name, set, n, hold, release, std::move (chord), true);
-            steps.back().velocity = velocity;  steps.back().gap = gap;  steps.back().keep = true;
-        };
-        const size_t first = steps.size();
-        note (48, 100, 1.5f, 1.0f, 0.0f, { 55, 60, 64 });        // chord from silence
-        for (int i = 0; i < 2; ++i)
-            note (48, 100, 0.6f, 0.2f, 0.0f, { 55, 60, 64 });    // struck again while it rings
-        for (int i = 0; i < 6; ++i)
-            note (60, 100, 0.12f, 0.05f, 0.0f);                  // fast repeats of one note
-        for (int n : { 48, 55, 60, 64, 67, 72, 67, 64 })
-            note (n, 100, 0.15f, 0.02f, 0.0f);                   // arpeggio
-        for (int velocity : { 30, 64, 100, 127 })
-            note (60, velocity, 0.5f, 0.3f, 0.0f);
-        note (36, 100, 1.0f, 1.5f, 0.0f, { 48, 55, 64 });        // last chord and its tail
-        steps[first].keep = false;
-    };
-
-    // 1. The grabbed patch played as a phrase: whole (three times over, to see how much the
-    //    Rev2 varies by itself), without effects, and each layer alone without effects.
+    // Round 5 (rounds 1 to 4 are in the git history; their recordings are fitted). This is the
+    // last run before the Rev2 is out of reach for some weeks, so the most valuable sections
+    // come first and every step stands on its own: a run stopped part way is still useful.
+    // Sections 1 to 3, 6 and 7 play the grabbed patch (Sitcom Piano), 4 and 5 the plain patch.
     const Set noFx = { { "fxon", 0 } };
-    for (int pass = 1; pass <= 3; ++pass)
-        phrase ("own-phrase", "whole-" + juce::String (pass), {});
-    phrase ("own-phrase", "no-fx", noFx);
-    phrase ("own-phrase", "a-only", withExtra (silent ("b:"), noFx));
-    phrase ("own-phrase", "b-only", withExtra (silent ("a:"), noFx));
-
-    // 2. The grabbed patch's layers taken apart for level: one thing changed at a time.
-    struct Part { const char* name; Set set; };
     const Set bOnly = withExtra (silent ("a:"), noFx), aOnly = withExtra (silent ("b:"), noFx);
-    const Part bParts[] = {
-        { "b", {} },                              { "b-osc1-only", { { "b:mix", 0 } } },
-        { "b-osc2-only", { { "b:mix", 127 } } },  { "b-no-noise", { { "b:noise", 0 } } },
-        { "b-no-audiomod", { { "b:audiomod", 0 } } }, { "b-no-reso", { { "b:reso", 0 } } },
-        { "b-no-velocity", { { "b:aenvvel", 0 } } },  { "b-amp-full", { { "b:aenvamt", 127 } } },
-        { "b-no-spread", { { "b:spread", 0 } } },
-    };
-    const Part aParts[] = {
-        { "a", {} },                              { "a-osc1-only", { { "a:mix", 0 } } },
-        { "a-osc2-only", { { "a:mix", 127 } } },  { "a-no-noise", { { "a:noise", 0 } } },
-        { "a-no-spread", { { "a:spread", 0 } } },
-    };
-    for (auto& part : bParts)
-        for (int note : { 48, 60 })
-            add ("own-level", part.name, withExtra (bOnly, part.set), note, 2.0f, 0.4f, {}, true);
-    for (auto& part : aParts)
-        for (int note : { 48, 60 })
-            add ("own-level", part.name, withExtra (aOnly, part.set), note, 1.0f, 0.3f, {}, true);
+    const Set aStill = withExtra (aOnly, { { "a:slop", 0 } }), bStill = withExtra (bOnly, { { "b:slop", 0 } });
 
-    // 2b. The warble (Sitcom Piano's main layer: mod slot 1 is Audio Out to Osc 2 Freq). On
-    //     the Rev2 that slot drags osc 2 15 to 20 cents off 4x osc 1, and which way depends on
-    //     the filter audio mod, so the two beat. Layer A alone, no effects, drift off, 4 s
-    //     holds for fine pitch resolution: as the patch has it, slot 1 off and at four
-    //     amounts, filter audio mod off, osc 2 fine tune centred; then the patch's own drift
-    //     three times over.
+    // 1. The warble, note by note. Mod slot 1 (Audio Out to Osc 2 Freq) pulls the main layer's
+    //    osc 2 off 4x osc 1, by an amount and in a direction that change with the note; that
+    //    offset is the beat on the high notes. Main layer alone, drift off, every semitone.
+    for (int note = 48; note <= 84; ++note)
+        add ("a-pull", "as-patch", aStill, note, 1.5f, 0.2f, {}, true);
+
+    // 2. The tones two notes make together: the low end under the chords. Main layer alone as
+    //    the patch has it, with slot 1 off and at half, and with the filter audio mod off; then
+    //    the whole patch, and the pad alone on two of the pairs.
+    struct Pair { int low, high; };
+    const Pair pairs[] = { { 48, 55 }, { 48, 64 }, { 55, 64 }, { 60, 67 }, { 60, 76 } };
+    for (auto& pr : pairs)
     {
-        const Set still = withExtra (aOnly, { { "a:slop", 0 } });
-        for (int note : { 60, 72, 79, 84 })
+        add ("pairs", "a-as-patch", aStill, pr.low, 3.0f, 0.3f, { pr.high }, true);
+        add ("pairs", "a-slot1-off", withExtra (aStill, { { "a:mod1amt", 127 } }), pr.low, 3.0f, 0.3f, { pr.high }, true);
+        add ("pairs", "a-slot1-53", withExtra (aStill, { { "a:mod1amt", 127 + 53 } }), pr.low, 3.0f, 0.3f, { pr.high }, true);
+        add ("pairs", "a-no-audiomod", withExtra (aStill, { { "a:audiomod", 0 } }), pr.low, 3.0f, 0.3f, { pr.high }, true);
+        add ("pairs", "whole", noFx, pr.low, 3.0f, 0.3f, { pr.high }, true);
+    }
+    for (int i : { 0, 3 })
+        add ("pairs", "b-only", bOnly, pairs[i].low, 3.0f, 0.3f, { pairs[i].high }, true);
+
+    // 3. The pad layer alone across the keyboard, short and held, then one note eight times
+    //    over without reloading the patch, so each of the pad's four voices plays it twice.
+    for (int note = 48; note <= 84; note += 3)
+    {
+        add ("b-keys", "short", bOnly, note, 0.15f, 1.0f, {}, true);
+        add ("b-keys", "held", bOnly, note, 1.5f, 0.4f, {}, true);
+    }
+    for (int note : { 67, 76 })
+        for (int i = 0; i < 8; ++i)
         {
-            add ("own-warble", "as-patch", still, note, 4.0f, 0.3f, {}, true);
-            add ("own-warble", "slot1-off", withExtra (still, { { "a:mod1amt", 127 } }), note, 4.0f, 0.3f, {}, true);
-            add ("own-warble", "no-audiomod", withExtra (still, { { "a:audiomod", 0 } }), note, 4.0f, 0.3f, {}, true);
-            add ("own-warble", "no-audiomod-slot1-off", withExtra (still, { { "a:audiomod", 0 }, { "a:mod1amt", 127 } }), note, 4.0f, 0.3f, {}, true);
+            add ("b-keys", "voices-" + juce::String (note), bOnly, note, 0.5f, 0.6f, {}, true);
+            steps.back().keep = i > 0;  steps.back().gap = 0.0f;
         }
-        for (int amount : { 32, 64, 96, 127 })
-            for (int note : { 72, 79 })
-                add ("own-warble", "slot1-" + juce::String (amount), withExtra (still, { { "a:mod1amt", 127 + amount } }), note, 4.0f, 0.3f, {}, true);
-        for (int note : { 72, 79 })
-            add ("own-warble", "fine-centred", withExtra (still, { { "a:osc2fine", 50 } }), note, 4.0f, 0.3f, {}, true);
-        for (int pass = 1; pass <= 3; ++pass)
-            for (int note : { 72, 79 })
-                add ("own-warble", "drift-" + juce::String (pass), aOnly, note, 4.0f, 0.3f, {}, true);
+
+    // 4. The filter nearly shut (plain patch). A saw at 65 Hz through cutoffs from 3 to 37 Hz:
+    //    the level should fall 6 dB a step in 2-pole and 12 in 4-pole, unless the corner stops
+    //    going down. Then noise through cutoffs of 30 to 72 at three resonances, for where the
+    //    peak sits and how tall it is that low.
+    for (int poles : { 0, 1 })
+        for (int reso : { 0, 90 })
+            for (int cutoff = 8; cutoff <= 50; cutoff += 6)
+                add ("filter-floor", poles == 0 ? "saw-2-pole" : "saw-4-pole",
+                     { { "osc1shape", 1 }, { "poles", poles }, { "reso", reso }, { "cutoff", cutoff } }, 48, 0.6f, 0.1f);
+    for (int poles : { 0, 1 })
+        for (int reso : { 0, 45, 90 })
+            for (int cutoff : { 30, 40, 50, 60, 72 })
+                add ("filter-floor", poles == 0 ? "noise-2-pole" : "noise-4-pole",
+                     { { "osc1shape", 0 }, { "noise", 127 }, { "poles", poles }, { "reso", reso }, { "cutoff", cutoff } }, 60, 1.2f, 0.1f);
+
+    // 5. The ramp's size between the Cs (plain patch): the triangle at Shape Mod 99 and the
+    //    pulse at 50 on every semitone for two octaves. The thin pulse left at 99 and the
+    //    pulse's width both follow the ramp's size.
+    for (int note = 48; note <= 72; ++note)
+    {
+        add ("semitones", "triangle-99", { { "osc1shape", 3 }, { "osc1shapemod", 99 } }, note, 0.4f, 0.08f);
+        add ("semitones", "pulse-50", { { "osc1shape", 4 }, { "osc1shapemod", 50 } }, note, 0.4f, 0.08f);
     }
 
-    // 2c. Noise through the envelopes. In Tim's passage the Rev2's hiss from 5 to 18 kHz
-    //     jumps about 8 dB at each note and dies away with it; the soft synth's stays flat.
-    //     Layer A with its oscillators off, so only its noise goes through the filter and amp
-    //     envelopes (as the patch has it, and at full), then oscillators on with no noise:
-    //     short and held notes, soft and hard, each left to ring out.
+    // 6. The warble again with slot 1 off (where osc 2 sits by itself) and full on, every
+    //    third semitone.
+    for (int note = 48; note <= 84; note += 3)
     {
-        const Part noiseParts[] = {
-            { "noise-only", { { "a:osc1shape", 0 }, { "a:osc2shape", 0 } } },
-            { "noise-full", { { "a:osc1shape", 0 }, { "a:osc2shape", 0 }, { "a:noise", 127 } } },
-            { "no-noise",   { { "a:noise", 0 } } },
-        };
-        for (auto& part : noiseParts)
-            for (int note : { 60, 79 })
-                for (int velocity : { 50, 110 })
-                    for (float hold : { 0.1f, 1.5f })
-                    {
-                        add ("own-noise", juce::String (part.name) + (hold < 1.0f ? "-short" : "-held"),
-                             withExtra (aOnly, part.set), note, hold, 1.5f, {}, true);
-                        steps.back().velocity = velocity;
-                    }
+        add ("a-pull", "slot1-off", withExtra (aStill, { { "a:mod1amt", 127 } }), note, 1.5f, 0.2f, {}, true);
+        add ("a-pull", "slot1-127", withExtra (aStill, { { "a:mod1amt", 254 } }), note, 1.5f, 0.2f, {}, true);
     }
 
-    // 2c. Short notes on the pad layer alone. Its amp envelope has a delay and a slow attack, and
-    //     every test so far held its notes past both. On Tim's 0.1 second notes the Rev2 leaves
-    //     a faint trace of the pad (30 to 45 dB under the main layer) where the soft synth is
-    //     silent: what the envelopes do when the key comes up during the delay or the attack.
-    for (int note : { 76, 83 })
-        for (float hold : { 0.05f, 0.08f, 0.10f, 0.12f, 0.16f, 0.25f, 0.5f })
-        {
-            add ("own-short", "pad-" + juce::String (juce::roundToInt (hold * 1000.0f)) + "ms", bOnly, note, hold, 2.0f, {}, true);
-            steps.back().velocity = 83;
-        }
-
-    // 3. Oscillator mix in fine steps. Osc 2 sits a tritone above osc 1, so none of their
-    //    harmonics land on each other and each oscillator's level can be read on its own.
-    for (int shape : { 1, 3 })
-        for (int mix : { 0, 16, 32, 48, 64, 80, 96, 112, 127 })
-            for (int note : { 48, 60 })
-                add ("mix-law", shape == 1 ? "saw" : "triangle",
-                     { { "osc1shape", shape }, { "osc2shape", shape }, { "osc1freq", 24 }, { "osc2freq", 30 }, { "mix", mix } },
-                     note, 0.5f, 0.12f);
-
-    // 3b. Each wave at high pitch. CALIBRATE showed the triangle is clean at 830 Hz but a
-    //     sawtooth at 2.1 kHz, with nothing measured between: every 2 semitones from 523 Hz to
-    //     6.6 kHz, by the oscillator's own frequency and, for the triangle, by the key as well.
-    for (int shape : { 3, 2, 1, 4 })
-        for (int freq = 48; freq <= 92; freq += 2)
-            add ("high-pitch", shape == 3 ? "triangle" : shape == 2 ? "saw-tri" : shape == 1 ? "saw" : "pulse",
-                 { { "osc1shape", shape }, { "osc1freq", freq }, { "osc1shapemod", shape == 4 ? 50 : 0 } }, 60, 0.3f, 0.08f);
-    for (int note = 72; note <= 108; note += 2)
-        add ("high-pitch", "triangle-by-key", { { "osc1shape", 3 }, { "osc1freq", 36 } }, note, 0.3f, 0.08f);
-
-    // 4. The same notes five times over: how much the Rev2 differs from one take to the next.
-    for (int pass = 1; pass <= 5; ++pass)
-    {
-        const auto n = juce::String (pass);
-        for (int note : { 48, 60 })
-        {
-            add ("repeats", "saw-" + n, { { "osc1shape", 1 } }, note, 0.5f, 0.12f);
-            add ("repeats", "triangle-" + n, { { "osc1shape", 3 } }, note, 0.5f, 0.12f);
-            add ("repeats", "filter-" + n, { { "osc1shape", 1 }, { "cutoff", 60 }, { "reso", 80 } }, note, 0.5f, 0.12f);
-            add ("repeats", "saw-tri-25-" + n, { { "osc1shape", 2 }, { "osc1shapemod", 25 } }, note, 0.5f, 0.12f);
-        }
-    }
-    // Slop: one patch load, then the same note again and again, so the drift runs on.
-    for (int slop : { 64, 127 })
-        for (int pass = 0; pass < 10; ++pass)
-        {
-            add ("repeats-slop", "slop-" + juce::String (slop), { { "osc1shape", 1 }, { "slop", slop } }, 60, 1.5f, 0.1f);
-            steps.back().keep = pass > 0;  steps.back().gap = 0.0f;
-        }
+    // 7. What the pad's filter audio mod listens to: osc 1 as a plain triangle and with its
+    //    Shape Mod 99 pulse, at three amounts.
+    for (int shapeMod : { 0, 99 })
+        for (int amount : { 35, 70, 127 })
+            for (int note : { 60, 76 })
+                add ("b-audiomod", shapeMod == 0 ? "plain-triangle" : "triangle-99",
+                     withExtra (bStill, { { "b:osc1shapemod", shapeMod }, { "b:audiomod", amount } }), note, 1.5f, 0.4f, {}, true);
 }
 
 juce::MemoryBlock Rev2Calibrator::plainProgram (const juce::MemoryBlock& from)
@@ -518,7 +450,7 @@ juce::MemoryBlock Rev2Calibrator::plainProgram (const juce::MemoryBlock& from)
 //==============================================================================
 juce::String Rev2Calibrator::runName() const
 {
-    return runKind == Run::extra ? "extra4" : runKind == Run::bank ? "bank" : "full";
+    return runKind == Run::extra ? "extra5" : runKind == Run::bank ? "bank" : "full";
 }
 
 juce::String Rev2Calibrator::start (const juce::MemoryBlock& baseProgram, double sampleRate, int midiChannel, Run run)
