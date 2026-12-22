@@ -303,6 +303,8 @@ int main (int argc, char** argv)
     {
         // Plays the first program in a folder of .syx files on the soft synth, from a text file
         // of notes ("seconds note velocity length" per line), into a WAV: for A/B against a PRINT.
+        // Anything after the WAV's name changes the patch first, as name=value with "a:" or "b:"
+        // in front for one layer: "a:fxon=0" prints with layer A's effect off.
         proc.setPresetFolder (juce::File (argv[2]));
         proc.soundMode = 2;
         const double rate = 48000.0;
@@ -311,6 +313,21 @@ int main (int argc, char** argv)
         proc.prepareToPlay (rate, block);
         if (proc.getPresets().empty()) { std::cout << "no presets" << std::endl; return 1; }
         proc.loadPreset (0);
+        for (int i = 5; i < argc; ++i)
+        {
+            const juce::String arg (argv[i]);
+            const auto name = arg.upToFirstOccurrenceOf ("=", false, false);
+            const int value = arg.fromFirstOccurrenceOf ("=", false, false).getIntValue();
+            const bool onlyA = name.startsWith ("a:"), onlyB = name.startsWith ("b:");
+            if (auto* def = Rev2Params::find (onlyA || onlyB ? name.substring (2) : name))
+            {
+                for (int layer = 0; layer < (def->global ? 1 : 2); ++layer)
+                    if (! (onlyA && layer == 1) && ! (onlyB && layer == 0))
+                        proc.setValue (*def, layer, value);
+            }
+            else
+                std::cout << "unknown parameter " << name << std::endl;
+        }
         struct Ev { juce::int64 at; int note, vel; };
         std::vector<Ev> events;
         double end = 0.0;

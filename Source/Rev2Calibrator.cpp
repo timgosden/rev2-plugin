@@ -444,6 +444,17 @@ void Rev2Calibrator::buildExtraSteps()
                     }
     }
 
+    // 2c. Short notes on the pad layer alone. Its amp envelope has a delay and a slow attack, and
+    //     every test so far held its notes past both. On Tim's 0.1 second notes the Rev2 leaves
+    //     a faint trace of the pad (30 to 45 dB under the main layer) where the soft synth is
+    //     silent: what the envelopes do when the key comes up during the delay or the attack.
+    for (int note : { 76, 83 })
+        for (float hold : { 0.05f, 0.08f, 0.10f, 0.12f, 0.16f, 0.25f, 0.5f })
+        {
+            add ("own-short", "pad-" + juce::String (juce::roundToInt (hold * 1000.0f)) + "ms", bOnly, note, hold, 2.0f, {}, true);
+            steps.back().velocity = 83;
+        }
+
     // 3. Oscillator mix in fine steps. Osc 2 sits a tritone above osc 1, so none of their
     //    harmonics land on each other and each oscillator's level can be read on its own.
     for (int shape : { 1, 3 })
