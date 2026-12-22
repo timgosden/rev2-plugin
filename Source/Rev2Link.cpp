@@ -130,6 +130,37 @@ void Rev2Link::sendSysEx (const juce::MemoryBlock& bytes)
     }
 }
 
+void Rev2Link::noteReceived (int kind, int a, int b, int followed)
+{
+    lastKind = kind; lastA = a; lastB = b; lastFollowed = followed;
+    lastReceivedMs = juce::Time::getMillisecondCounter();
+    ++receivedCount;
+}
+
+juce::String Rev2Link::describeLastReceived() const
+{
+    if (input == nullptr)
+        return "FROM REV2: no MIDI in open. Pick the Rev2 under MIDI IN.";
+    const int kind = lastKind.load();
+    if (kind == 0)
+        return "FROM REV2: nothing yet. Turn a knob on the synth. If this never changes, set GLOBAL > MIDI Out Select to USB or MIDI+USB.";
+    juce::String what;
+    switch (kind)
+    {
+        case 1:  what = "NRPN " + juce::String (lastA.load()) + " = " + juce::String (lastB.load()); break;
+        case 2:  what = "CC " + juce::String (lastA.load()) + " = " + juce::String (lastB.load())
+                        + (lastA.load() < 96 ? " (knobs are sending CC: set GLOBAL > MIDI Param Send to NRPN)" : ""); break;
+        case 3:  what = "program change " + juce::String (lastA.load() + 1); break;
+        case 4:  what = "SysEx, " + juce::String (lastA.load()) + " bytes"; break;
+        default: what = "note " + juce::String (lastA.load()); break;
+    }
+    const auto ago = (juce::Time::getMillisecondCounter() - lastReceivedMs.load()) / 1000.0;
+    juce::String result = "FROM REV2: " + what + ", " + juce::String (ago, 1) + " s ago, " + juce::String (receivedCount.load()) + " messages";
+    if (kind <= 3)
+        result << (lastFollowed.load() == 1 ? ". Followed." : ". Not followed (FOLLOW off, another Rev2 Link track is following, or a test is running).");
+    return result;
+}
+
 bool Rev2Link::following() const
 {
     return followHardware && (! mayFollow || mayFollow())
@@ -168,6 +199,7 @@ void Rev2Link::handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMess
     {
         auto* d = m.getSysExData();
         const int n = m.getSysExDataSize();
+        noteReceived (4, n, 0, 0);
 
         if (Rev2Patch::isProgramDump (d, n) && awaitingProgram.exchange (false))
         {
@@ -205,16 +237,31 @@ void Rev2Link::handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMess
     {
         const int cc = m.getControllerNumber(), v = m.getControllerValue();
         if (cc == 1 || cc == 2 || cc == 4 || cc == 11 || (cc >= 64 && cc <= 67) || cc >= 120)
-            return;
-        if (! following())
-            return;
-
-        if (cc == 99)      { nrpnMsb = v; return; }
-        if (cc == 98)      { nrpnLsb = v; return; }
-        if (cc == 6)       { valueMsb = v; return; }
-        if (cc == 38 && nrpnMsb >= 0 && nrpnLsb >= 0)
         {
-            const int nrpn = (nrpnMsb << 7) | nrpnLsb, value = (valueMsb << 7) | v;
+            noteReceived (2, cc, v, 0);
+            return;
+        }
+        const bool follow = following();
+
+        if (cc == 99 || cc == 98 || cc == 6)
+        {
+            if (cc == 99) nrpnMsb = v;
+            if (cc == 98) nrpnLsb = v;
+            if (cc == 6)  valueMsb = v;
+            if (follow)
+                hardwareChanged = true;
+            return;
+        }
+        const bool isNrpn = cc == 38 && nrpnMsb >= 0 && nrpnLsb >= 0;
+        const int nrpn = (nrpnMsb << 7) | nrpnLsb, value = (valueMsb << 7) | v;
+        if (isNrpn)
+            noteReceived (1, nrpn, value, follow ? 1 : 0);
+        else
+            noteReceived (2, cc, v, follow ? 1 : 0);
+        if (! follow)
+            return;
+        if (isNrpn)
+        {
             juce::MessageManager::callAsync ([weak = juce::WeakReference<Rev2Link> (this), nrpn, value]
             {
                 if (auto* self = weak.get())
@@ -225,8 +272,15 @@ void Rev2Link::handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMess
         hardwareChanged = true;   // read the whole patch back once the knobs settle
         return;
     }
-    if (m.isProgramChange() && following())
-        hardwareChanged = true;
+    if (m.isProgramChange())
+    {
+        const bool follow = following();
+        noteReceived (3, m.getProgramChangeNumber(), 0, follow ? 1 : 0);
+        if (follow)
+            hardwareChanged = true;
+    }
+    else if (m.isNoteOn())
+        noteReceived (5, m.getNoteNumber(), 0, 0);
 }
 
 // Notices the Rev2 being switched on, plugged in or unplugged, so the plugin moves between

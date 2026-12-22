@@ -39,6 +39,8 @@ public:
     std::function<bool()> mayFollow;
     // A knob or switch moved on the Rev2 (NRPN number and value), on the message thread.
     std::function<void (int nrpn, int value)> onHardwareParam;
+    // The last thing the Rev2 sent, for the SETUP box: what it was, and whether it was followed.
+    juce::String describeLastReceived() const;
 
     // Called on the message thread with a new edit buffer dump (no F0/F7).
     std::function<void (const juce::MemoryBlock&)> onPatchReceived;
@@ -68,6 +70,11 @@ private:
     std::atomic<juce::uint32> quietUntilMs { 0 };   // ignore the synth just after we send it a patch
     int nrpnMsb = -1, nrpnLsb = -1, valueMsb = 0;   // MIDI thread only
     bool following() const;
+    void noteReceived (int kind, int a, int b, int followed);
+    // kind: 0 nothing yet, 1 NRPN, 2 CC, 3 program change, 4 SysEx, 5 note; followed: 1 yes, 0 no.
+    std::atomic<int> lastKind { 0 }, lastA { 0 }, lastB { 0 }, lastFollowed { 0 };
+    std::atomic<juce::uint32> lastReceivedMs { 0 };
+    std::atomic<int> receivedCount { 0 };
     juce::uint32 lastHardwareMs = 0;
     int ticksSinceScan = 0;
     bool everOpened = false;

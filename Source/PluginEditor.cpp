@@ -633,6 +633,7 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
         latencyKnob.setBounds (row2.removeFromLeft (w).withSizeKeepingCentre (48, 48));
         measureButton.setBounds (row2.removeFromLeft (w).withSizeKeepingCentre (w - 8, 24));
         meterArea = row2.withSizeKeepingCentre (10, 46);
+        fromRev2Area = inner.removeFromTop (30);
         bankButton.setBounds (inner.removeFromBottom (30).removeFromLeft (150).reduced (0, 2));
         inner.removeFromBottom (4);
         extraButton.setBounds (inner.removeFromBottom (30).removeFromLeft (150).reduced (0, 2));
@@ -1060,7 +1061,10 @@ void Rev2Panel::timerCallback()
         repaint (volumeLabel);
     }
     if (setupOverlay->isVisible())
+    {
         setupOverlay->repaint (meterArea.expanded (2));
+        setupOverlay->repaint (fromRev2Area);
+    }
     {
         using State = Rev2LinkProcessor::PrintState;
         const auto state = processor.getPrintState();
@@ -1097,6 +1101,8 @@ void Rev2Panel::paintSetup (juce::Graphics& g, juce::Rectangle<int>)
     below ("LATENCY " + juce::String (processor.getLatencyMs(), 1) + " MS", latencyKnob.getBounds(), y);
     below ("AUTO SET", measureButton.getBounds(), y);
     below ("INPUT", meterArea, y);
+    g.setColour (dimLegend.brighter (0.2f));
+    g.drawFittedText (processor.getLink().describeLastReceived(), fromRev2Area, juce::Justification::centredLeft, 2);
     // Beside each test button: what it does, or in red why the last press didn't start it.
     const auto beside = [this, &g] (const juce::Button& b, int run, const juce::String& text)
     {
