@@ -1345,18 +1345,26 @@ void Rev2Engine::updateVoice (Voice& v)
         // flattens. 2-pole mode only shows a small bump.
         if (l.fourPole)
         {
-            // With full noise through a plain patch the peak is lower than this curve gives:
-            // against the level an octave and a half below it, 5 dB at 32, 16 dB at 64 and 23 dB
-            // at 96 (cutoffs of 370 Hz to 4 kHz, CALIBRATE), and 4 dB under this curve at
-            // resonance 45 and cutoffs of 37 to 130 Hz (round 5). 4.6 * (1 - exp (-(reso / 52)^1.6))
-            // fits the noise within 1 dB. But a single oscillator through the same settings
-            // (round 2: triangle and saw, resonance 45 and 90, cutoffs of 50 to 330 Hz), Sitcom
-            // Piano's main layer and both of Tim's passages fit this taller curve better; tried
-            // twice (22 Dec), with the lower curve the round 2 tests go from 1.4 to 1.8 dB out
-            // and the passages lose 1 dB at 1 to 2.5 kHz. So the peak is most likely squashed by
-            // how hard full noise drives the filter, which belongs in the limiter below, not
-            // in this curve. Not yet fitted.
-            const float k = 4.6f * (1.0f - std::exp (-reso * 127.0f / 40.0f));
+            // Two curves were measured below the threshold. Full noise through a plain patch
+            // (CALIBRATE, cutoffs of 370 Hz to 4 kHz, and round 5 at 37 to 130 Hz) fits
+            // 4.6 * (1 - exp (-(reso / 52)^1.6)) within 1 dB: against the level an octave and a
+            // half below it the peak is 5 dB at 32, 16 dB at 64 and 23 dB at 96. A single
+            // oscillator through the same settings (round 2: triangle and saw, resonance 45 and
+            // 90, cutoffs of 50 to 330 Hz) and both of Tim's passages fit the taller
+            // 4.6 * (1 - exp (-reso / 40)) better. Sitcom Piano's main layer sits between them:
+            // its loudest partial is 3 to 5 semitones under the corner, on the skirt of the peak,
+            // and with the tall curve it held 1.5 dB too loud (2.4 dB above C5; round 5, every
+            // semitone from C3 to C6), with the lower curve it was right when held but 1.3 to 2 dB
+            // loud at the start. 40% of the way from the lower curve to the taller one is the best
+            // fit to all of them (22 Dec, v0.6.28): main layer 0.8 dB out when held, the noise
+            // peak within 0.5 dB at 32 and 64 (it was 2.6 and 3.4 dB tall), round 2 slightly
+            // better than either curve alone, and the passages 0.4 to 0.6 dB lower at 1 to 2.5 kHz.
+            // (The earlier trials of the lower curve, which made round 2 look worse, scored that
+            // run against a level 1 dB out.) The two curves meet at the threshold (resonance 81).
+            const float r127k = reso * 127.0f;
+            const float kTall = 4.6f * (1.0f - std::exp (-r127k / 40.0f));
+            const float kNoise = 4.6f * (1.0f - std::exp (-std::pow (r127k / 52.0f, 1.6f)));
+            const float k = kNoise < 4.0f ? kNoise + 0.4f * (kTall - kNoise) : kTall;
             // Past the threshold the ring grows slowly at first and then fast: BoiteMusique's ping
             // layer (resonance 96) rings 4 to 5 dB quieter on the Rev2 than a plain patch at 127.
             // A straight line from the threshold (3 x the excess, until 22 Dec) had it 1.6 dB
@@ -1372,11 +1380,24 @@ void Rev2Engine::updateVoice (Voice& v)
             // -23, -26, then -29 at 10, -37 at 16, -46 at 30. Feedback of 3.4 at that setting, no
             // lift of the corner and the 4% leak below fit that within 0.7 dB rms (it was 3.8).
             v.k = 4.0f * (1.0f - std::exp (-reso * 127.0f / 45.0f));
-            v.leak = 0.025f + 0.015f * (1.0f - std::exp (-reso * 127.0f / 25.0f));
+            // (The leak's growth with resonance was 0.015 until v0.6.28. The pass band is now
+            // 2.1 dB higher at resonance 90, see below, and the leak is scaled with it, so this
+            // keeps the leak where the eight voices put it.)
+            v.leak = 0.025f + 0.007f * (1.0f - std::exp (-reso * 127.0f / 25.0f));
         }
         // The pass band drops about 7 dB as soon as there is some resonance and then holds
-        // (measured), where a plain ladder would keep falling.
-        v.resoGain = juce::Decibels::decibelsToGain (-8.5f * (1.0f - std::exp (-reso * 127.0f / 25.0f)) - 3.0f * reso * reso * reso * reso) * (1.0f + v.k);
+        // (measured), where a plain ladder would keep falling. Past that the two modes differ.
+        // 4-pole: 3 dB lower again by 127. 2-pole: noise alone through the filter (CALIBRATE,
+        // cutoffs of 370 Hz to 4 kHz) was 0.3, 1.2, 2.4 and 4.5 dB quiet at resonance 32, 64, 96
+        // and 127 with the 4-pole's law, evenly across the spectrum, so the 2-pole's pass band
+        // comes back up 1.5 dB instead: within 0.1 dB at every resonance. Sitcom Piano's pad
+        // (resonance 90) was 2 to 3.5 dB quiet against the main layer on every test of the
+        // balance (rounds 2, 4 and 5); this takes 2.1 dB of that, and with the balance right
+        // the whole patch's width below 500 Hz matches the Rev2 (it was 2 to 4 dB narrow).
+        const float r127 = reso * 127.0f;
+        const float makeUp = l.fourPole ? -3.0f * reso * reso * reso * reso
+                                        : 1.5f * (1.0f - std::exp (-(r127 / 60.0f) * (r127 / 60.0f)));
+        v.resoGain = juce::Decibels::decibelsToGain (-8.5f * (1.0f - std::exp (-r127 / 25.0f)) + makeUp) * (1.0f + v.k);
         v.audioMod = juce::jlimit (0.0f, 1.0f, (float) l.audioMod / 127.0f + sum.audioMod);
         // Osc 1 moves the cutoff in a straight line (the filter opens on its low half). The
         // CALIBRATE audio mod steps fit best at 1.5 x the square root of the knob, but Tim's two

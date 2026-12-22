@@ -54,7 +54,7 @@ int main (int argc, char** argv)
             for (auto& kv : b->getProperties())
                 set (base, kv.name.toString(), (int) kv.value);
 
-        struct Ev { juce::int64 at; int kind; int note, vel; juce::MemoryBlock prog; };   // 0 program, 1 on, 2 off
+        struct Ev { juce::int64 at; int kind; int note, vel; juce::MemoryBlock prog; bool carry = false; };   // 0 program, 1 on, 2 off
         std::map<juce::String, std::vector<Ev>> files;
         std::map<juce::String, juce::int64> lengths;
         if (auto* list = manifest["steps"].getArray())
@@ -82,7 +82,7 @@ int main (int argc, char** argv)
                 if (st.hasProperty ("firstNote"))
                 {
                     const juce::int64 first = on - (juce::int64) (0.5 * rate);
-                    ev.push_back ({ first - settle, 0, 0, 0, prog });
+                    ev.push_back ({ first - settle, 0, 0, 0, prog, (bool) st["ownPatch"] });
                     ev.push_back ({ first, 1, (int) st["firstNote"], vel, {} });
                     ev.push_back ({ on, 1, note, vel, {} });
                     ev.push_back ({ on + 1, 2, (int) st["firstNote"], 0, {} });
@@ -90,7 +90,7 @@ int main (int argc, char** argv)
                 else
                 {
                     if (! keep)
-                        ev.push_back ({ on - settle, 0, 0, 0, prog });
+                        ev.push_back ({ on - settle, 0, 0, 0, prog, (bool) st["ownPatch"] });
                     ev.push_back ({ on, 1, note, vel, {} });
                 }
                 ev.push_back ({ off, 2, note, 0, {} });
@@ -124,10 +124,11 @@ int main (int argc, char** argv)
                     const int offset = (int) juce::jlimit ((juce::int64) 0, (juce::int64) block - 1, e.at - pos);
                     if (e.kind == 0)
                     {
-                        // A new patch on the Rev2 cuts what was sounding and starts the voice order
-                        // again. Slop needs the drift to carry on, and the grabbed patch's long
-                        // envelopes were measured carrying over from one test note to the next.
-                        if (file.contains ("pan") || file.contains ("slop") || file.contains ("own"))
+                        // A new patch on the Rev2 starts the voice order again but does not cut
+                        // what is sounding: with the grabbed patch's long release (Sitcom Piano's
+                        // pad) the earlier test notes are still ringing under each new one, 5 dB
+                        // under it in round 5's pad tests. Slop needs the drift to carry on too.
+                        if (e.carry || file.contains ("pan") || file.contains ("slop") || file.contains ("own"))
                             engine.resetVoiceOrder();
                         else
                             engine.reset();
