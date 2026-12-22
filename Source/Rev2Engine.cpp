@@ -1324,12 +1324,19 @@ void Rev2Engine::updateVoice (Voice& v)
         // 4-pole puts it.)
         if (semis > 108.0f)
             semis += 0.06f * (semis - 108.0f);
-        // In 2-pole mode the corner never gets below about 13 Hz: Sitcom Piano's pad layer
-        // (cutoff 26, no key tracking, opened by the envelope) on notes of 160, 250 and 500 ms
-        // follows the envelope from that floor, not from the 9 Hz the knob alone gives. An
-        // empirical fit from one patch (22 Dec); the cause is not known and the 4-pole mode
-        // self-oscillates down to 22 Hz, so it is left alone there.
-        const float hz = juce::jlimit (4.0f, (float) osr * 0.45f, semitonesToHz (semis - 24.0f) + (l.fourPole ? 0.0f : 13.0f));
+        // Sitcom Piano's pad layer (2-pole, cutoff 26, no key tracking, Audio Mod 70, opened by
+        // the envelope) on notes of 160, 250 and 500 ms follows the envelope from about 13 Hz
+        // above the 9 Hz the knob gives. That is not the 2-pole filter itself: noise through a
+        // plain patch (both CALIBRATE and round 5, cutoffs 30 to 72, no audio mod) follows the
+        // knob exactly, where a fixed 13 Hz had the soft synth 13 dB too loud at cutoff 30 and
+        // 3 dB at 60. So it is taken to be the audio mod holding the filter a little open
+        // (not measured at other amounts), and it scales with that knob up to the pad's 70.
+        // (Round 2's key-tracked saw through 2-pole, 50 to 200 Hz at resonance 90, fits 0.3 dB
+        // better with the fixed 13 Hz; round 5's noise at the same corner and resonance is
+        // 3 to 5 dB out with it. The noise test is the direct one.)
+        const float heldOpen = l.fourPole ? 0.0f
+                             : 13.0f * juce::jlimit (0.0f, 1.0f, ((float) l.audioMod / 127.0f + sum.audioMod) * (127.0f / 70.0f));
+        const float hz = juce::jlimit (4.0f, (float) osr * 0.45f, semitonesToHz (semis - 24.0f) + heldOpen);
         v.gTarget = std::tan (juce::MathConstants<float>::pi * hz / (float) osr);
         const float reso = juce::jlimit (0.0f, 1.0f, (float) l.reso / 127.0f + sum.reso);
         // A four-pole ladder self-oscillates at a feedback of 4. Measured with noise through the
@@ -1338,13 +1345,17 @@ void Rev2Engine::updateVoice (Voice& v)
         // flattens. 2-pole mode only shows a small bump.
         if (l.fourPole)
         {
-            // 22 December: on the shape of the peak at cutoffs from 370 Hz to 4 kHz (noise through
-            // the filter, peak against the level an octave and a half below it: 5 dB at 32, 16 dB
-            // at 64, 23 dB at 96) the curve 4.6 * (1 - exp (-(reso / 52)^1.6)) fits within 1 dB
-            // where this one is 4 dB too tall at 32. But with it Sitcom Piano's main layer and
-            // the nearly closed filter tests (cutoffs of 90 to 320 Hz, resonance 45) fit worse
-            // (0.9 dB out becomes 1.7), and Tim's passage too. So the resonance seems to change
-            // with cutoff, and this stays until that is measured at low cutoffs.
+            // With full noise through a plain patch the peak is lower than this curve gives:
+            // against the level an octave and a half below it, 5 dB at 32, 16 dB at 64 and 23 dB
+            // at 96 (cutoffs of 370 Hz to 4 kHz, CALIBRATE), and 4 dB under this curve at
+            // resonance 45 and cutoffs of 37 to 130 Hz (round 5). 4.6 * (1 - exp (-(reso / 52)^1.6))
+            // fits the noise within 1 dB. But a single oscillator through the same settings
+            // (round 2: triangle and saw, resonance 45 and 90, cutoffs of 50 to 330 Hz), Sitcom
+            // Piano's main layer and both of Tim's passages fit this taller curve better; tried
+            // twice (22 Dec), with the lower curve the round 2 tests go from 1.4 to 1.8 dB out
+            // and the passages lose 1 dB at 1 to 2.5 kHz. So the peak is most likely squashed by
+            // how hard full noise drives the filter, which belongs in the limiter below, not
+            // in this curve. Not yet fitted.
             const float k = 4.6f * (1.0f - std::exp (-reso * 127.0f / 40.0f));
             // Past the threshold the ring grows slowly at first and then fast: BoiteMusique's ping
             // layer (resonance 96) rings 4 to 5 dB quieter on the Rev2 than a plain patch at 127.
@@ -1572,8 +1583,18 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
         // pad layer it sits a fifth above the key, which is the "other notes" ringing from 2 kHz
         // up. (An earlier reading that oscillator 1 does not leak came from the main layer, where
         // it is two octaves under oscillator 2 and so 12 dB lower at any one frequency.)
-        x += 0.35f * 7.5e-4f * (2.0f * v.phase[1] - 1.0f - polyBlep (v.phase[1], inc1));
-        x += 0.35f * 9.7e-4f * (2.0f * v.phase[0] - 1.0f - polyBlep (v.phase[0], inc0));
+        // An oscillator that is switched off does not bleed: with both shapes off (noise only,
+        // CALIBRATE and round 5) the Rev2 shows no line at the oscillators' pitch, 40 dB under
+        // where this would put it. (The plain-patch reading above had oscillator 1 playing a
+        // saw at the same pitch, so that was probably oscillator 1's own bleed.)
+        // A plain saw bleeds less than Sitcom Piano's triangles: through a 4-pole filter shut
+        // to 3 to 13 Hz (round 5) the Rev2's floor is the same 1/k series, 6.5 dB lower at
+        // every harmonic from the first to the fortieth. The other shapes are not measured
+        // alone and keep the triangle's strength.
+        if (l.oscShape[1] != 0)
+            x += 0.35f * (l.oscShape[1] == 1 ? 4.6e-4f : 7.5e-4f) * (2.0f * v.phase[1] - 1.0f - polyBlep (v.phase[1], inc1));
+        if (l.oscShape[0] != 0)
+            x += 0.35f * (l.oscShape[0] == 1 ? 4.6e-4f : 9.7e-4f) * (2.0f * v.phase[0] - 1.0f - polyBlep (v.phase[0], inc0));
         v.lastOut = x * (1.0f / 0.35f);
         { const float mine = v.lastOut * (v.gain + gainStep); v.auOwn[(auBase + i) & 127] = mine; if (i < 2048) auAcc[v.layer][i] += mine; }
 
