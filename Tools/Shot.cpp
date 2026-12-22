@@ -367,6 +367,31 @@ int main (int argc, char** argv)
         std::cout << proc.getPresets()[0].name << ": " << events.size() / 2 << " notes" << std::endl;
         return 0;
     }
+    if (argc > 2 && juce::String (argv[1]) == "banktry")
+    {
+        // What BANK TEST does in a session where PRESETS has never been opened, as far as it
+        // gets with no Rev2: the preset folder is in the settings, but nothing has read it yet.
+        // An optional PNG name draws the SETUP box afterwards.
+        proc.setPresetFolder (juce::File (argv[2]));
+        Rev2LinkProcessor cold;
+        cold.setPlayConfigDetails (2, 2, 48000.0, 256);
+        cold.prepareToPlay (48000.0, 256);
+        std::cout << "presets before " << cold.getPresets().size() << ", bank test count before " << cold.bankTestCount() << std::endl;
+        cold.toggleCalibration (false, true);
+        std::cout << "presets after " << cold.getPresets().size() << ", bank test count after " << cold.bankTestCount() << std::endl;
+        std::cout << "status: " << cold.getStatus() << std::endl << "note: " << cold.getCalibrationNote (2) << std::endl;
+        if (argc > 3)
+        {
+            Rev2Panel panel (cold);
+            panel.showSetupForScreenshot();
+            const auto image = panel.createComponentSnapshot (panel.getLocalBounds(), false, 2.0f);
+            juce::File out (juce::File::getCurrentWorkingDirectory().getChildFile (argv[3]));
+            out.deleteFile();
+            juce::FileOutputStream stream (out);
+            juce::PNGImageFormat().writeImageToStream (image, stream);
+        }
+        return 0;
+    }
     if (argc > 2 && juce::String (argv[1]) == "bank")
     {
         // Loads every program in a folder of .syx files and plays a chord on the soft synth:

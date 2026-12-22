@@ -693,9 +693,9 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
     nextButton.onClick = [this] { processor.stepPreset (1); };
     measureButton.onClick = [this] { processor.startLatencyMeasure(); };
     printButton.onClick = [this] { processor.togglePrint(); };
-    calibrateButton.onClick = [this] { processor.toggleCalibration(); };
-    extraButton.onClick = [this] { processor.toggleCalibration (true); };
-    bankButton.onClick = [this] { processor.toggleCalibration (false, true); };
+    calibrateButton.onClick = [this] { processor.toggleCalibration();             setupOverlay->repaint(); };
+    extraButton.onClick     = [this] { processor.toggleCalibration (true);        setupOverlay->repaint(); };
+    bankButton.onClick      = [this] { processor.toggleCalibration (false, true); setupOverlay->repaint(); };
     matchButton.onClick = [this] { processor.startMatch(); };
     varyButton.onClick = [this]
     {
@@ -725,6 +725,7 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
     {
         refreshPorts();
         refreshAudioChoices();
+        processor.ensurePresets();   // so BANK TEST's patch count is right before PRESETS has been opened
         setupOverlay->setVisible (true);
         setupOverlay->toFront (false);
     };
@@ -1111,22 +1112,24 @@ void Rev2Panel::paintSetup (juce::Graphics& g, juce::Rectangle<int>)
     below ("LATENCY " + juce::String (processor.getLatencyMs(), 1) + " MS", latencyKnob.getBounds(), y);
     below ("AUTO SET", measureButton.getBounds(), y);
     below ("INPUT", meterArea, y);
-    g.setColour (dimLegend.brighter (0.2f));
-    g.drawFittedText ("Plays about " + juce::String (juce::roundToInt (Rev2Calibrator::estimateMinutes()))
-                          + " minutes of test sounds on the Rev2 and records them, to tune the soft synth.",
-                      calibrateButton.getBounds().translated (calibrateButton.getWidth() + 12, 0).withWidth (350),
-                      juce::Justification::centredLeft, 2);
-    g.drawFittedText ("Plays about " + juce::String (juce::roundToInt (Rev2Calibrator::extraMinutes()))
-                          + " minutes of follow-up tests, playing phrases on the patch you have loaded, so GRAB Sitcom Piano first.",
-                      extraButton.getBounds().translated (extraButton.getWidth() + 12, 0).withWidth (350),
-                      juce::Justification::centredLeft, 2);
+    // Beside each test button: what it does, or in red why the last press didn't start it.
+    const auto beside = [this, &g] (const juce::Button& b, int run, const juce::String& text)
+    {
+        const auto note = processor.getCalibrationNote (run);
+        g.setColour (note.isNotEmpty() ? led : dimLegend.brighter (0.2f));
+        g.drawFittedText (note.isNotEmpty() ? note : text, b.getBounds().translated (b.getWidth() + 12, 0).withWidth (350),
+                          juce::Justification::centredLeft, 2);
+    };
+    beside (calibrateButton, 0, "Plays about " + juce::String (juce::roundToInt (Rev2Calibrator::estimateMinutes()))
+                                    + " minutes of test sounds on the Rev2 and records them, to tune the soft synth.");
+    beside (extraButton, 1, "Plays about " + juce::String (juce::roundToInt (Rev2Calibrator::extraMinutes()))
+                                + " minutes of follow-up tests, playing phrases on the patch you have loaded, so GRAB Sitcom Piano first.");
     {
         const int n = processor.bankTestCount();
-        g.drawFittedText ("Plays a chord and an arpeggio on the " + juce::String (n) + " patches in the browser's list now, effects off: about "
-                              + juce::String (juce::jmax (1, juce::roundToInt (Rev2Calibrator::bankMinutes (n)))) + " min. Pick the list in PRESETS first.",
-                          bankButton.getBounds().translated (bankButton.getWidth() + 12, 0).withWidth (350),
-                          juce::Justification::centredLeft, 2);
+        beside (bankButton, 2, "Plays a chord and an arpeggio on the " + juce::String (n) + " patches in the browser's list now, effects off: about "
+                                   + juce::String (juce::jmax (1, juce::roundToInt (Rev2Calibrator::bankMinutes (n)))) + " min. Pick the list in PRESETS first.");
     }
+    g.setColour (dimLegend.brighter (0.2f));
     g.drawFittedText ("Plays one note on the Rev2 and sets the soft synth to the same level, and evens out the Rev2's left and right. Now: soft synth "
                           + juce::String (processor.getSoftTrimDb(), 1) + " dB, balance " + juce::String (processor.getBalanceDb(), 1) + " dB.",
                       matchButton.getBounds().translated (matchButton.getWidth() + 12, 0).withWidth (350),
