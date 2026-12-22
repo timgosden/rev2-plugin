@@ -142,6 +142,8 @@ juce::String Rev2Link::describeLastReceived() const
     if (input == nullptr)
         return "FROM REV2: no MIDI in open. Pick the Rev2 under MIDI IN.";
     const int kind = lastKind.load();
+    if (kind == 0 && clockCount.load() > 0)
+        return "FROM REV2: only MIDI clock so far. Turn a knob; if this stays, check GLOBAL > MIDI Param Send (NRPN) and MIDI Param Receive on the synth.";
     if (kind == 0)
         return "FROM REV2: nothing yet. Turn a knob on the synth. If this never changes, set GLOBAL > MIDI Out Select to USB or MIDI+USB.";
     juce::String what;
@@ -195,6 +197,12 @@ void Rev2Link::requestProgram (int bank, int program)
 // MIDI input thread.
 void Rev2Link::handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& m)
 {
+    if (m.isMidiClock() || m.isActiveSense())
+    {
+        ++clockCount;
+        return;
+    }
+
     if (m.isSysEx())
     {
         auto* d = m.getSysExData();

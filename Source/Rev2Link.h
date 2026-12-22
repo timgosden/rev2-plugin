@@ -74,7 +74,7 @@ private:
     // kind: 0 nothing yet, 1 NRPN, 2 CC, 3 program change, 4 SysEx, 5 note; followed: 1 yes, 0 no.
     std::atomic<int> lastKind { 0 }, lastA { 0 }, lastB { 0 }, lastFollowed { 0 };
     std::atomic<juce::uint32> lastReceivedMs { 0 };
-    std::atomic<int> receivedCount { 0 };
+    std::atomic<int> receivedCount { 0 }, clockCount { 0 };
     juce::uint32 lastHardwareMs = 0;
     int ticksSinceScan = 0;
     bool everOpened = false;
