@@ -242,6 +242,21 @@ namespace
         }
     }
 
+    // The average that the comparator's pulse gives a wave, which oscillator() leaves out (its
+    // rect() is "less its average"). On the Rev2 that average goes into the filter with the wave
+    // and only the chip's coupling capacitor takes it off, slowly: see updateVoice. Counted from
+    // Shape Mod 0, where the saw and the triangle have no pulse at all.
+    inline float shapeOffset (int shape, float width, float core)
+    {
+        switch (shape)
+        {
+            case 1: return width > 0.004f ? 0.75f * (juce::jlimit (0.001f, 0.999f, (1.04f - width) / core) - 1.0f) : 0.0f;
+            case 3: return width > 0.004f ? 1.3f * juce::jlimit (0.001f, 0.992f, (0.93f * width + 0.078f * width * width) / core) : 0.0f;
+            case 4: return 1.24f * juce::jlimit (0.004f, 0.99f, 0.99f * width / core);
+            default: return 0.0f;
+        }
+    }
+
     // The ids the engine reads, resolved once to byte offsets.
     const char* const ids[] = {
         "osc1freq", "osc2freq", "osc1fine", "osc2fine", "osc1shape", "osc2shape", "osc1shapemod", "osc2shapemod",
@@ -617,6 +632,8 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
         // onto a live signal: that is the click at the start of every note, even from silence
         // (measured on Tim's layer A print: 30 dB over the note's own top end for 2 ms).
         v.gain = 0.0f;
+        v.offset = v.offsetTarget = 0.0f;
+        v.offsetCold = true;
         v.fenv.level = v.aenv.level = v.env3.level = 0.0f;
         for (int o = 0; o < 2; ++o)
             v.phase[o] = random.nextFloat();
@@ -1291,9 +1308,22 @@ void Rev2Engine::updateVoice (Voice& v)
         float fx[3] = {};                      // FX mix, param 1, param 2
     } sum;
 
+    // What the envelopes add to each Shape Mod and to the mix: an idle voice is without it
+    // (see the coupling capacitor below).
+    float envPw[2] = {}, envMix = 0.0f;
+
     // Pitch depth, measured on a real Rev2 (presetpatch.com): an LFO amount of 8 is one
     // semitone, a mod matrix amount of 2 is one semitone. x arrives as amount / 127.
     float pitchRange = 63.5f;
+    // Shape Mod depth: a full amount of a full-scale source moves the wave shape through 105%
+    // of the knob's range. Measured on the first CALIBRATE run with a square LFO on a 50% pulse
+    // (the duty cycle read off the recording, cycle by cycle): amounts 8, 16 and 32 widen the
+    // pulse by 6.7, 13.3 and 26.4% of the cycle, where half that depth, used until v0.6.31,
+    // gave 3.2, 6.3 and 12.4. Envelope 3, the mod matrix and the sequencer have no test of
+    // their own: on the 300 factory patches of the play-through this depth scores best for each
+    // against half, double and (for the first two) four times it (Envelope 3: 13 patches, 2.3
+    // points up on half the depth, 7 better and none worse).
+    constexpr float shapeRange = 1.05f;
     auto apply = [&sum, &pitchRange] (int dest, float x)
     {
         switch (dest)
@@ -1304,9 +1334,9 @@ void Rev2Engine::updateVoice (Voice& v)
             case 4:  sum.mix += x; break;
             case 5:  sum.noise += x; break;
             case 6:  sum.sub += x; break;
-            case 7:  sum.pw[0] += x * 0.5f; break;
-            case 8:  sum.pw[1] += x * 0.5f; break;
-            case 9:  sum.pw[0] += x * 0.5f; sum.pw[1] += x * 0.5f; break;
+            case 7:  sum.pw[0] += x * shapeRange; break;
+            case 8:  sum.pw[1] += x * shapeRange; break;
+            case 9:  sum.pw[0] += x * shapeRange; sum.pw[1] += x * shapeRange; break;
             case 10: sum.cutoff += x * 163.0f; break;   // measured: same reach as the filter envelope
             case 11: sum.reso += x; break;
             case 12: sum.audioMod += x; break;
@@ -1337,6 +1367,14 @@ void Rev2Engine::updateVoice (Voice& v)
 
     // In Key Step mode each voice keeps the sequencer values from its own key press, which is
     // what lets a sequence stand in for a table of per-voice offsets.
+    const auto applyEnvelope = [&] (int dest, float x)
+    {
+        const float pw0 = sum.pw[0], pw1 = sum.pw[1], mix = sum.mix;
+        apply (dest, x);
+        envPw[0] += sum.pw[0] - pw0;
+        envPw[1] += sum.pw[1] - pw1;
+        envMix += sum.mix - mix;
+    };
     const bool seqRuns = players[v.layer].mode == Player::gatedSeq;
     const float* seqValues = l.seqMode == 4 ? v.seq : players[v.layer].seqValue;
 
@@ -1374,7 +1412,10 @@ void Rev2Engine::updateVoice (Voice& v)
             const bool audioRate = (m.source == 20 || m.source == 22) && (m.dest <= 3 || m.dest == 10);
             if (! audioRate)
             {
-                apply (m.dest, source (m.source) * (float) m.amount / 127.0f);
+                if (m.source >= 9 && m.source <= 11)
+                    applyEnvelope (m.dest, source (m.source) * (float) m.amount / 127.0f);
+                else
+                    apply (m.dest, source (m.source) * (float) m.amount / 127.0f);
                 continue;
             }
             const int src = m.source == 20 ? 0 : 1;
@@ -1403,7 +1444,7 @@ void Rev2Engine::updateVoice (Voice& v)
         // programs with a low amp envelope amount rely on velocity to be heard at all.
         const float velAdd = (float) l.env3.velocity / 127.0f * v.velocity;
         if (l.env3Dest != 0)
-            apply (l.env3Dest, env3 * juce::jlimit (-1.0f, 1.0f, (float) l.env3.amount / 127.0f + sum.env3Amt + velAdd));
+            applyEnvelope (l.env3Dest, env3 * juce::jlimit (-1.0f, 1.0f, (float) l.env3.amount / 127.0f + sum.env3Amt + velAdd));
     }
     // Gated sequencer tracks. To an oscillator a step counts in quarter tones (24 to the
     // octave); to anything else it acts like a full-depth modulation source.
@@ -1498,11 +1539,58 @@ void Rev2Engine::updateVoice (Voice& v)
     {
         static const float gainA[] = { 1.0f, 0.917f, 0.772f, 0.620f, 0.462f, 0.307f, 0.156f, 0.027f, 0.0005f };
         static const float gainB[] = { 0.0058f, 0.089f, 0.255f, 0.428f, 0.601f, 0.770f, 0.931f, 1.069f, 1.10f };
-        const float pos = mix * 127.0f / 16.0f;
-        const int i = juce::jmin (7, (int) pos);
-        const float f = juce::jmin (1.0f, (pos - (float) i) * (i == 7 ? 16.0f / 15.0f : 1.0f));   // the last step is 112 to 127
-        v.mixA = gainA[i] + (gainA[i + 1] - gainA[i]) * f;
-        v.mixB = gainB[i] + (gainB[i + 1] - gainB[i]) * f;
+        const auto gains = [] (float m, float& ga, float& gb)
+        {
+            const float pos = m * 127.0f / 16.0f;
+            const int i = juce::jmin (7, (int) pos);
+            const float f = juce::jmin (1.0f, (pos - (float) i) * (i == 7 ? 16.0f / 15.0f : 1.0f));   // the last step is 112 to 127
+            ga = gainA[i] + (gainA[i + 1] - gainA[i]) * f;
+            gb = gainB[i] + (gainB[i + 1] - gainB[i]) * f;
+        };
+        gains (mix, v.mixA, v.mixB);
+
+        // The coupling capacitor between the chip's mixer and its filter. The pulse that Shape
+        // Mod cuts (the pulse wave itself, and the one it adds to the saw and the triangle) is
+        // not centred on zero when it leaves the mixer: it carries its own average, its height
+        // times its width. The capacitor takes that off, but slowly, so every jump in pulse
+        // width kicks the filter's input by the change and the kick then dies away.
+        // Measured on the first CALIBRATE run (a 50% pulse on C2 with a square LFO on its
+        // width, eight amounts): the output's average over one cycle jumps at every edge of the
+        // LFO, by 0.14, 0.26 and 0.54 of the note's rms at amounts 8, 16 and 32, which is the
+        // pulse's own height, 1.24, times the change in width (soft synth: 0.13, 0.25, 0.50).
+        // It then falls through zero after 55 ms and sits 14% the other way from 110 ms on:
+        // two high-passes one after the other, this one and the output's at 4 Hz (see render).
+        // 65 ms fits the three amounts best with that (45, 55 and 78 ms are 2.1, 1.2 and 1.3
+        // times as far out); the soft synth's swing back is still a quarter short. A steady
+        // pulse gives no kick when its note starts, nor do the sub oscillator and the noise, so
+        // this capacitor is ahead of the VCA and they join after it.
+        // Only the pulse is measured. The saw's and the triangle's added pulses are taken to
+        // carry their average the same way: on the 300 factory patches of the play-through,
+        // leaving either out scores worse on the patches that move that wave's Shape Mod (saw:
+        // 26 patches, 4 worse and none better; triangle: 34 patches, 7 worse and 3 better).
+        // On those 300 this is part of the low thump at the start of a note: under 80 Hz the
+        // soft synth was 2.2 dB short on the chords and 3.6 dB on the short notes, and with
+        // this and the Shape Mod depth above it is 1.0 and 2.5 dB short. A voice that changes
+        // note kicks a little too, because the pulse's width follows the ramp's size.
+        {
+            const auto offset = [&] (float w0, float w1, float ga, float gb)
+            {
+                return ga * shapeOffset (l.oscShape[0], w0, v.core[0]) + gb * shapeOffset (l.oscShape[1], w1, v.core[1]);
+            };
+            const float now = offset (v.pw[0], v.pw[1], v.mixA, v.mixB);
+            if (v.offsetCold)
+            {
+                // A voice that was idle has settled on what its waves carry with the envelopes at rest.
+                float ga, gb;
+                gains (juce::jlimit (0.0f, 1.0f, mix - envMix), ga, gb);
+                v.offsetHeld = offset (juce::jlimit (0.0f, 1.0f, (float) l.oscShapeMod[0] / 99.0f + sum.pw[0] - envPw[0]),
+                                       juce::jlimit (0.0f, 1.0f, (float) l.oscShapeMod[1] / 99.0f + sum.pw[1] - envPw[1]), ga, gb);
+                v.offsetCold = false;
+            }
+            else
+                v.offsetHeld += (now - v.offsetHeld) * (1.0f - std::exp (-dt / 0.065f));
+            v.offsetTarget = now - v.offsetHeld;
+        }
     }
     // The Sub Octave knob, measured at 32, 64, 96 and 127 on the plain test patch (dB under full:
     // 14.4, 6.9, 2.6): the knob to the power 1.15, the same law as the envelopes' sustain.
@@ -1678,6 +1766,7 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
     // the tick is cut up by MIDI events or host blocks.
     const float gStep = (v.gTarget - v.g) / (float) untilTick;
     const float gainStep = (v.gainTarget - v.gain) / (float) untilTick;
+    const float offsetStep = (v.offsetTarget - v.offset) / (float) untilTick;
     const bool fourPole = l.fourPole;
 
     bool fm = false;
@@ -1781,7 +1870,8 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
         // white noise at the raised rate: most of its power lands above the host's band, so it
         // is louder here to keep the audible level the same at every rate
         const float noise = v.noiseLevel > 0.0f ? (random.nextFloat() * 2.0f - 1.0f) * v.noiseLevel * noiseScale : 0.0f;
-        const float in = (o1 * v.mixA + o2 * v.mixB + sub + noise) * 0.35f;
+        v.offset += offsetStep;
+        const float in = (o1 * v.mixA + o2 * v.mixB + v.offset + sub + noise) * 0.35f;
 
         // Low-pass ladder (zero-delay feedback, one soft clip in the loop)
         v.g += gStep;

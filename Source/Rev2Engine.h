@@ -110,6 +110,10 @@ private:
         float inc[2] = {}, pw[2] = { 0.5f, 0.5f };
         float core[2] = { 1.0f, 1.0f }, oscMean[2] = {};   // each oscillator's ramp size at its pitch, and its folded wave's average
         float mixA = 0.5f, mixB = 0.5f, subLevel = 0.0f, noiseLevel = 0.0f;
+        // What the waves' pulses carry into the filter beyond what the coupling capacitor has
+        // taken up (see updateVoice): the capacitor's charge, and the kick now and at the next tick.
+        float offsetHeld = 0.0f, offset = 0.0f, offsetTarget = 0.0f;
+        bool offsetCold = true;
         float nzHeld = 0.0f, nzCount = 0.0f;
         float hissFast[2] = { 0.0f, 0.0f };                     // each oscillator's own hiss (see oscillator)
         float gainSlow = 0.0f, gainFast[2] = { 0.0f, 0.0f };    // the amp's flutter (see renderVoice)
