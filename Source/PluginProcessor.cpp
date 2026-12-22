@@ -448,29 +448,46 @@ void Rev2LinkProcessor::toggleCalibration (bool extra, bool bank)
         calibrator.stop();
         return;
     }
+    // Why a run won't start goes in the SETUP box too: the box covers the display's status line.
+    calibrationNote.clear();
+    calibrationNoteRun = bank ? 2 : extra ? 1 : 0;
+    const auto refuse = [this] (const juce::String& why)
+    {
+        calibrationNote = why;
+        setStatus (why);
+    };
     if (getTotalNumInputChannels() == 0 && ! audioIn.isOpen())
     {
-        setStatus ("Pick the Rev2's audio input in SETUP first.");
+        refuse ("Pick the Rev2's audio input in SETUP first.");
         return;
+    }
+    std::vector<std::pair<juce::String, juce::MemoryBlock>> list;
+    if (bank)
+    {
+        // The browser's list as it is filtered now (bank, type, favourites, search), up to 300.
+        // The folder is otherwise only read when PRESETS opens, so read it here if that hasn't happened.
+        ensurePresets();
+        for (int i : filteredPresets())
+            if (presets[(size_t) i].data.getSize() > 0 && list.size() < 300)
+                list.emplace_back (presets[(size_t) i].name, presets[(size_t) i].data);
+        if (list.empty())
+        {
+            refuse (presets.empty() ? "No presets found. Open PRESETS and choose a folder of .syx files first."
+                                    : "Nothing to play: the PRESETS list is empty with the search and filters it has on.");
+            return;
+        }
     }
     link.followHardware = false; // the test patches shouldn't be grabbed back
     calibrating = true;
     if (bank)
-    {
-        // The browser's list as it is filtered now (bank, type, favourites, search), up to 300.
-        std::vector<std::pair<juce::String, juce::MemoryBlock>> list;
-        for (int i : filteredPresets())
-            if (presets[(size_t) i].data.getSize() > 0 && list.size() < 300)
-                list.emplace_back (presets[(size_t) i].name, presets[(size_t) i].data);
         calibrator.setBank (std::move (list));
-    }
     const auto error = calibrator.start (getProgram(), sampleRate, juce::jlimit (1, 16, midiChannel.load()),
                                          bank ? Rev2Calibrator::Run::bank : extra ? Rev2Calibrator::Run::extra : Rev2Calibrator::Run::full);
     if (error.isNotEmpty())
     {
         calibrating = false;
         setFollowHardware (getFollowHardware());
-        setStatus (error);
+        refuse (error);
     }
 }
 
@@ -952,8 +969,15 @@ static int guessTypeFromProgram (const juce::MemoryBlock& data)
     return PresetTags::untyped;
 }
 
+void Rev2LinkProcessor::ensurePresets()
+{
+    if (! presetsScanned)
+        rescanPresets();
+}
+
 void Rev2LinkProcessor::rescanPresets()
 {
+    presetsScanned = true;
     // Keep the preset being played selected if it's still there.
     const auto currentKey = juce::isPositiveAndBelow (currentPreset, (int) presets.size()) ? presets[(size_t) currentPreset].tagKey() : juce::String();
     presets.clear();
@@ -1019,6 +1043,7 @@ std::vector<int> Rev2LinkProcessor::filteredPresets() const
 
 void Rev2LinkProcessor::loadRandomPreset()
 {
+    ensurePresets();
     const auto rows = filteredPresets();
     if (rows.empty())
         return;
@@ -1065,6 +1090,7 @@ void Rev2LinkProcessor::timerCallback()
 
 void Rev2LinkProcessor::stepPreset (int delta)
 {
+    ensurePresets();   // the arrows work before PRESETS has been opened
     if (presets.empty())
     {
         setStatus ("No presets yet. Open PRESETS and choose a folder of .syx files.");

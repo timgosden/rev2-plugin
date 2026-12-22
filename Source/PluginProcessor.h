@@ -123,6 +123,9 @@ public:
     bool isExtraCalibration() const { return calibrator.isRunning() && calibrator.isExtraRun(); }
     bool isBankCalibration() const { return calibrator.isRunning() && calibrator.isBankRun(); }
     int bankTestCount() const;                     // patches a BANK TEST would play now
+    // Why the last CALIBRATE (0), EXTRA TESTS (1) or BANK TEST (2) press didn't start, for the SETUP box.
+    juce::String getCalibrationNote (int run) const { return run == calibrationNoteRun ? calibrationNote : juce::String(); }
+    void ensurePresets();                          // read the preset folder if it hasn't been read yet
     bool isCalibrating() const { return calibrator.isRunning(); }
 
     // Where the sound comes from: 0 = automatic (the built-in soft synth when the Rev2
@@ -189,6 +192,9 @@ private:
     PresetTags::Filter browseFilter;
     juce::MemoryBlock rememberedProgram;
     juce::String rememberedKey;
+    bool presetsScanned = false;
+    juce::String calibrationNote;
+    int calibrationNoteRun = -1;
     juce::Random random;
     std::unique_ptr<juce::PropertiesFile> settings;
 
