@@ -360,7 +360,16 @@ namespace
             // The edge is only ever next to `past` = 0. (When the pitch jumps up mid-cycle the ramp
             // can stand taller than its new size, which would otherwise look like a second edge.)
             const float edgeAt = past < 0.0f ? past + 1.0f : juce::jmin (past, 0.5f);
-            on = (past < 0.0f ? 1.0f : 0.0f) - 0.5f * polyBlep (edgeAt, inc)
+            // It is not a clean step: the comparator needs a little of the ramp to change over, so the
+            // slower the ramp the softer the edge. Over nine pulses (C1, C2 and C3, Shape Mod 25, 50 and
+            // 75) the edge's harmonics fall away at the same harmonic number, 6 dB down at the 200th, as
+            // a tanh 0.05% of the cycle wide would make them, within 0.1 to 0.5 dB; the reset is sharp.
+            // Here the band-limited step is widened by as much; on the saw it takes 1.7 times the width.
+            // (With a clean step, waves with Shape Mod up were 3 to 9 dB too bright over 5 kHz at C1 and
+            // 1 to 7 at C2.)
+            static constexpr float softnesses[] = { 0.0f, 3.8e-3f, 2.5e-3f, 2.2e-3f, 2.1e-3f };
+            const float softness = softnesses[shape];
+            on = (past < 0.0f ? 1.0f : 0.0f) - 0.5f * polyBlep (edgeAt, std::sqrt (inc * inc + softness * softness))
                  + (from > w * core ? resetBlep : 0.0f);
         }
         if (shape == 4)
@@ -727,12 +736,13 @@ Rev2Engine::Voice* Rev2Engine::findVoice (int layer)
 
 void Rev2Engine::resetKeepingPitches()
 {
-    int last[maxVoices];  bool played[maxVoices];  float pitches[maxVoices][2];
+    int last[maxVoices];  bool played[maxVoices];  float pitches[maxVoices][2], oscNotes[maxVoices][2];
     for (int i = 0; i < maxVoices; ++i)
     {
         last[i] = voices[i].note;
         played[i] = voices[i].played;
         std::copy_n (voices[i].oscPitch, 2, pitches[i]);
+        std::copy_n (voices[i].oscNote, 2, oscNotes[i]);
     }
     reset();
     for (int i = 0; i < maxVoices; ++i)
@@ -740,6 +750,7 @@ void Rev2Engine::resetKeepingPitches()
         voices[i].note = last[i];
         voices[i].played = played[i];
         std::copy_n (pitches[i], 2, voices[i].oscPitch);
+        std::copy_n (oscNotes[i], 2, voices[i].oscNote);
     }
 }
 
@@ -748,6 +759,7 @@ void Rev2Engine::setIdleNotes (const std::vector<int>& notes)
     for (int i = 0; i < juce::jmin (maxVoices, (int) notes.size()); ++i)
     {
         voices[i].note = notes[(size_t) i];
+        std::fill_n (voices[i].oscNote, 2, (float) notes[(size_t) i]);
         voices[i].played = true;
     }
 }
@@ -832,7 +844,7 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
         v.seq[t] = players[layer].seqValue[t];
     if (! wasActive)
         v.idleNote = v.note;
-    v.layer = layer;  v.note = note;  v.velocity = velocity;  v.detuneCents = detune;  v.index = index;
+    v.layer = layer;  holdNote (v, note);  v.velocity = velocity;  v.detuneCents = detune;  v.index = index;
     v.age = ++clock;
     v.draw.setSeed (mixSeed (drawSeed, (juce::int64) (clock - drawClock)));
     newestAge[layer] = v.age;
@@ -1004,7 +1016,7 @@ void Rev2Engine::monoMove (int layer, int note)
         {
             v.glideFrom = v.pitch;
             v.oscFrom[0] = v.oscPitch[0];  v.oscFrom[1] = v.oscPitch[1];
-            v.note = juce::jlimit (0, 127, note + v.chordOffset);
+            holdNote (v, juce::jlimit (0, 127, note + v.chordOffset));
         }
     monoNote[layer] = note;
     lastPitch[layer] = (float) note;

@@ -115,6 +115,7 @@ private:
         bool warm = false;   // its filter holds a live signal (see startVoice)
         bool hush = false;   // silenced while a retriggered unison note waits to start (see voiceOn)
         int layer = 0, note = 60, index = 0, chordOffset = 0;
+        float oscNote[2] = { 60.0f, 60.0f };   // the note each oscillator plays (see holdNote)
         float velocity = 1.0f, detuneCents = 0.0f, pan = 0.0f;   // pan: dB, right over left, at full Pan Spread
         float seq[4] = {};                     // gated sequencer values this voice took at its key press (Key Step)
         juce::uint32 age = 0;
@@ -207,7 +208,16 @@ private:
     bool splitAtKey = true;      // see layerPlays
     bool hasProgram = false;
     // The note an oscillator plays: with Key Follow off, as if the lowest C (MIDI 12) were held.
-    float oscNote (const Voice& v, int o) const    { return layers[v.layer].oscKey[o] ? (float) v.note : 12.0f; }
+    // It is settled when the key goes down: a voice still ringing when the next patch loads stays
+    // where the old patch's Key Follow had put it (300-patch play-through: Cats In Space, Key Follow
+    // off, rings on at 16 Hz into Canadian, which has it on).
+    static float oscNote (const Voice& v, int o)    { return v.oscNote[o]; }
+    void holdNote (Voice& v, int note) const
+    {
+        v.note = note;
+        for (int o = 0; o < 2; ++o)
+            v.oscNote[o] = layers[v.layer].oscKey[o] ? (float) note : 12.0f;
+    }
     Voice voices[maxVoices];
     float subHang[maxVoices] {};                    // the last program's sub level still fading on each voice, as a share of the knob
     juce::uint32 clock = 0;
