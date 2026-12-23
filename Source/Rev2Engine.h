@@ -31,6 +31,9 @@ public:
     // places in the LFOs' cycles too.
     void seedRandom (juce::int64 seed, bool scatterLfos = false);
     void setSplitAtKey (bool atKey) { splitAtKey = atKey; }   // false: a split patch plays layer A on every note (scoring only)
+    // How many voices a Normal patch steps round. An 8-voice Rev2 has 8, but every recording made of
+    // Tim's shows only 4 (see findVoice), so Rev2Shot sets 4 when it scores against them.
+    void setNormalVoices (int voices) { normalVoices = juce::jlimit (1, polyphony, voices); }
     void reset();
     void setIdleNotes (const std::vector<int>& notes);   // tests: the notes the Rev2's voices last played, first voice first; they drone as idle voices do
     // Tests: Tim's Rev2 runs its left side 1.9 dB under its right, ahead of the effects (the mono
@@ -46,6 +49,7 @@ public:
 private:
     static constexpr int maxVoices = 16, tick = 16;
     int polyphony = 8;   // Tim's Rev2 is the 8-voice model
+    int normalVoices = 8;                               // see setNormalVoices
 
     struct Lfo  { int rate, shape, amount, dest; bool sync, keySync; };
     struct Slot { int source, amount, dest; };
@@ -131,6 +135,7 @@ private:
         float offsetHeld = 0.0f, offset = 0.0f, offsetTarget = 0.0f;
         float rampMean[2] = {}, idleSize[2] = { 1.0f, 1.0f }, idleHz[2] = { 261.6f, 261.6f }, idleMean[2] = {};   // for the waves' averages: now, and where the idle voice was left
         bool offsetCold = true;
+        float dcHeld = 0.0f;                              // the steady offset kept from its VCA (see renderVoice)
         float lastSeq[4] = {}, lastVelocity = 0.0f;       // the sequencer and velocity it was left on
         int idleNote = 60;                                // the last note this voice played
         float nzHeld = 0.0f, nzCount = 0.0f;
@@ -186,7 +191,7 @@ private:
     int hissPeriod = 96;
     float hissFastCoeff = 0.013f, hissFastScale = 0.02f;
     float gainFastCoeff = 0.023f, gainFastScale = 0.054f;
-    float dcCoeff = 0.0001f, auDcCoeff = 0.001f, dcState[2][2] = {};
+    float dcCoeff = 0.0001f, voiceDcCoeff = 0.0002f, auDcCoeff = 0.001f, dcState[2][2][2] = {};   // bus, stage, side
     struct FloorNoise { float pink[7] = {}; float lp = 0.0f, brown = 0.0f; };
     FloorNoise floorNoise[3];                           // shared, left only, right only
     juce::Random floorRandom;

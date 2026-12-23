@@ -40,6 +40,16 @@ namespace
         const int i = v > 16.0f && v < 32.0f ? 1 : v > 48.0f && v < 64.0f ? 3 : 0;
         return i == 0 ? curve : curve + 0.65f * (envTau[i] + (envTau[i + 1] - envTau[i]) * (v - 16.0f * (float) i) / 16.0f - curve);
     }
+    // The Sub Octave knob, measured at 32, 64, 96 and 127 on the plain test patch (dB under full:
+    // 14.4, 6.9, 2.6) and at 8, 11 and 18 on factory patches (43, 32.6, 22.2; Racer, Nova Pad and
+    // four more): close to a straight line that starts at knob 8, with a soft foot like the VCA's.
+    // At 4 (Rev2 Horns) the Rev2's sub cannot be found, under 60 dB down.
+    inline float subGain (float knob)
+    {
+        const auto law = [] (float c) { return std::pow (0.01155f * std::log1p (std::exp ((c - 0.0638f) / 0.01155f)), 1.028f); };
+        static const float full = law (1.0f);
+        return knob <= 0.0f ? 0.0f : law (knob) / full;
+    }
     // The VCA: gain against its control, 0 to 1. Read off the amp envelope's decays, releases and
     // attacks at once (see envTau), 0 to -60 dB, within 0.12 dB of the measured curve. It does not open
     // until the control passes about 0.02 (the chip's data sheet: linear from 0.15 to 4.5 V), and bends
@@ -445,7 +455,8 @@ void Rev2Engine::prepare (double sampleRate)
     hissFastScale = std::sqrt (2.22e-9f * (float) osr);
     gainFastCoeff = 1.0f - std::exp (-6.2832f * 550.0f / (float) osr);
     gainFastScale = std::sqrt (9.4e-10f * (float) osr);
-    dcCoeff = 1.0f - std::exp (-6.2832f * 4.0f / (float) osr);
+    dcCoeff = 1.0f - std::exp (-1.0f / (0.135f * (float) osr));     // see render
+    voiceDcCoeff = 1.0f - std::exp (-1.0f / (0.05f * (float) osr));   // see renderVoice
     // The Rev2's own idle noise (see setNoiseFloor): fixed corners in Hz, and levels per Hz, so
     // it sounds the same at every host rate.
     floorHpCoeff = std::exp (-6.2832f * 9000.0f / (float) sampleRate);
@@ -619,8 +630,7 @@ void Rev2Engine::setProgram (const juce::uint8* data, int size)
     // note of the chord is still there, 15 to 18 dB under the old sub's level 0.4 s after the
     // load and falling 12.5 dB a second (16 patches; none where the patch before had no sub).
     // So a quarter of the old level hangs on and dies away with a time constant of 0.7 s, and the
-    // other three quarters are gone before the first note. In knob terms, with the knob's 1.15
-    // power law, that is 0.30 of the change and 0.8 s. It is kept voice by voice, because a voice
+    // other three quarters are gone before the first note. It is kept voice by voice, because a voice
     // that was layer A's keeps layer A's old level. Cutoff shows nothing of the kind (no relation
     // between the early level error and the last patch's cutoff over 180 patches); noise and
     // oscillator mix could not be told either way.
@@ -629,7 +639,7 @@ void Rev2Engine::setProgram (const juce::uint8* data, int size)
         {
             const int was = oldMode == 0 || slot < polyphony / 2 ? 0 : 1;
             const int now = layerMode == 0 || slot < polyphony / 2 ? 0 : 1;
-            subHang[slot] += 0.30f * (float) (oldSub[was] - layers[now].sub) / 127.0f;
+            subHang[slot] += 0.25f * (subGain ((float) oldSub[was] / 127.0f) - subGain ((float) layers[now].sub / 127.0f));
         }
     hasProgram = true;
 }
@@ -690,8 +700,14 @@ Rev2Engine::Voice* Rev2Engine::findVoice (int layer)
     // sides. The next voice in turn is taken if its key is up, even while its last note is
     // still dying away (measured, EXTRA TESTS rounds 2 and 3): its envelopes then carry on from
     // where the release had got to.
+    // Tim's 8-voice Rev2 steps round only 4 voices in Normal mode too when it is played over MIDI:
+    // with 1 to 8 keys down (EXTRA TESTS round 3) the self-oscillating filter's pitch repeats every
+    // four voices to 0.01 Hz, unison stops at 4, and in the 300-patch play-through the notes after
+    // the chord start from where the chord's own envelopes had got to (Melt-Fi, Soundtreck, 4ainA).
+    // The user's guide describes just that for the global Multi Mode: voices 1-4 and layer A only on
+    // the first MIDI channel. The plugin plays all 8, as the synth does with that setting off.
     const int first = layerMode == 0 ? 0 : layer * (polyphony / 2);
-    const int count = layerMode == 0 ? polyphony : polyphony / 2;
+    const int count = layerMode == 0 ? normalVoices : polyphony / 2;
     auto& roundRobin = layerRobin[layer];
 
     Voice* oldest = nullptr;
@@ -843,7 +859,8 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
     {
         const int slot = (int) (&v - voices);
         // Measured (round 3), in dB between right and left at full Pan Spread: voice 1 right 8,
-        // 2 left 8, 3 right 16, 4 left 16, then the same again for 5 to 8.
+        // 2 left 8, 3 right 16, 4 left 16, and 5 to 8 taken to repeat them (the
+        // recordings never reach those voices, see findVoice).
         const int inLayer = slot - (layerMode == 0 ? 0 : layer * (polyphony / 2));
         v.pan = (inLayer % 2 == 0 ? 1.0f : -1.0f) * ((inLayer / 2) % 2 == 0 ? 8.0f : 16.0f);
         // Measured (round 2): layer B's first voice sits to the left where layer A's sits right.
@@ -1949,10 +1966,10 @@ void Rev2Engine::updateVoice (Voice& v)
         // width, eight amounts): the output's average over one cycle jumps at every edge of the
         // LFO, by 0.14, 0.26 and 0.54 of the note's rms at amounts 8, 16 and 32, which is the
         // pulse's own height, 1.24, times the change in width (soft synth: 0.13, 0.25, 0.50).
-        // It then falls through zero after 55 ms and sits 14% the other way from 110 ms on:
-        // two high-passes one after the other, this one and the output's at 4 Hz (see render).
-        // 65 ms fits the three amounts best with that (45, 55 and 78 ms are 2.1, 1.2 and 1.3
-        // times as far out); the soft synth's swing back is still a quarter short. A steady
+        // It then falls through zero after 55 ms and sits 14% or more the other way from 110 ms
+        // on: 50 ms here and the output's two stages of 135 ms (see render) give 54 ms and 18%,
+        // and sit three times closer to the recording at the two big amounts than the 65 ms here
+        // and one stage of 40 ms at the output that were in place until v0.6.37. A steady
         // pulse gives no kick when its note starts, nor do the sub oscillator and the noise, so
         // this capacitor is ahead of the VCA and they join after it.
         // Only the pulse is measured. The saw's and the triangle's added pulses are taken to
@@ -1996,13 +2013,15 @@ void Rev2Engine::updateVoice (Voice& v)
                 v.offsetCold = false;
             }
             else
-                v.offsetHeld += (now - v.offsetHeld) * (1.0f - std::exp (-dt / 0.065f));
+                v.offsetHeld += (now - v.offsetHeld) * (1.0f - std::exp (-dt / 0.05f));
             v.offsetTarget = now - v.offsetHeld;
         }
     }
-    // The Sub Octave knob, measured at 32, 64, 96 and 127 on the plain test patch (dB under full:
-    // 14.4, 6.9, 2.6): the knob to the power 1.15, the same law as the envelopes' sustain.
-    v.subLevel = 0.25f * std::pow (juce::jlimit (0.0f, 1.0f, (float) l.sub / 127.0f + subHang[&v - voices] + sum.sub), 1.15f);
+    // subHang: what is left of the last patch's sub, see setProgram.
+    {
+        const float c = juce::jlimit (0.0f, 1.0f, (float) l.sub / 127.0f + sum.sub);
+        v.subLevel = 0.25f * juce::jmax (0.0f, subGain (c) + subHang[&v - voices]);
+    }
     {
         const float n = juce::jlimit (0.0f, 1.0f, (float) l.noise / 127.0f + sum.noise) * 127.0f;
         // The Noise knob, measured at 32, 64, 96 and 127 on the plain test patch and at 24
@@ -2296,6 +2315,14 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
             x += 0.35f * (l.oscShape[1] == 1 ? 4.6e-4f : 7.5e-4f) * (2.0f * v.phase[1] - 1.0f - polyBlep (v.phase[1], inc1));
         if (l.oscShape[0] != 0)
             x += 0.35f * (l.oscShape[0] == 1 ? 4.6e-4f : 9.7e-4f) * (2.0f * v.phase[0] - 1.0f - polyBlep (v.phase[0], inc0));
+        // No steady offset reaches the VCA on the Rev2. The filter makes one when Audio Mod rectifies
+        // osc 1, and so does osc sync, which cuts the wave short and leaves it off centre. Let through,
+        // it thumps with every note, at up to the note's own level: after a fast release the Rev2 is
+        // 20 to 25 dB quieter under 60 Hz than the soft synth was on such patches (For Bernie W,
+        // DigLeads, PerkyVeloOrgan). The kicks of updateVoice are measured as they come out, so they pass.
+        const float kick = 0.35f * v.offset * (1.0f + v.k * (fourPole ? inputShare4 : inputShare2)) / (1.0f + v.k);
+        v.dcHeld += voiceDcCoeff * (x - kick - v.dcHeld);
+        x -= v.dcHeld;
         v.lastOut = x * (1.0f / 0.35f);
         if (i < 2048) auAcc[v.layer][i] += v.lastOut * (v.gain + gainStep);
 
@@ -2370,7 +2397,7 @@ void Rev2Engine::render (juce::AudioBuffer<float>& buffer, const juce::MidiBuffe
         }
         updateEffects();
         {
-            const float keep = std::exp (-(float) chunk / (0.80f * (float) sr));
+            const float keep = std::exp (-(float) chunk / (0.70f * (float) sr));
             for (auto& h : subHang)
                 h *= keep;
         }
@@ -2433,15 +2460,19 @@ void Rev2Engine::render (juce::AudioBuffer<float>& buffer, const juce::MidiBuffe
         {
             // Ring mod, distortion and the high-pass run up here, the other effects after the
             // voices are back at the host rate.
-            // The voices' sum carries a slow offset that moves with the notes (the filter's
-            // audio mod rectifies its own input); the Rev2's output has none. A 4 Hz high-pass,
-            // 0.2 dB down at 20 Hz, takes it out before the effects.
+            // The output's coupling: two high-passes of 135 ms (1.2 Hz). Read off what is left under
+            // 60 Hz after a fast release on ten factory patches: it falls through zero after 120 to
+            // 180 ms and is a seventh of the way out on the other side at 300 ms.
             for (int i = 0, m = osFactor * chunk; i < m; ++i)
             {
-                dcState[bus][0] += dcCoeff * (upL[bus][i] - dcState[bus][0]);
-                dcState[bus][1] += dcCoeff * (upR[bus][i] - dcState[bus][1]);
-                upL[bus][i] -= dcState[bus][0];
-                upR[bus][i] -= dcState[bus][1];
+                for (int stage = 0; stage < 2; ++stage)
+                {
+                    auto* held = dcState[bus][stage];
+                    held[0] += dcCoeff * (upL[bus][i] - held[0]);
+                    held[1] += dcCoeff * (upR[bus][i] - held[1]);
+                    upL[bus][i] -= held[0];
+                    upR[bus][i] -= held[1];
+                }
             }
             if (! juce::exactlyEqual (sideLean, 1.0f))
                 for (int i = 0; i < osFactor * chunk; ++i)

@@ -119,6 +119,7 @@ int main (int argc, char** argv)
             // The Rev2 played layer A on every note of the split patches in the play-through
             // recording; a manifest copy with this set is rendered the same way.
             if ((bool) manifest["splitNotesPlayLayerA"]) engine.setSplitAtKey (false);
+            engine.setNormalVoices (4);   // as recorded, see Rev2Engine::findVoice
             // With VCA Level up the Rev2's eight voices drone on their last notes. The test plays
             // everything on the first voice, so the others hold whatever was played before the
             // run. Read off the drone itself in the first CALIBRATE recording (pairs of voices on
