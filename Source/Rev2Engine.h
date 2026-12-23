@@ -114,7 +114,7 @@ private:
         // What the waves' pulses carry into the filter beyond what the coupling capacitor has
         // taken up (see updateVoice): the capacitor's charge, and the kick now and at the next tick.
         float offsetHeld = 0.0f, offset = 0.0f, offsetTarget = 0.0f;
-        float rampSize[2] = { 1.0f, 1.0f }, rampMean[2] = {}, idleSize[2] = { 1.0f, 1.0f }, idleMean[2] = {};   // for the waves' averages: now, and where the idle voice was left
+        float rampMean[2] = {}, idleSize[2] = { 1.0f, 1.0f }, idleHz[2] = { 261.6f, 261.6f }, idleMean[2] = {};   // for the waves' averages: now, and where the idle voice was left
         bool offsetCold = true;
         int idleNote = 60;                                // the last note this voice played
         float nzHeld = 0.0f, nzCount = 0.0f;
