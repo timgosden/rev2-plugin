@@ -124,7 +124,10 @@ private:
 
     // Reverb
     static constexpr int numLines = 8, numDiffusers = 4;
-    Delay fdn[numLines], diffuser[2][numDiffusers], preDelay[2];
+    Delay fdn[numLines], diffuser[2][numDiffusers], preDelay[2], earlyLine[2];
+    static constexpr int numEarly = 20;
+    int earlyTap[2][numEarly] = {};
+    float earlyGain[2][numEarly] = {};
     float fdnLength[numLines] = {}, fdnGain[numLines] = {}, diffuserLength[2][numDiffusers] = {};
     OnePole fdnDamp[numLines], fdnDc[numLines];
     float reverbPhase = 0.0f, reverbTimeSet = -1.0f;

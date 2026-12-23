@@ -18,26 +18,43 @@ namespace
         return t[i] * std::pow (t[i + 1] / t[i], f);
     }
 
-    // Envelopes, measured on Tim's Rev2 (CALIBRATE top-up, December 2026), the amp envelope
-    // from its level and the filter envelope from the pitch of the self-oscillating filter.
-    // Every stage is an RC-style curve: the attack heads for 102% and stops at full, decay and
-    // release head for 2% below their target and stop on it. All three envelopes share one
-    // time constant law; the attack is 1.1 times the decay's, the release twice it.
-    // Time constants for the decay, in seconds:
-    constexpr float envTau[] = { 0.00035f, 0.0055f, 0.027f, 0.053f, 0.125f, 0.201f, 0.395f, 1.27f, 4.75f };
-    constexpr float attackTauScale = 1.1f, releaseTauScale = 2.0f, envOvershoot = 0.02f;
-    // The filter envelope measured about 9% slower than the amp envelope, at every setting.
-    constexpr float filterEnvTimeScale = 1.09f;
-    // The filter envelope's decay, read period by period off the self-oscillating filter (the
-    // first CALIBRATE run again, and the velocity test of 22 December): a plain exponential all
-    // the way down, with no 2% undershoot and no stop - the cutoff keeps gliding towards the
-    // knob. Time constants of 7.75, 31, 59.5 and 135 ms at 16, 32, 48 and 64, and 111 ms at 59
-    // (BoiteMusique's setting), where the amp table times 1.09 with the undershoot behaved
-    // like 98 ms and had the filter shut 2 to 4 dB too far for the whole body of the note.
-    // The amp envelope keeps its undershoot: that one is read from level, through a VCA that
-    // closes a little before its control voltage reaches zero. From 80 up this is the amp
-    // table times 1.09 (not measured separately). The release is twice the decay (62 ms at 32).
-    constexpr float filterEnvTau[] = { 0.00045f, 0.00775f, 0.031f, 0.0595f, 0.135f, 0.219f, 0.430f, 1.384f, 5.18f };
+    // Envelopes, measured on Tim's Rev2 (CALIBRATE, December 2026). All three follow one law, a
+    // capacitor charging through a resistor: the attack heads for 1 and is over at 0.99 (4.6 time
+    // constants; the kink is plain to see at every setting), decay and release glide towards their
+    // targets for good, attack and decay share their times to 0.1%, and the release takes exactly
+    // twice as long on the same knob setting. The filter envelope was read period by period off the
+    // pitch of the ringing filter, down to the bottom. The amp envelope was read from the level, and
+    // every attack, decay and release from 48 up falls on one curve of level against envelope, to
+    // 0.05 dB: that curve is the VCA's (see vcaGain). (Until v0.6.36 the VCA's bend at the bottom was
+    // taken for a 2% undershoot in the amp envelope and shorter times.) Time constants in seconds:
+    constexpr float envTau[] = { 0.00045f, 0.00775f, 0.031f, 0.0593f, 0.1351f, 0.219f, 0.425f, 1.434f, 5.386f };
+    constexpr float releaseTauScale = 2.0f, attackDone = 0.99f;
+    // Envelope times between the measured settings. From 16 to 32 the Rev2 is slower than a curve in
+    // equal ratios: 10.1 ms at 20 (the curve gives 8.2) and 20.3 ms at 28 (18.1), read off the dry notes
+    // of CALIBRATE's delay and reverb tests, which is two thirds of the way to a straight line. The same
+    // goes from 48 to 64 (111 to 114 ms at 59, off the ringing filter; the curve gives 104). The
+    // 300-patch play-through gains from both, and from no other stretch.
+    inline float envTime (float v)
+    {
+        const float curve = knobTable (envTau, v);
+        const int i = v > 16.0f && v < 32.0f ? 1 : v > 48.0f && v < 64.0f ? 3 : 0;
+        return i == 0 ? curve : curve + 0.65f * (envTau[i] + (envTau[i + 1] - envTau[i]) * (v - 16.0f * (float) i) / 16.0f - curve);
+    }
+    // The VCA: gain against its control, 0 to 1. Read off the amp envelope's decays, releases and
+    // attacks at once (see envTau), 0 to -60 dB, within 0.12 dB of the measured curve. It does not open
+    // until the control passes about 0.02 (the chip's data sheet: linear from 0.15 to 4.5 V), and bends
+    // a little towards the top. So a slow swell stays silent at first: 0.3 s at attack 127.
+    inline float vcaGain (float control)
+    {
+        static const auto bend = [] (float c)
+        {
+            const float over = (c - 0.02415f) / 0.00768f;
+            const float x = 0.00768f * (over > 20.0f ? over : std::log1p (std::exp (over)));
+            return std::pow (x, 1.197f) / (1.0f + 0.167f * x);
+        };
+        static const float shut = bend (0.0f), full = bend (127.0f / 128.0f) - shut;   // 1 with the envelope at sustain 127
+        return (bend (juce::jlimit (0.0f, 1.0f, control)) - shut) / full;
+    }
     // The delay stage, in seconds (a step of about 4 ms up to 48, then much longer). 16 was
     // 71 ms from single notes; two layers of BoiteMusique against each other over 36 notes
     // give 68.3 (the Rev2 starts each note up to 4 ms late, which the single notes could not
@@ -80,10 +97,12 @@ namespace
     constexpr float slopCents[] = { 0.0f, 3.5f, 9.5f, 21.0f, 38.0f, 52.0f, 65.0f, 76.0f, 86.5f };
     // How fast the wander runs, against the 21 Dec speed (a new target every 20 s or so).
     constexpr float slopSpeed[] = { 0.45f, 0.45f, 0.45f, 0.75f, 1.1f, 1.5f, 1.9f, 2.25f, 2.6f };
-    // Glide, measured over two octaves: a constant rate (Fixed Rate modes) or a fixed time
-    // (Fixed Time modes). Seconds for 24 semitones, or seconds for any glide.
-    constexpr float glideRate24[] = { 0.001f, 0.012f, 0.03f, 0.044f, 0.06f, 0.09f, 0.13f, 0.53f, 2.2f };
-    constexpr float glideTime[]   = { 0.001f, 0.018f, 0.045f, 0.064f, 0.085f, 0.12f, 0.17f, 0.71f, 2.97f };
+    // Glide, measured over two octaves cycle by cycle: a constant rate (Fixed Rate modes) or a fixed
+    // time (Fixed Time modes). Seconds for 24 semitones, or seconds for any glide. At 32, 64 and 96
+    // the time doubles with every 32 steps, and Fixed Time takes a third longer than Fixed Rate's two
+    // octaves at every setting; 0, 16, 48, 80 and 112 are filled in from that.
+    constexpr float glideRate24[] = { 0.001f, 0.0203f, 0.0338f, 0.048f, 0.0683f, 0.0959f, 0.1347f, 0.548f, 2.23f };
+    constexpr float glideTime[]   = { 0.0013f, 0.027f, 0.0451f, 0.064f, 0.0909f, 0.128f, 0.1796f, 0.731f, 2.975f };
     inline float semitonesToHz (float s)  { return 8.1758f * std::pow (2.0f, s / 12.0f); }
 
     inline float polyBlep (float t, float dt)
@@ -166,6 +185,10 @@ namespace
     // Each stage of the filter gives way a little when it has to move fast.
     constexpr float stageDrive = 0.705f;
     inline float stageClip (float u) { u = juce::jlimit (-3.0f, 3.0f, u); return u * (27.0f + u * u) / (27.0f + 9.0f * u * u); }
+    // How far a full amount of the envelope or of a modulation moves the cutoff, in semitones: read off the
+    // ringing filter's pitch with DC at -31, -8, 8 and 32 and the envelope at 32 and 64 (163 until v0.6.36,
+    // which came out 0.8 semitones high at 32 and 1.6 at 64).
+    constexpr float cutoffReach = 159.7f;
     // Tuning, in semitones over what the knob says (84 = middle C). Set so that the ringing filter
     // lands on the Rev2's pitch, measured every 6 steps of the knob from 24 to 150: it runs 2%
     // sharp of the scale all the way up, and bends up further near the top. The ring itself sits
@@ -212,7 +235,10 @@ namespace
         const auto over = [] (float u, float soft) { return 0.5f * (u + std::sqrt (u * u + soft * soft)); };
         return 4.121f * (over (x - 0.0262f, 0.0f) - 1.9225f * over (x - 0.5003f, 0.0098f) + 0.9225f * over (x - 1.0206f, 0.0163f));
     }
-    inline float chipStage (float y) { return 1.0283f * (y + 0.0699f * y * y - 0.0421f * y * y * y); }
+    // The stage bends the triangle less than the other waves: its second harmonic is 27 to 29 dB down in
+    // six recordings, two days apart (0.0699 for all of them left it 1.5 to 2 dB too strong).
+    inline float chipBend (int shape) { return shape == 3 ? 0.055f : 0.0699f; }
+    inline float chipStage (float y, float bend) { return 1.0283f * (y + bend * y * y - 0.0421f * y * y * y); }
 
     // What each wave and its added pulse carry over a stretch of the ramp, from 0 to x: the area
     // under the wave, and under the pulse on top of it. The averages come from these.
@@ -231,9 +257,9 @@ namespace
                 double a = 0.0, b = 0.0;
                 for (int i = 0; i < size * sub; ++i)
                 {
-                    const float y = w.gain * chipShaper ((float) (i + 0.5) * dx * w.ratio) + w.base, plain = chipStage (y);
+                    const float y = w.gain * chipShaper ((float) (i + 0.5) * dx * w.ratio) + w.base, plain = chipStage (y, chipBend (s));
                     a += plain * dx;
-                    b += (chipStage (y + w.height) - plain) * dx;
+                    b += (chipStage (y + w.height, chipBend (s)) - plain) * dx;
                     if ((i + 1) % sub == 0) { wave[s][(i + 1) / sub] = (float) a;  pulse[s][(i + 1) / sub] = (float) b; }
                 }
             }
@@ -298,19 +324,19 @@ namespace
     // `width` is chipPulseWidth, `core` the ramp's size at this pitch and `mean` waveMean at that
     // size. Every shape is centred on zero, as it is after the chip's coupling capacitor.
     // `edge` is the oscillator's own hiss at this moment (Voice::hissFast, a fraction of the
-    // ramp's height). Measured on the plain test patch at C3 to C6 (CALIBRATE, noise between the
-    // harmonics): what the amp's flutter (see renderVoice) does not explain is a little hiss
-    // under every wave, strongest under the saw, and edges that jitter on the waves cut with a
-    // comparator: the pulse, and the step Shape Mod adds to the saw and the triangle. A saw
-    // with Shape Mod at 50 has a flat hiss right up the band, 75 dB a hertz under the note at
-    // C3, which a clean edge cannot make. With these the soft synth's haze sits within 1 to 3
-    // dB of the Rev2's for every wave.
+    // ramp's height). Measured between the harmonics of held notes: what the amp's flutter (see
+    // renderVoice) does not explain is a little hiss under every wave, strongest under the saw,
+    // and edges that jitter on the waves cut with a comparator: the pulse, and the step Shape Mod
+    // adds to the other waves. The jitter grows with the comparator's threshold: a saw-triangle or
+    // triangle with Shape Mod at 20 to 50 has a flat hiss 94 and 101 dB a hertz under the note, and
+    // the triangle at 99 one of 86. (Until v0.6.36 all of this was fitted to the very first
+    // CALIBRATE recording, whose notes flutter three times as much as in every run since.)
     // `phase` is how far the timer has counted towards the reset, `ramp` the ramp's own height,
     // which is `core` times the phase unless the pitch has moved within the cycle, and `top` the
     // height the last reset fell from (see renderVoice).
     inline float oscillator (int shape, float phase, float inc, float width, float core, float mean, float edge, float ramp, float top)
     {
-        static constexpr float hiss[] = { 0.0f, 1.2f, 0.8f, 0.4f, 0.6f }, jitter[] = { 0.0f, 0.6f, 0.0f, 0.4f, 0.25f };
+        static constexpr float hiss[] = { 0.0f, 0.85f, 0.2f, 0.17f, 0.15f };
         if (shape < 1 || shape > 4)
             return 0.0f;
         const bool justReset = phase < inc, resetsNext = phase > 1.0f - inc;
@@ -319,7 +345,7 @@ namespace
         float on = 0.0f, w = 0.0f;                         // the comparator: 1 until the ramp passes `w` of a full cycle
         if (width > 0.0f)
         {
-            w = juce::jlimit (0.001f, 0.999f, width - jitter[shape] * edge / core);
+            w = juce::jlimit (0.001f, 0.999f, width - (0.02f + 0.11f * width) * edge / core);
             const float past = ramp / core - w;
             // The edge is only ever next to `past` = 0. (When the pitch jumps up mid-cycle the ramp
             // can stand taller than its new size, which would otherwise look like a second edge.)
@@ -335,7 +361,7 @@ namespace
         if (resetBlep != 0.0f)                             // the reset, from wherever the wave had got to
             y += (chipShaper (0.0f) - chipShaper (from * c.ratio)) * resetBlep;
         y = c.gain * y + c.base;
-        float out = chipStage (y + c.height * on) - mean + hiss[shape] * edge;
+        float out = chipStage (y + c.height * on, chipBend (shape)) - mean + hiss[shape] * edge;
         if (w > 0.0f)
             out -= pulseMean (shape, core, w);
         return out;
@@ -418,7 +444,7 @@ void Rev2Engine::prepare (double sampleRate)
     hissFastCoeff = 1.0f - std::exp (-6.2832f * 400.0f / (float) osr);
     hissFastScale = std::sqrt (2.22e-9f * (float) osr);
     gainFastCoeff = 1.0f - std::exp (-6.2832f * 550.0f / (float) osr);
-    gainFastScale = std::sqrt (1.5e-8f * (float) osr);
+    gainFastScale = std::sqrt (9.4e-10f * (float) osr);
     dcCoeff = 1.0f - std::exp (-6.2832f * 4.0f / (float) osr);
     // The Rev2's own idle noise (see setNoiseFloor): fixed corners in Hz, and levels per Hz, so
     // it sounds the same at every host rate.
@@ -450,8 +476,7 @@ void Rev2Engine::reset()
     std::fill (std::begin (subHang), std::end (subHang), 0.0f);
     tickPos = 0;
     // Same notes in, same audio out: bounces match real time and tests can null.
-    random.setSeed (0x5265763211LL);
-    idleRandom.setSeed (0x4c464f73LL);
+    seedRandom (0x5265763211LL);
     for (int bus = 0; bus < 2; ++bus)
     {
         if (oversampler[bus] != nullptr)
@@ -611,72 +636,45 @@ void Rev2Engine::setProgram (const juce::uint8* data, int size)
 
 //==============================================================================
 static float modKnob (int knob, float add) { return juce::jlimit (0.0f, 127.0f, (float) knob + add); }
-// Measured on the amp envelope: sustain follows the knob to the power 1.15 (32 is -14 dB). The filter
-// envelope and Envelope 3 (plain) sit a little higher: on the 139 factory patches whose filter envelope
-// sustains part way, the Rev2's cutoff settles 2 to 5 semitones per full amount above that law, and of
-// the powers tried (0.92, 1, 1.04, 1.08, 1.15) 1.04 and 1.08 score best: Bip Bass gains 17 points, 15 of
-// the first 70 gain one or more and 3 lose.
-static float sustainLevel (int knob, bool plain) { return std::pow ((float) knob / 127.0f, plain ? 1.06f : 1.15f); }
+// Sustain counts from 128, so at 127 it settles 0.8% under the peak: Envelope 3 on the pitch at five
+// amounts ends 0.80 to 0.87% short of the same amount of DC, and the amp envelope's sustain at 32, 64
+// and 96 gives the levels the VCA has at 0.249, 0.495 and 0.741.
+static float sustainLevel (int knob) { return (float) knob / 128.0f; }
 
-float Rev2Engine::EnvState::advance (const Env& e, float dt, bool repeat, float timeScale, bool plain)
+float Rev2Engine::EnvState::advance (const Env& e, float dt, bool repeat)
 {
+    auto glide = [&] (float target, float tau) { level += (target - level) * (1.0f - std::exp (-dt / tau)); };
     switch (stage)
     {
         case delay:
             time += dt;
-            // The filter envelope's delay keeps the same 1.09 stretch as its times. Tried without
-            // it on 22 Dec (BoiteMusique's amp delay is the only one measured directly): Tim's
-            // first Sitcom Piano passage got 1 dB rms worse from 3.2 kHz up, through the pad
-            // layer's Delay 27, so the stretch stays until that delay is measured on its own.
-            if (e.delay == 0 || time >= delayTime ((float) e.delay) * timeScale)
+            if (e.delay == 0 || time >= delayTime ((float) e.delay))
                 stage = attack;
             break;
         case attack:
-        {
-            const float tau = knobTable (envTau, modKnob (e.attack, knobAdd[0])) * attackTauScale * timeScale;
-            level += (1.0f + envOvershoot - level) * (1.0f - std::exp (-dt / tau));
-            if (level >= 1.0f) { level = 1.0f; stage = decay; }
+            glide (1.0f, envTime (modKnob (e.attack, knobAdd[0])));
+            if (level >= attackDone)
+            {
+                // With the knob at 0 it lands on the full 1: on the ringing filter a decay starts 0.75%
+                // above where a release from sustain 127 does.
+                if (e.attack == 0)
+                    level = 1.0f;
+                stage = decay;
+            }
             break;
-        }
         case decay:
         {
-            const float target = sustainLevel (e.sustain, plain);
-            if (plain)
-            {
-                // the filter envelope and Envelope 3: a plain exponential that never arrives
-                const float tau = knobTable (filterEnvTau, modKnob (e.decay, knobAdd[1]));
-                level += (target - level) * (1.0f - std::exp (-dt / tau));
-                if (repeat && level <= target + 0.003f)
-                    stage = attack;
-                break;
-            }
-            const float tau = knobTable (envTau, modKnob (e.decay, knobAdd[1])) * timeScale;
-            level += (target - envOvershoot - level) * (1.0f - std::exp (-dt / tau));
-            if (level <= target)
-            {
-                level = target;
-                stage = sustain;
-                if (repeat) { stage = attack; }
-            }
+            // never quite arrives: the cutoff goes on gliding towards the knob
+            const float target = sustainLevel (e.sustain);
+            glide (target, envTime (modKnob (e.decay, knobAdd[1])));
+            if (repeat && level <= target + 0.003f)
+                stage = attack;
             break;
         }
-        case sustain:
-            level = sustainLevel (e.sustain, plain);
-            break;
         case release:
-        {
-            if (plain)
-            {
-                const float tau = knobTable (filterEnvTau, modKnob (e.release, knobAdd[2])) * releaseTauScale;
-                level -= level * (1.0f - std::exp (-dt / tau));
-                if (level <= 1.0e-5f) { level = 0.0f; stage = off; }
-                break;
-            }
-            const float tau = knobTable (envTau, modKnob (e.release, knobAdd[2])) * releaseTauScale * timeScale;
-            level += (-envOvershoot - level) * (1.0f - std::exp (-dt / tau));
-            if (level <= 0.0f) { level = 0.0f; stage = off; }
+            glide (0.0f, envTime (modKnob (e.release, knobAdd[2])) * releaseTauScale);
+            if (level <= 1.0e-5f) { level = 0.0f; stage = off; }
             break;
-        }
         case off:
             break;
     }
@@ -765,10 +763,35 @@ void Rev2Engine::startDrones()
         v.offsetCold = true;
         for (int o = 0; o < 2; ++o)
         {
-            v.phase[o] = random.nextFloat();
+            v.phase[o] = v.draw.nextFloat();
             v.inc[o] = 0.0f;
         }
     }
+}
+
+// Mixes a seed and a count into a seed that shares nothing with its neighbours (splitmix64).
+static juce::int64 mixSeed (juce::int64 seed, juce::int64 count)
+{
+    auto x = (juce::uint64) seed + 0x9e3779b97f4a7c15ULL * (juce::uint64) (count + 1);
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+    return (juce::int64) (x ^ (x >> 31));
+}
+
+void Rev2Engine::seedRandom (juce::int64 seed, bool scatterLfos)
+{
+    random.setSeed (seed);
+    drawSeed = seed;
+    drawClock = clock;
+    for (int i = 0; i < maxVoices; ++i)
+        voices[i].draw.setSeed (mixSeed (seed, -2 - i));
+    if (scatterLfos)                                       // else they run on, as they do on the Rev2
+        for (int i = 0; i < 4; ++i)
+        {
+            const float where = random.nextFloat();
+            for (auto& v : voices)
+                v.lfoPhase[i] = where;
+        }
 }
 
 void Rev2Engine::restartEffectLfos (float holdSeconds)
@@ -795,6 +818,7 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
         v.idleNote = v.note;
     v.layer = layer;  v.note = note;  v.velocity = velocity;  v.detuneCents = detune;  v.index = index;
     v.age = ++clock;
+    v.draw.setSeed (mixSeed (drawSeed, (juce::int64) (clock - drawClock)));
     newestAge[layer] = v.age;
     // The two A (Auto) glide modes slide only when the key is played while another is held: in the bank
     // run Bock Box! and Rez Bass jump straight to every detached note and slide through the chord.
@@ -832,8 +856,8 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
         // Each voice has been wandering since the synth was switched on.
         for (int o = 0; o < 2; ++o)
         {
-            v.driftTarget[o] = (random.nextFloat() * 2.0f - 1.0f) * 2.2f;
-            v.driftMid[o] = v.drift[o] = (random.nextFloat() * 2.0f - 1.0f) * 1.6f;
+            v.driftTarget[o] = (v.draw.nextFloat() * 2.0f - 1.0f) * 2.2f;
+            v.driftMid[o] = v.drift[o] = (v.draw.nextFloat() * 2.0f - 1.0f) * 1.6f;
         }
         v.driftStarted = true;
     }
@@ -853,12 +877,12 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
         const float idle = (float) ((double) (sampleTime - v.silentSince) / sr);
         for (auto* e : { &v.fenv, &v.env3 })
             if (e->stage == EnvState::release)
-                e->advance (e == &v.fenv ? l.fenv : l.env3, idle, false, filterEnvTimeScale, true);
+                e->advance (e == &v.fenv ? l.fenv : l.env3, idle, false);
             else
                 e->level = 0.0f;
         for (int o = 0; o < 2; ++o)
         {
-            v.phase[o] = random.nextFloat();
+            v.phase[o] = v.draw.nextFloat();
             v.inc[o] = 0.0f;
         }
     }
@@ -1530,7 +1554,7 @@ void Rev2Engine::runLfos (Voice& v, float dt)
         if (v.lfoPhase[i] >= 1.0f)
         {
             v.lfoPhase[i] -= std::floor (v.lfoPhase[i]);
-            v.lfoHold[i] = (v.active ? random : idleRandom).nextFloat() * 2.0f - 1.0f;
+            v.lfoHold[i] = v.draw.nextFloat() * 2.0f - 1.0f;
         }
         const float p = v.lfoPhase[i];
         switch (lfo.shape)
@@ -1557,11 +1581,15 @@ void Rev2Engine::updateVoice (Voice& v)
     const auto& l = layers[v.layer];
     const float dt = (float) tick / (float) sr;
 
-    const float fenv = v.fenv.advance (l.fenv, dt, false, filterEnvTimeScale, true);
+    const float fenv = v.fenv.advance (l.fenv, dt, false);
     const float aenv = v.aenv.advance (l.aenv, dt, false);
-    // Envelope 3 comes from the same generator as the filter envelope, so it gets the same
-    // decay law (not measured on its own; BoiteMusique's attack click fits better with it).
-    const float env3 = v.env3.advance (l.env3, dt, l.env3Repeat, filterEnvTimeScale, true);
+    const float env3 = v.env3.advance (l.env3, dt, l.env3Repeat);
+    // Released and under the VCA's threshold, by 10 dB or more below the hiss: the voice is done.
+    if (v.aenv.stage == EnvState::release && aenv < 0.006f)
+    {
+        v.aenv.level = 0.0f;
+        v.aenv.stage = EnvState::off;
+    }
     if (v.aenv.stage == EnvState::off && ! (l.drones && v.played))
     {
         v.gainTarget = 0.0f;
@@ -1620,7 +1648,7 @@ void Rev2Engine::updateVoice (Voice& v)
             case 7:  sum.pw[0] += x * shapeRange; break;
             case 8:  sum.pw[1] += x * shapeRange; break;
             case 9:  sum.pw[0] += x * shapeRange; sum.pw[1] += x * shapeRange; break;
-            case 10: sum.cutoff += x * 163.0f; break;   // measured: same reach as the filter envelope
+            case 10: sum.cutoff += x * cutoffReach; break;   // measured: same reach as the filter envelope
             case 11: sum.reso += x; break;
             case 12: sum.audioMod += x; break;
             case 13: sum.vca += x; break;
@@ -1703,7 +1731,7 @@ void Rev2Engine::updateVoice (Voice& v)
             // of the cutoff's full reach above the knob on notes 48, 55, 60 and 64, and note / 127
             // is 0.378, 0.433, 0.472 and 0.504. (It was taken to be centred on middle C before.)
             case 19: return (float) v.note / 127.0f;
-            case 20: return random.nextFloat() * 2.0f - 1.0f;
+            case 20: return v.draw.nextFloat() * 2.0f - 1.0f;
             case 21: return 1.0f;
             default: return 0.0f;
         }
@@ -1744,7 +1772,7 @@ void Rev2Engine::updateVoice (Voice& v)
             const float cs = src == 0 ? 0.7f : 0.15f;
             if (m.dest == 1 || m.dest == 3) v.fmDepth[src * 3 + 0] += x * 63.5f * ps;
             if (m.dest == 2 || m.dest == 3) v.fmDepth[src * 3 + 1] += x * 63.5f * ps;
-            if (m.dest == 10)               v.fmDepth[src * 3 + 2] += x * 163.0f * cs;
+            if (m.dest == 10)               v.fmDepth[src * 3 + 2] += x * cutoffReach * cs;
         }
     }
     for (const auto* m : { &l.wheel, &l.pressure, &l.velocity })
@@ -1834,8 +1862,8 @@ void Rev2Engine::updateVoice (Voice& v)
     {
         // Slow wander, smoothed twice so it turns round gently; in units of the spread.
         const float dw = dt * knobTable (slopSpeed, (float) l.slop);
-        if (random.nextFloat() < dw / 20.0f)
-            v.driftTarget[o] = (random.nextFloat() * 2.0f - 1.0f) * 2.2f;
+        if (v.draw.nextFloat() < dw / 20.0f)
+            v.driftTarget[o] = (v.draw.nextFloat() * 2.0f - 1.0f) * 2.2f;
         v.driftMid[o] += (v.driftTarget[o] - v.driftMid[o]) * dw / 3.5f;
         v.drift[o] += (v.driftMid[o] - v.drift[o]) * dw / 3.5f;
         const float driftCents = v.drift[o] * knobTable (slopCents, (float) l.slop);
@@ -1853,14 +1881,14 @@ void Rev2Engine::updateVoice (Voice& v)
         const float lastInc = v.inc[o];
         v.inc[o] = juce::jlimit (0.000005f, 0.45f, semitonesToHz (juce::jlimit (0.0f, 120.0f, semis)) / (float) osr);
         // The ramp's size at this pitch, and with it the folded waves' average (see oscillator).
-        // The Rev2 only keeps the ramp up to size over the first 38 semitones or so a modulation pushes
+        // The Rev2 only keeps the ramp up to size over the first 41 semitones or so a modulation pushes
         // the pitch up: past that the ramp shrinks as the pitch rises, and once it is under half
         // size the triangle never folds and comes out as a small sawtooth. Measured from C3
         // (CALIBRATE, DC and envelope 3 to pitch): a normal triangle 32 semitones up at 830 Hz,
         // a sawtooth 2 dB down at 48 semitones (2.1 kHz) and 12 dB down at 63 (5.1 kHz), where
         // the same pitches reached by the Frequency knob or the keys keep their triangle.
         const float size = coreSize (v.inc[o] * (float) osr);
-        v.core[o] = size * (sum.osc[o] > 38.0f ? std::exp2 ((38.0f - sum.osc[o]) / 12.0f) : 1.0f);
+        v.core[o] = size * (sum.osc[o] > 41.2f ? std::exp2 ((41.2f - sum.osc[o]) / 10.0f) : 1.0f);
         v.oscMean[o] = waveMean (l.oscShape[o], v.core[o]);
         if (lastInc > 0.0f)
             v.phase[o] *= v.inc[o] / lastInc;              // the timer's count stands, its target moves (see renderVoice)
@@ -1996,20 +2024,19 @@ void Rev2Engine::updateVoice (Voice& v)
         // Amount 0): velocity 50 lifts the cutoff 2.2 to 2.7 semitones and 110 lifts it 3.3,
         // where the square law used until v0.6.17 gave 0.3 to 1.0 and 1.9 to 2.7. (The first
         // CALIBRATE reading that suggested a square law was beyond what that test could measure.)
-        // Its reach is 0.965 of the knob's: with the filter ringing (plain patch, 22 Dec round 6)
-        // the Rev2's pitch sits 0.3 to 1.3 semitones under a full-reach line at Env Velocity 36
-        // and up to 3.7 at 127.
-        const float velCurve = v.velocity * 0.965f;
+        // Its reach is 0.985 of the knob's: with the filter ringing (plain patch, 22 Dec round 6)
+        // that keeps within 0.4 semitones of the Rev2 at 13 velocities, Env Velocity 36 and 127.
+        const float velCurve = v.velocity * 0.985f;
         // Amount and velocity add up past full: of the 12 factory patches that go there, Bass, Simple Brass,
         // SynBass and Make Noise Perc gain 6 to 10 points without a stop at 1 (Surgical loses 3).
         const float envAmt = juce::jlimit (-2.0f, 2.0f, (float) l.fenv.amount / 127.0f + sum.fenvAmt
                                                          + (float) l.fenv.velocity / 127.0f * velCurve);
         // Measured on Tim's Rev2 from the self-oscillating filter (CALIBRATE, December 2026):
         // cutoff moves in semitones and 84 is middle C (262 Hz); a key amount of 64 tracks the
-        // keyboard 1:1, counted from MIDI note 0; the envelope at full amount moves it 163
+        // keyboard 1:1, counted from MIDI note 0; the envelope at full amount moves it 159.7
         // semitones. How far it strays from that scale is cutoffTuning.
         float semis = (float) l.cutoff + v.pitch * (float) l.keyAmt / 64.0f
-                    + fenv * envAmt * 163.0f + sum.cutoff;
+                    + fenv * envAmt * cutoffReach + sum.cutoff;
         const float reso = juce::jlimit (0.0f, 1.0f, (float) l.reso / 127.0f + sum.reso);
         v.k = resoGain (reso * 127.0f, l.fourPole);
         semis += cutoffTuning (semis, v.k, l.fourPole);
@@ -2030,19 +2057,18 @@ void Rev2Engine::updateVoice (Voice& v)
                                                         + (float) l.aenv.velocity / 127.0f * v.velocity);
         // The VCA's control is a sum: the envelope, VCA Level and any modulation, with the
         // envelope at full amount, or VCA Level at full, opening it all the way (1), and nothing
-        // opening it further. The gain is that sum to the power 1.15.
+        // opening it further. vcaGain turns that sum into the gain.
         // Measured note by note in the drone (CALIBRATE, 23 Dec): a voice held open by VCA Level
         // at 127, or by 30 plus DC at 96 or more, is as loud as one with its envelope at full
         // (-25.2 against -24.9 dB); DC at 32 and 64 on top of 30 are 7.3 and 3.1 dB under that,
         // the sum below with 1.04 for a full amount; and a square LFO at 127 on a VCA Level of 64
         // swings from that level to full. (Until v0.6.34 VCA Level and modulation went 9.4 dB
         // higher: that was the eight droning voices adding up, taken for one.)
-        const float env = std::pow (aenv * std::pow (envAmt, 1.15f), 1.0f / 1.15f);
         // Downwards the reach is the same within a few percent: eleven factory patches send Note
         // Number to VCA Level at -54 to -83 with the level coming from the envelope alone, and
         // score 2 points better on average with 0.92 to 1.04 than with 1.15 or 0.8.
-        const float open = juce::jlimit (0.0f, 1.0f, env + (float) l.vcaLevel / 127.0f + sum.vca * (sum.vca > 0.0f ? 1.04f : 1.0f));
-        const float level = std::pow (open, 1.15f);
+        const float open = juce::jlimit (0.0f, 1.0f, aenv * envAmt + (float) l.vcaLevel / 127.0f + sum.vca * (sum.vca > 0.0f ? 1.04f : 1.0f));
+        const float level = vcaGain (open);
         // Volume, measured at 0, 32, 64, 96 and 127: silent, -22.6, -12.6, -3.2 and 0 dB.
         static constexpr float volumeGain[] = { 0.0f, 0.074f, 0.234f, 0.692f, 1.0f };
         const float vpos = juce::jlimit (0.0f, 3.999f, (float) l.volume / 127.0f * 4.0f);
@@ -2095,7 +2121,7 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
             v.auDc += auDcCoeff * (heard - v.auDc);
             if ((v.nzCount -= 2300.0f / (float) osr) <= 0.0f)
             {
-                v.nzHeld = random.nextFloat() * 2.0f - 1.0f;
+                v.nzHeld = v.draw.nextFloat() * 2.0f - 1.0f;
                 v.auHeld = juce::jlimit (-1.5f, 1.5f, v.auDc - heard);
                 v.nzCount += 1.0f;
                 const float* d = v.fmDepth;
@@ -2157,31 +2183,31 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
             v.ramp[0] = past;
         }
 
-        // The amp's flutter. On the Rev2 every voice's level shivers by about half a percent:
-        // a slow part (most of it under 30 Hz) and a hiss part reaching to about 1 kHz. It puts
-        // a skirt of noise round every partial that rises and dies with the note, at any
-        // velocity: 80 to 85 dB a hertz under the note out to 600 Hz either side, falling to
-        // 100 dB under at 1.8 kHz. Measured on Sitcom Piano's main layer (4 s notes at four
-        // pitches, and through the release of short notes) and on the plain test patch, where
-        // the same flutter explains most of the haze under a saw, triangle and pulse. It is
-        // after the filter: the filter does not shape it, and it is there with Audio Mod off.
+        // The amp's flutter. On the Rev2 every voice's level shivers by about a tenth of a percent: a slow
+        // part (most of it under 30 Hz) and a hiss part reaching to about 1 kHz. It puts a skirt of
+        // noise round every partial that rises and dies with the note: 88 dB a hertz under the note
+        // 100 Hz to either side, 94 at 350, 98 at 700 and 104 at 1.4 kHz. Measured on every held
+        // note of nine recordings (level from one 15 ms to the next, and noise between the partials):
+        // it is the same at any level, pitch, cutoff and velocity. Only the first four minutes of the
+        // first CALIBRATE run have three times as much, and until v0.6.36 it was fitted to those and
+        // to Sitcom Piano, whose haze is mostly its Noise knob moving the pitch and the filter.
         // The slow part is stepped 2,000 times a second, as the Rev2's control voltages are.
         if (--v.hissCount <= 0)
         {
             v.hissCount = hissPeriod;
-            v.gainSlow += 0.046f * (0.034f * (random.nextFloat() + random.nextFloat() + random.nextFloat() - 1.5f) * 2.0f - v.gainSlow);
+            v.gainSlow += 0.046f * (0.0085f * (v.draw.nextFloat() + v.draw.nextFloat() + v.draw.nextFloat() - 1.5f) * 2.0f - v.gainSlow);
         }
-        v.gainFast[0] += gainFastCoeff * (gainFastScale * (random.nextFloat() * 2.0f - 1.0f) - v.gainFast[0]);
+        v.gainFast[0] += gainFastCoeff * (gainFastScale * (v.draw.nextFloat() * 2.0f - 1.0f) - v.gainFast[0]);
         v.gainFast[1] += gainFastCoeff * (v.gainFast[0] - v.gainFast[1]);
         for (int o = 0; o < 2; ++o)
             if (l.oscShape[o] != 0)
-                v.hissFast[o] += hissFastCoeff * (hissFastScale * (random.nextFloat() * 2.0f - 1.0f) - v.hissFast[o]);
+                v.hissFast[o] += hissFastCoeff * (hissFastScale * (v.draw.nextFloat() * 2.0f - 1.0f) - v.hissFast[o]);
         const float o1 = oscillator (l.oscShape[0], v.phase[0], inc0, v.pw[0], v.core[0], v.oscMean[0], v.hissFast[0], v.ramp[0], v.top[0]);
         const float o2 = oscillator (l.oscShape[1], v.phase[1], inc1, v.pw[1], v.core[1], v.oscMean[1], v.hissFast[1], v.ramp[1], v.top[1]);
         const float sub = v.subLevel > 0.0f ? (v.subHigh ? 1.0f : -1.0f) * v.subLevel : 0.0f;
         // white noise at the raised rate: most of its power lands above the host's band, so it
         // is louder here to keep the audible level the same at every rate
-        const float noise = v.noiseLevel > 0.0f ? (random.nextFloat() * 2.0f - 1.0f) * v.noiseLevel * noiseScale : 0.0f;
+        const float noise = v.noiseLevel > 0.0f ? (v.draw.nextFloat() * 2.0f - 1.0f) * v.noiseLevel * noiseScale : 0.0f;
         v.offset += offsetStep;
         const float in = (o1 * v.mixA + o2 * v.mixB + v.offset + sub + noise) * 0.35f;
 

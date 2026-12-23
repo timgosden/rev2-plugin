@@ -27,7 +27,9 @@ public:
     // The Rev2's own idle noise under the sound: 1 = as measured on Tim's unit, 0 = none.
     void setNoiseFloor (float gain) { noiseFloorGain = juce::jmax (0.0f, gain); }
     int soundingNote (int layer) const;                              // tests: the key a layer's first held voice is on, or -1
-    void seedRandom (juce::int64 seed) { random.setSeed (seed); }   // tests: the same draws for a patch whatever was played before it
+    // Tests: the same draws for a patch whatever was played before it, and with scatterLfos the same
+    // places in the LFOs' cycles too.
+    void seedRandom (juce::int64 seed, bool scatterLfos = false);
     void setSplitAtKey (bool atKey) { splitAtKey = atKey; }   // false: a split patch plays layer A on every note (scoring only)
     void reset();
     void setIdleNotes (const std::vector<int>& notes);   // tests: the notes the Rev2's voices last played, first voice first; they drone as idle voices do
@@ -91,13 +93,13 @@ private:
 
     struct EnvState
     {
-        enum Stage { off, delay, attack, decay, sustain, release };
+        enum Stage { off, delay, attack, decay, release };
         Stage stage = off;
         float level = 0.0f, time = 0.0f;
         float knobAdd[3] = {};                 // modulation of attack, decay and release, in knob steps
         void noteOn()  { stage = delay; time = 0.0f; }
         void noteOff() { if (stage != off) stage = release; }
-        float advance (const Env&, float dt, bool repeat, float timeScale = 1.0f, bool plain = false);
+        float advance (const Env&, float dt, bool repeat);
     };
 
     struct Voice
@@ -112,6 +114,7 @@ private:
         float velocity = 1.0f, detuneCents = 0.0f, pan = 0.0f;   // pan: dB, right over left, at full Pan Spread
         float seq[4] = {};                     // gated sequencer values this voice took at its key press (Key Step)
         juce::uint32 age = 0;
+        juce::Random draw;                     // its own chance: phases, slop, noise. Kept apart per voice and note, so one voice ending early never changes another
         float pitch = 60.0f, glideFrom = 60.0f;        // in semitones
         float oscPitch[2] = { 60.0f, 60.0f }, oscFrom[2] = { 60.0f, 60.0f };   // each oscillator glides by itself
         // Each oscillator is a timer and a ramp (see renderVoice): how far the timer has counted
@@ -218,7 +221,8 @@ private:
     void monoMove (int layer, int note);
     int layerRobin[2] = { 0, 0 };
     juce::Random random;
-    juce::Random idleRandom;                       // the LFOs of idle voices, kept apart so they do not shift the notes' own draws
+    juce::int64 drawSeed = 0;                      // each note's own draws start from this and its number (see Voice::draw)
+    juce::uint32 drawClock = 0;
     std::vector<int> offsets;
     Player players[2];
     bool seqPlaying = false;
