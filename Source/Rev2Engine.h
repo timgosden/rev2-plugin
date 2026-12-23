@@ -145,6 +145,7 @@ private:
         int hissCount = 0;
         float g = 0.1f, gTarget = 0.1f, k = 0.0f, audioMod = 0.0f, audioModDepth = 0.0f, s[4] = {};
         float gain = 0.0f, gainTarget = 0.0f, panL = 0.7f, panR = 0.7f;
+        float volumeGain = 1.0f; int volumeSeen = -1;
         EnvState fenv, aenv, env3;
         float lfoPhase[4] = {}, lfoValue[4] = {}, lfoHold[4] = {};
         float lfoFreqMul[4] = { 1, 1, 1, 1 }, lfoAmtAdd[4] = {}, slotAmtAdd[8] = {};

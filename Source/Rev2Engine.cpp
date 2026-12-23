@@ -29,16 +29,21 @@ namespace
     // taken for a 2% undershoot in the amp envelope and shorter times.) Time constants in seconds:
     constexpr float envTau[] = { 0.00045f, 0.00775f, 0.031f, 0.0593f, 0.1351f, 0.219f, 0.425f, 1.434f, 5.386f };
     constexpr float releaseTauScale = 2.0f, attackDone = 0.99f;
-    // Envelope times between the measured settings. From 16 to 32 the Rev2 is slower than a curve in
-    // equal ratios: 10.1 ms at 20 (the curve gives 8.2) and 20.3 ms at 28 (18.1), read off the dry notes
-    // of CALIBRATE's delay and reverb tests, which is two thirds of the way to a straight line. The same
-    // goes from 48 to 64 (111 to 114 ms at 59, off the ringing filter; the curve gives 104). The
-    // 300-patch play-through gains from both, and from no other stretch.
+    // Envelope times between the measured settings. A curve in equal ratios is not quite it: from 16 to
+    // 32 the Rev2 is slower (10.1 ms at 20 where the curve gives 8.2, 20.3 ms at 28 for 18.1, read off the
+    // dry notes of CALIBRATE's delay and reverb tests), from 48 to 64 too (111 to 114 ms at 59, off the
+    // ringing filter; the curve gives 104), and from 64 to 112 a little faster (all envelopes of the
+    // 300-patch play-through fitted together, chance taken out: 4% at 88, 2 to 3% at 104).
     inline float envTime (float v)
     {
+        static constexpr float straighter[] = { 0.0f, 0.65f, 0.0f, 0.65f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+        static constexpr float faster[]     = { 0.0f, 0.0f, 0.012f, 0.0f, 0.015f, 0.04f, 0.025f, 0.0f, 0.0f };
         const float curve = knobTable (envTau, v);
-        const int i = v > 16.0f && v < 32.0f ? 1 : v > 48.0f && v < 64.0f ? 3 : 0;
-        return i == 0 ? curve : curve + 0.65f * (envTau[i] + (envTau[i + 1] - envTau[i]) * (v - 16.0f * (float) i) / 16.0f - curve);
+        const int i = juce::jlimit (0, 7, (int) (v / 16.0f));
+        const float t = (v - 16.0f * (float) i) / 16.0f;
+        if (straighter[i] > 0.0f)
+            return curve + straighter[i] * (envTau[i] + (envTau[i + 1] - envTau[i]) * t - curve);
+        return curve * (1.0f - 4.0f * faster[i] * t * (1.0f - t));
     }
     // The Sub Octave knob, measured at 32, 64, 96 and 127 on the plain test patch (dB under full:
     // 14.4, 6.9, 2.6) and at 8, 11 and 18 on factory patches (43, 32.6, 22.2; Racer, Nova Pad and
@@ -188,7 +193,8 @@ namespace
         // has the resonance off up to 0.3 V. The CALIBRATE recordings start at 32, so this is read off the
         // 300-patch play-through: patches with the knob at 8 to 24 each fit best about five steps down
         // (45 patches gain a point or more, 10 lose, and the recordings from 32 up are matched as before).
-        knob = juce::jmax (0.0f, knob - 5.0f * juce::jlimit (0.0f, 1.0f, (45.0f - knob) / 21.0f));
+        // Under 20 it is a little later still, about 1.7 steps at 10 (all patches and knobs fitted together).
+        knob = juce::jmax (0.0f, knob - 5.0f * juce::jlimit (0.0f, 1.0f, (45.0f - knob) / 21.0f) - 1.7f * juce::jlimit (0.0f, 1.0f, (20.0f - knob) / 10.0f));
         const float u = 0.059f * knob / 6.159f;
         return (fourPole ? 1.0f : 0.867f) * 6.159f * u / std::cbrt (1.0f + u * u * u);
     }
@@ -2076,13 +2082,12 @@ void Rev2Engine::updateVoice (Voice& v)
     {
         const float n = juce::jlimit (0.0f, 1.0f, (float) l.noise / 127.0f + sum.noise) * 127.0f;
         // The Noise knob, measured at 32, 64, 96 and 127 on the plain test patch and at 24
-        // against 127 on Sitcom Piano (dB under full: 42, 26.5, 3.7, 0.5): the level climbs as
-        // a power of the knob from about 18 and flattens out above 64. The curve used until
-        // v0.6.17 had only the four upper points and put 24 ten dB too loud.
+        // against 127 on Sitcom Piano (dB under full: 42, 26.7, 3.9, 0.5): the level climbs as
+        // a power of the knob from about 13 and flattens out slowly above 64.
         const auto law = [] (float x)
         {
-            const float u = 0.767f * (x > 19.0f ? std::pow ((x - 18.0f) / 46.0f, 2.17f) : 2.5e-4f * x / 19.0f);
-            return 0.86f * u / std::sqrt (std::sqrt (1.0f + u * u * u * u));
+            const float u = juce::jmax (1.9e-4f * juce::jmin (1.0f, x / 19.0f), 0.8152f * std::pow (juce::jmax (0.0f, x - 12.82f) / 46.0f, 3.288f));
+            return 0.9554f * u / std::pow (1.0f + std::pow (u, 1.2826f), 1.0f / 1.2826f);
         };
         v.noiseLevel = n <= 0.0f ? 0.0f : 1.17f * law (n);
     }
@@ -2139,11 +2144,20 @@ void Rev2Engine::updateVoice (Voice& v)
         // score 2 points better on average with 0.92 to 1.04 than with 1.15 or 0.8.
         const float open = juce::jlimit (0.0f, 1.0f, aenv * envAmt + (float) l.vcaLevel / 127.0f + sum.vca * (sum.vca > 0.0f ? 1.04f : 1.0f));
         const float level = vcaGain (open);
-        // Volume, measured at 0, 32, 64, 96 and 127: silent, -22.6, -12.6, -3.2 and 0 dB.
-        static constexpr float volumeGain[] = { 0.0f, 0.074f, 0.234f, 0.692f, 1.0f };
-        const float vpos = juce::jlimit (0.0f, 3.999f, (float) l.volume / 127.0f * 4.0f);
-        const int vi = (int) vpos;
-        v.gainTarget = v.hush ? 0.0f : level * (volumeGain[vi] + (vpos - (float) vi) * (volumeGain[vi + 1] - volumeGain[vi]));
+        // Volume, measured at 0, 32, 64, 96 and 127: silent, -22.6, -12.6, -3.2 and 0 dB. In between
+        // it runs in decibels: the factory patches set to 64 to 94 are 1.4 dB under a line in gain.
+        static constexpr float volumeDb[] = { -27.6f, -22.6f, -12.6f, -3.2f, 0.0f };
+        static constexpr float volumeAt[] = { 16.0f, 32.0f, 64.0f, 96.0f, 127.0f };
+        if (l.volume != v.volumeSeen)
+        {
+            v.volumeSeen = l.volume;
+            const float at = (float) l.volume;
+            int vi = 0;
+            while (vi < 3 && at > volumeAt[vi + 1]) ++vi;
+            const float db = volumeDb[vi] + (at - volumeAt[vi]) / (volumeAt[vi + 1] - volumeAt[vi]) * (volumeDb[vi + 1] - volumeDb[vi]);
+            v.volumeGain = at < 16.0f ? at / 16.0f * 0.0417f : juce::Decibels::decibelsToGain (db);
+        }
+        v.gainTarget = v.hush ? 0.0f : level * v.volumeGain;
 
         // Pan Mod Mode, from the guide: Alternate sends pan modulation to the spread (each voice moves
         // further from or nearer to the centre); Fixed pans the whole program.
