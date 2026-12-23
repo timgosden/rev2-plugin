@@ -232,11 +232,13 @@ namespace
     // The saw's top just reaches that peak, and folds over it between the Cs, where the ramp is
     // taller: at F sharp its 6th to 9th harmonics are 0.8 to 1.3 dB down for it (saws at C1 to
     // C5, F sharp 2 and 3, A3 and every second note from C5 up, December 2026: 0.03 dB left over).
-    struct ChipWave { float ratio, gain, base, height, corner, fall, bend, limit; };
-    constexpr ChipWave chipWaves[] = { {}, { 0.5034f, 0.9889f, -0.8493f, 1.3192f, 0.0059f, 1.6434f, 0.0927f, 0.0381f },     // saw
-                                           { 0.7526f, 1.0328f, -1.2372f, 1.3960f, 0.0098f, 1.9225f, 0.0463f, 0.0335f },     // saw + triangle
-                                           { 1.0f,    1.0f,    -1.0f,    1.3688f, 0.0098f, 1.9225f, 0.055f,  0.0421f } };   // triangle
-    constexpr float pulseHeight = 1.351f;                  // the pulse on its own
+    // `out` is the wave's level at the end. The four waves are balanced on held notes from both days
+    // of recordings (21 and 22 December): within 0.1 dB of each other.
+    struct ChipWave { float ratio, gain, base, height, corner, fall, bend, limit, out; };
+    constexpr ChipWave chipWaves[] = { {}, { 0.5034f, 0.9889f, -0.8493f, 1.3192f, 0.0059f, 1.6434f, 0.0927f, 0.0381f, 1.0108f },     // saw
+                                           { 0.7526f, 1.0328f, -1.2372f, 1.3960f, 0.0098f, 1.9225f, 0.0463f, 0.0335f, 1.0180f },     // saw + triangle
+                                           { 1.0f,    1.0f,    -1.0f,    1.3487f, 0.0098f, 1.9225f, 0.0574f, 0.0319f, 1.0283f } };   // triangle
+    constexpr float pulseHeight = 1.385f;                  // the pulse on its own
 
     // The shaper: the ramp's level in (the triangle's ramp runs from 0 to about 1), the wave out.
     // The corners: sharp where it leaves the floor (0.026), a little round at the peak (0.500), and
@@ -255,10 +257,10 @@ namespace
     inline float rampLift (int shape, float hz) { return shape == 1 ? 0.0328f * 65.4f / juce::jmax (32.7f, hz) : 0.0f; }
     // The output stage: `bend` is its lean to one side, `limit` how it flattens towards both ends. Refit
     // on 23 December to the saw and Saw + Tri on C1 to C5 at five Shape Mod settings each, levels
-    // included (0.1 and 0.2 dB left over in 25 recordings apiece; with one bend for both, the waves
-    // with Shape Mod near the top were 1 dB too quiet). The triangle's second harmonic is 27 to
+    // included (0.1 and 0.2 dB left over in 25 recordings apiece; with one bend for all, the waves
+    // with Shape Mod near the top were 1 dB too quiet), and then to the triangle (0.2 dB). The triangle's second harmonic is 27 to
     // 29 dB down in six recordings, two days apart.
-    inline float chipStage (const ChipWave& w, float y) { return 1.0283f * (y + w.bend * y * y - w.limit * y * y * y); }
+    inline float chipStage (const ChipWave& w, float y) { return w.out * (y + w.bend * y * y - w.limit * y * y * y); }
 
     // What each wave and its added pulse carry over a stretch of the ramp, from 0 to x: the area
     // under the wave, and under the pulse on top of it. The averages come from these.
@@ -312,10 +314,10 @@ namespace
     // level every 5 knob steps (triangle and Saw + Tri: 15 settings, saw and pulse: 5). The dip
     // at 50 on the triangle and Saw + Tri is there in both runs, a day's use apart. On the saw
     // the level sinks towards the low notes (at Shape Mod 50: 0.048 at 33 Hz, 0.030 at 65, 0.019
-    // at 131 and 0.010 at 523), and on Saw + Tri by a third as much. The pulse alone also widens with pitch by a fixed time at the
-    // low settings (8 us at 0, which keeps the thinnest pulse from closing), and at the top end
-    // it leaves a gap of 1% and 15 us. On the other waves the pulse is off at Shape Mod 0 and never
-    // closes above that either (Termina, a triangle at Shape Mod 1: its whole top end is that pulse).
+    // at 131 and 0.010 at 523), and on Saw + Tri by a third as much. The pulse alone also widens
+    // with pitch by a fixed time at the low settings (about 10 us). On the other waves the pulse is
+    // off at Shape Mod 0 and never closes above that either (Termina, a triangle at Shape Mod 1:
+    // its whole top end is that pulse).
     inline float chipPulseWidth (int shape, float knob, float core, float hz)
     {
         if (shape < 1 || shape > 4 || (shape != 4 && knob <= 0.004f))
@@ -323,8 +325,8 @@ namespace
         static const float level[4][21] = {
             { -0.0084f, 0.0407f, 0.0897f, 0.1388f, 0.1878f, 0.2369f, 0.2848f, 0.3329f, 0.3808f, 0.4289f, 0.4768f, 0.5292f, 0.5817f, 0.6341f, 0.6866f, 0.7390f, 0.7920f, 0.8450f, 0.8980f, 0.9510f, 0.9934f },
             { -0.0220f, 0.0288f, 0.0800f, 0.1290f, 0.1768f, 0.2367f, 0.2954f, 0.3458f, 0.3962f, 0.4397f, 0.4831f, 0.5402f, 0.5973f, 0.6480f, 0.6987f, 0.7465f, 0.8012f, 0.8577f, 0.9141f, 0.9608f, 1.0043f },
-            { -0.0100f, 0.0382f, 0.0886f, 0.1383f, 0.1891f, 0.2376f, 0.2921f, 0.3450f, 0.3978f, 0.4417f, 0.4856f, 0.5452f, 0.6048f, 0.6567f, 0.7085f, 0.7575f, 0.8133f, 0.8713f, 0.9292f, 0.9830f, 1.0060f },
-            {  0.0040f, 0.0531f, 0.1023f, 0.1514f, 0.2006f, 0.2497f, 0.2995f, 0.3492f, 0.3990f, 0.4487f, 0.4985f, 0.5528f, 0.6071f, 0.6613f, 0.7156f, 0.7699f, 0.8180f, 0.8661f, 0.9143f, 0.9624f, 1.0006f } };
+            { -0.0100f, 0.0382f, 0.0886f, 0.1383f, 0.1891f, 0.2376f, 0.2921f, 0.3450f, 0.3978f, 0.4417f, 0.4828f, 0.5422f, 0.6015f, 0.6531f, 0.7046f, 0.7532f, 0.8093f, 0.8676f, 0.9258f, 0.9800f, 1.0040f },
+            {  0.0029f, 0.0531f, 0.1023f, 0.1514f, 0.2006f, 0.2497f, 0.2995f, 0.3492f, 0.3990f, 0.4487f, 0.4985f, 0.5528f, 0.6071f, 0.6613f, 0.7156f, 0.7699f, 0.8180f, 0.8661f, 0.9143f, 0.9624f, 1.0034f } };
         const float pos = juce::jlimit (0.0f, 1.0f, knob) * 99.0f / 5.0f;
         const int i = juce::jmin (19, (int) pos);
         float at = level[shape - 1][i] + (level[shape - 1][i + 1] - level[shape - 1][i]) * (pos - (float) i) * (i == 19 ? 1.25f : 1.0f);   // the last step is 95 to 99
@@ -334,15 +336,27 @@ namespace
             const float k = juce::jlimit (0.0f, 1.0f, knob), low = std::pow (65.4f / juce::jmax (32.7f, hz), shape == 1 ? 0.9f : 0.75f);
             at -= shape == 1 ? (0.0067f + 0.0317f * k) * low : 0.0116f * juce::jmin (1.0f, 0.28f + 1.44f * k) * low;
         }
+        // On the triangle and the pulse they widen it, near the top of the knob: at 99 the gap left at
+        // the end of the cycle is 0.2 to 0.3% wider with every octave up, and at C1 it is all but shut
+        // (0.13% on the triangle; the pulse falls silent there). Read off both days of recordings. The
+        // gap itself was 0.8% wider on the first day than on the second: this is half way between.
+        if (shape >= 3)
+        {
+            const float k = juce::jlimit (0.0f, 1.0f, knob);
+            at += k * k * k * 0.0023f * std::log2 (130.8f / juce::jmax (16.0f, hz))
+                  + 0.0065f * juce::jlimit (0.0f, 1.0f, 2.0f * k - 0.5f) * juce::jlimit (0.0f, 1.0f, (65.4f - hz) / 32.7f);
+        }
         if (shape == 4)
         {
             // The falling edge comes late by this many microseconds at Shape Mod 0, 25, 50, 75 and 99.
             static const float late[] = { 8.4f, 11.0f, 4.8f, 0.0f, 0.0f, 0.0f };
             const float q = juce::jlimit (0.0f, 1.0f, knob) * 3.96f;
             const int j = (int) q;
-            return juce::jlimit (0.004f, 0.9895f - 15.0e-6f * hz, at / core + 1.0e-6f * hz * (late[j] + (late[j + 1] - late[j]) * (q - (float) j)));
+            // The thinnest pulse: 0.29% of the cycle at C1 and 0.16% more with every octave up.
+            const float thinnest = 0.0029f + 0.0016f * std::log2 (juce::jmax (16.4f, hz) / 32.7f);
+            return juce::jlimit (thinnest, 0.999f, at / core + 1.0e-6f * hz * (late[j] + (late[j + 1] - late[j]) * (q - (float) j)));
         }
-        static const float gap[] = { 0.002f, 0.007f, 0.0085f };
+        static const float gap[] = { 0.002f, 0.007f, 0.001f };
         return juce::jlimit (0.004f, 1.0f - gap[shape - 1], at / core);
     }
 
@@ -919,7 +933,12 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
         // The filter envelope and Envelope 3 go on dying away after the VCA has closed, so a voice
         // that is used again picks them up where they have got to, not at zero (300-patch
         // play-through, 23 Dec: Rezo Concertina, Drank and Melt-Fi gain 6 points each, none lose).
-        const float idle = (float) ((double) (sampleTime - v.silentSince) / sr);
+        // They stop when the amp envelope itself has run out, and hold what they have: with its release
+        // at 8 (Rezo Concertina) the filter of every new note starts as open as the last one left it, at
+        // 12 (Rev2 Horns) nearly so, and at 29 (Melt-Fi) it goes on falling for a second or more. All
+        // three fit an amp envelope that counts as over near a billionth of its height (30 bits).
+        const float runsOn = envTime (modKnob (l.aenv.release, v.aenv.knobAdd[2])) * releaseTauScale * 15.6f;      // from 0.006, where the voice falls silent here
+        const float idle = juce::jmin (runsOn, (float) ((double) (sampleTime - v.silentSince) / sr));
         for (auto* e : { &v.fenv, &v.env3 })
             if (e->stage == EnvState::release)
                 e->advance (e == &v.fenv ? l.fenv : l.env3, idle, false);

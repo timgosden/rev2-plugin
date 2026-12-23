@@ -204,7 +204,7 @@ void Rev2Effects::clearState()
     for (int c = 0; c < 2; ++c)
     {
         loopLp[c].z = loopLp2[c].z = loopHp[c].z = wetLp[c].z = crossLp[c].z = 0.0f;
-        phaserOut[c] = 0.0f;
+        phaserOut[c] = backLow[c] = 0.0f;
         for (auto& s : ap[c]) s = 0.0f;
         for (auto& d : diffuser[c]) d.clear();
         for (auto& h : topHist[c]) h = 0.0f;
@@ -403,8 +403,8 @@ void Rev2Effects::chorusBlock (float* l, float* r, int n)
 void Rev2Effects::phaserBlock (float* l, float* r, int n)
 {
     // Worked out from the noise recordings, slice by slice, with the all-pass corner left free:
-    // High   8 stages, their corners a little apart, 0.83 fed back, swept 150 Hz to 2.4 kHz in a
-    //        straight-line triangle
+    // High   8 stages, their corners a little apart, 0.86 fed back with the lows (under 220 Hz) held
+    //        back, swept 150 Hz to 2.4 kHz in a straight-line triangle
     // Low    6 stages, 0.43 fed back, 232 Hz to 3.9 kHz, the same triangle
     // Mst    6 stages with their corners spread over a ratio of 9, 0.1 fed back; the triangle
     //        is squared and then smoothed (94 ms), so a fast sweep is a small one, as an optical
@@ -415,13 +415,14 @@ void Rev2Effects::phaserBlock (float* l, float* r, int n)
     const float paramCoef = coefFor (0.02, sr), lagCoef = coefFor (0.0938, sr);
     const bool master = type == 7;
     const int stages = type == 5 ? 8 : 6;
-    const float feedback = type == 5 ? 0.835f : type == 6 ? 0.43f : 0.1f;
+    const float feedback = type == 5 ? 0.86f : type == 6 ? 0.43f : 0.1f;
     const float level = type == 5 ? 0.80f : type == 6 ? 0.78f : 0.69f;
     const float step = (float) (sr / 48000.0), lag[2] = { 94.1f * step, (master ? 94.1f : 650.25f) * step };
     static const float spreads[3][8] = { { 0.4025f, 0.5220f, 0.6771f, 0.8781f, 1.1388f, 1.4770f, 1.9155f, 2.4843f },
                                          { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f },
                                          { 0.3329f, 0.5169f, 0.8025f, 1.2461f, 1.9348f, 3.0042f } };
     const float* spread = spreads[type - 5];
+    const float backCoef = lowPassCoef (220.0f, sr);
 
     for (int i = 0; i < n; ++i)
     {
@@ -444,16 +445,27 @@ void Rev2Effects::phaserBlock (float* l, float* r, int n)
             {
                 const float t = std::tan (pi * juce::jmin (0.45f * (float) sr, sweepHz * spread[s]) / (float) sr);
                 apCoef[s] = (t - 1.0f) / (t + 1.0f);
+                // What a stage holds goes in and comes out scaled. Shared out evenly, as on the High one,
+                // a fast sweep carries less of a held note down with it, as measured.
+                const float hold = 1.0f - apCoef[s] * apCoef[s];
+                apIn[s] = type == 5 ? std::sqrt (hold) : hold;
+                apOut[s] = type == 5 ? apIn[s] : 1.0f;
             }
         REV2_FX_FADE_IN
         float* io[2] = { l + i, r + i };
         for (int c = 0; c < 2; ++c)
         {
-            float x = inFade * *io[c] + feedback * phaserOut[c];
+            float back = phaserOut[c];
+            if (type == 5)
+            {
+                backLow[c] += backCoef * (back - backLow[c]);
+                back -= backLow[c];
+            }
+            float x = inFade * *io[c] + feedback * back;
             for (int s = 0; s < stages; ++s)
             {
-                const float y = apCoef[s] * x + ap[c][s];
-                ap[c][s] = x - apCoef[s] * y;
+                const float y = apCoef[s] * x + apOut[s] * ap[c][s];
+                ap[c][s] = apIn[s] * x - apCoef[s] * ap[c][s];
                 x = y;
             }
             phaserOut[c] = x;
@@ -512,15 +524,17 @@ void Rev2Effects::reverbBlock (float* l, float* r, int n)
     if (std::abs (a - reverbTimeSet) > 0.0005f * a)
     {
         for (int i = 0; i < numLines; ++i)
-            fdnGain[i] = std::pow (10.0f, -3.0f * fdnLength[i] / (a / 0.88f * (float) sr));   // 0.88: this network measures that much short
+            fdnGain[i] = std::pow (10.0f, -3.0f * fdnLength[i] / (a / 0.94f * (float) sr));   // 0.94: this network measures that much short
         reverbTimeSet = a;
     }
     // The tail itself loses a little top each time round; the colour knob shapes what comes out.
+    // Measured per octave at five Time settings: 8 kHz dies away 3.3 dB a second faster than the middle,
+    // 14 kHz 6 dB faster, whatever the Time, and the lows last at least as long as the middle.
     const float dampCoef = lowPassCoef (juce::jmin (14000.0f, 0.45f * (float) sr), sr);
     const auto atRate = [this] (float c) { return 1.0f - std::pow (1.0f - c, 48000.0f / (float) sr); };   // a coefficient at the Rev2's 48 kHz
     const float toneCoef = atRate (reverbTopCoef (b)), lowCutCoef = atRate (reverbLowCutCoef (b));
     const float lowCutGain = (1.0f - 0.5f * lowCutCoef) / (1.0f - lowCutCoef);   // measured: the top keeps its level however far the low cut opens
-    const float dcCoef = lowPassCoef (20.0f, sr);
+    const float dcCoef = lowPassCoef (4.0f, sr);
     const int topStep = juce::jlimit (1, 7, juce::roundToInt (sr / 48000.0));
     const int tailDelay = (int) (0.05f * (float) sr);
     const float pre = 0.008f * (float) sr, early = 0.023f * (float) sr, wobble = 5.0f * (float) (sr / 48000.0);
@@ -561,7 +575,7 @@ void Rev2Effects::reverbBlock (float* l, float* r, int n)
             if (i == 6) length += wobble * std::cos (2.0f * pi * reverbPhase);
             heard[i] = fdn[i].read (length - early);     // measured: the first echo is 26.5 ms behind the note
             const float raw = fdn[i].read (length);
-            float o = raw + 0.5f * (fdnDamp[i].lp (raw, dampCoef) - raw);
+            float o = raw + 0.31f * (fdnDamp[i].lp (raw, dampCoef) - raw);
             o -= fdnDc[i].lp (o, dcCoef);
             out[i] = o;
             sum += o;
