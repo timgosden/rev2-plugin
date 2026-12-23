@@ -29,6 +29,7 @@ public:
     void seedRandom (juce::int64 seed) { random.setSeed (seed); }   // tests: the same draws for a patch whatever was played before it
     void setSplitAtKey (bool atKey) { splitAtKey = atKey; }   // false: a split patch plays layer A on every note (scoring only)
     void reset();
+    void setIdleNotes (const std::vector<int>& notes);   // tests: the notes the Rev2's voices last played, first voice first; they drone as idle voices do
     void resetKeepingPitches();   // tests: a reset that leaves each voice's oscillators where its last note put them
     void resetVoiceOrder();   // the next note starts again at the first voice, as after a program load
 
@@ -59,6 +60,7 @@ private:
         Slot mod[8];
         Slot wheel, pressure, velocity;
 
+        bool drones;                          // something other than an envelope can hold the VCA open (see startDrones)
         bool arpOn; int arpMode, arpRange, arpRepeats, clockDiv;
         int seqType, seqMode;                 // type: 0 gated, 1 poly
         int gatedDest[4]; juce::uint8 gated[4][16];
@@ -96,8 +98,8 @@ private:
     struct Voice
     {
         bool active = false, held = false, sustained = false;
+        bool played = false;                   // has sounded since the last reset: it can drone (see startDrones)
         float auHeld = 0.0f, auDc = 0.0f, leak = 0.013f;
-        float auOwn[128] = {};
         bool warm = false;   // its filter holds a live signal (see startVoice)
         bool hush = false;   // silenced while a retriggered unison note waits to start (see voiceOn)
         int layer = 0, note = 60, index = 0, chordOffset = 0;
@@ -105,7 +107,10 @@ private:
         float seq[4] = {};                     // gated sequencer values this voice took at its key press (Key Step)
         juce::uint32 age = 0;
         float pitch = 60.0f, glideFrom = 60.0f;        // in semitones
-        float phase[2] = {};  bool subHigh = false;
+        // Each oscillator is a timer and a ramp (see renderVoice): how far the timer has counted
+        // towards its reset (0 to 1), how high the ramp has climbed, and how high it was at the last reset.
+        float phase[2] = {}, ramp[2] = {}, top[2] = { 1.0f, 1.0f };  bool subHigh = false;
+        float fmMul[2] = { 1.0f, 1.0f }, fmCore[2] = { 1.0f, 1.0f }, cutMul = 1.0f;   // the audio-rate mod sources' pull on pitch, ramp current and cutoff
         float drift[2] = {}, driftMid[2] = {}, driftTarget[2] = {};
         bool driftStarted = false;
         float inc[2] = {}, pw[2] = { 0.5f, 0.5f };
@@ -121,7 +126,7 @@ private:
         float hissFast[2] = { 0.0f, 0.0f };                     // each oscillator's own hiss (see oscillator)
         float gainSlow = 0.0f, gainFast[2] = { 0.0f, 0.0f };    // the amp's flutter (see renderVoice)
         int hissCount = 0;
-        float g = 0.1f, gTarget = 0.1f, k = 0.0f, resoGain = 1.0f, audioMod = 0.0f, audioModDepth = 0.0f, s[4] = {};
+        float g = 0.1f, gTarget = 0.1f, k = 0.0f, audioMod = 0.0f, audioModDepth = 0.0f, s[4] = {};
         float gain = 0.0f, gainTarget = 0.0f, panL = 0.7f, panR = 0.7f;
         EnvState fenv, aenv, env3;
         float lfoPhase[4] = {}, lfoValue[4] = {}, lfoHold[4] = {};
@@ -147,6 +152,8 @@ private:
     double stepSamples (int layer, int stepIndex) const;
     void startVoice (Voice&, int layer, int note, float velocity, float detune, int index);
     Voice* findVoice (int layer);
+    void startDrones();
+    void runLfos (Voice&, float dt);
     void updateVoice (Voice&);                     // control rate
     void renderVoice (Voice&, float* left, float* right, int n, int untilTick);
 
@@ -174,7 +181,7 @@ private:
     // kept for one control tick so every voice hears the others.
     float auRing[2][8192] = {};
     float auAcc[2][2048] = {};
-    int auBase = 0, auDelay = 64;
+    int auBase = 0, auDelay = 64, auLag = 200;
     Layer layers[2] {};
     int layerMode = 0, splitPoint = 60;
     bool splitAtKey = true;      // see layerPlays
@@ -196,6 +203,7 @@ private:
     void monoMove (int layer, int note);
     int layerRobin[2] = { 0, 0 };
     juce::Random random;
+    juce::Random idleRandom;                       // the LFOs of idle voices, kept apart so they do not shift the notes' own draws
     std::vector<int> offsets;
     Player players[2];
     bool seqPlaying = false;

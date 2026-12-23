@@ -117,6 +117,14 @@ int main (int argc, char** argv)
             // The Rev2 played layer A on every note of the split patches in the play-through
             // recording; a manifest copy with this set is rendered the same way.
             if ((bool) manifest["splitNotesPlayLayerA"]) engine.setSplitAtKey (false);
+            // With VCA Level up the Rev2's eight voices drone on their last notes. The test plays
+            // everything on the first voice, so the others hold whatever was played before the
+            // run. Read off the drone itself in the first CALIBRATE recording (pairs of voices on
+            // four notes, as a four-note chord played twice leaves them).
+            if (manifest["steps"].size() > 1000 && file.startsWith ("24-"))
+                engine.setIdleNotes ({ 60, 48, 67, 72, 60, 48, 67, 72 });
+            else if (manifest["steps"].size() > 1000 && (file.startsWith ("26-") || file.startsWith ("27-")))
+                engine.setIdleNotes ({ 60, 67, 69, 76, 60, 67, 69, 76 });
             const int block = 64;
             const auto total = lengths[file] + block;
             juce::AudioBuffer<float> out (2, (int) total), buffer (2, block);
