@@ -64,7 +64,18 @@ public:
         refresh();
     }
 
-    const Rev2Params::Def* def() const { return Rev2Params::find (panel.resolve (idTemplate)); }
+    const Rev2Params::Def* def() const
+    {
+        // A synced delay's time knob picks a note value, which the Rev2 keeps apart from Param 1.
+        if (idTemplate == "fxp1")
+            if (auto *type = Rev2Params::find ("fxtype"), *sync = Rev2Params::find ("fxsync"); type != nullptr && sync != nullptr)
+            {
+                const int t = panel.processor.getValue (*type, panel.layer);
+                if (t >= 1 && t <= 3 && panel.processor.getValue (*sync, panel.layer) != 0)
+                    return Rev2Params::find ("fxdiv");
+            }
+        return Rev2Params::find (panel.resolve (idTemplate));
+    }
 
     void refresh()
     {
@@ -108,7 +119,7 @@ public:
         {
             led.setToggleState (v != 0, juce::dontSendNotification);
         }
-        valueText = Rev2Params::format (*d, v);
+        valueText = textFor (*d, v);
         repaint();
     }
 
@@ -159,12 +170,25 @@ private:
         if (auto* d = def())
         {
             panel.processor.setValue (*d, panel.layer, v);
-            valueText = Rev2Params::format (*d, v);
+            valueText = textFor (*d, v);
             panel.showValue (label, valueText);
             repaint();
-            if (idTemplate == "fxtype")
+            if (idTemplate == "fxtype" || idTemplate == "fxsync" || idTemplate == "lfo{l}sync")
                 panel.refreshAll();
         }
+    }
+
+    // With Clock Sync on, an LFO's rate is a length in sequencer steps (16ths), nine knob steps each.
+    juce::String textFor (const Rev2Params::Def& d, int v) const
+    {
+        if (idTemplate == "lfo{l}rate")
+            if (auto* sync = Rev2Params::find (panel.resolve ("lfo{l}sync")); sync != nullptr && panel.processor.getValue (*sync, panel.layer) != 0)
+            {
+                static const char* const names[] = { "32 steps", "16 steps", "8 steps", "6 steps", "4 steps", "3 steps", "2 steps", "1.5 steps", "1 step",
+                                                     "2/3 step", "1/2 step", "1/3 step", "1/4 step", "1/6 step", "1/8 step", "1/16 step" };
+                return names[juce::jlimit (0, 15, v / 9)];
+            }
+        return Rev2Params::format (d, v);
     }
 
     Rev2Panel& panel;

@@ -50,6 +50,7 @@ int main (int argc, char** argv)
             if (syx.getSize() > 5)
                 own = Rev2Patch::unpack (static_cast<const juce::uint8*> (syx.getData()) + 4, (int) syx.getSize() - 5);
         }
+        set (base, "fxdiv", 3);    // what the Rev2 held in every run made before this value was known
         if (auto* b = manifest["base"].getDynamicObject())
             for (auto& kv : b->getProperties())
                 set (base, kv.name.toString(), (int) kv.value);
@@ -114,6 +115,7 @@ int main (int argc, char** argv)
             Rev2Engine engine;
             engine.prepare (rate);
             if (const char* nz = std::getenv ("REV2_NOISE_DB")) engine.setNoiseFloor (juce::Decibels::decibelsToGain ((float) std::atof (nz)));
+            if (const char* lean = std::getenv ("REV2_LEAN")) engine.setSideLean ((float) std::atof (lean));
             // The Rev2 played layer A on every note of the split patches in the play-through
             // recording; a manifest copy with this set is rendered the same way.
             if ((bool) manifest["splitNotesPlayLayerA"]) engine.setSplitAtKey (false);
@@ -130,8 +132,16 @@ int main (int argc, char** argv)
             juce::AudioBuffer<float> out (2, (int) total), buffer (2, block);
             out.clear();
             size_t next = 0;
+            // REV2_SKIP: jump over long silences (free LFOs then stand still, so only compare such
+            // renders with each other). Makes a run of a few patches out of a long file quick.
+            const bool skip = std::getenv ("REV2_SKIP") != nullptr;
+            int silentBlocks = 0;
             for (juce::int64 pos = 0; pos + block <= total; pos += block)
             {
+                if (skip && silentBlocks > 750 && next < events.size() && events[next].at > pos + 48000)
+                    pos += (events[next].at - pos - 24000) / block * block;
+                if (skip && silentBlocks > 750 && next >= events.size())
+                    break;
                 juce::MidiBuffer midi;
                 while (next < events.size() && events[next].at < pos + block)
                 {
@@ -148,6 +158,7 @@ int main (int argc, char** argv)
                         else
                             engine.resetKeepingPitches();   // the Rev2's voice is still at the last step's pitch
                         engine.setProgram (static_cast<const juce::uint8*> (e.prog.getData()), (int) e.prog.getSize());
+                        engine.restartEffectLfos (0.137f);   // measured: 0.25 s from sending a patch to the note, but the effect LFO is only 0.113 s into its sweep
                         // Bank run: each patch gets its own random draws, so a change that touches
                         // some patches leaves the others' renders as they were.
                         // REV2_TAKE=n gives every step other random draws: a second take of the
@@ -161,6 +172,7 @@ int main (int argc, char** argv)
                 }
                 buffer.clear();
                 engine.render (buffer, midi, block);
+                silentBlocks = buffer.getMagnitude (0, block) < 1.0e-5f ? silentBlocks + 1 : 0;
                 for (int c = 0; c < 2; ++c)
                     out.copyFrom (c, (int) pos, buffer, c, 0, block);
             }
@@ -186,6 +198,8 @@ int main (int argc, char** argv)
         bool ok = true;
         for (auto& d : Rev2Params::all())
         {
+            if (d.nrpn < 0)
+                continue;    // the Rev2 has no known message for it
             for (int layer = 0; layer < (d.global ? 1 : 2); ++layer)
             {
                 const int want = juce::jlimit (d.min, d.max, d.max > 0 ? (d.min + d.max) / 2 + 1 : 0);
@@ -963,6 +977,16 @@ int main (int argc, char** argv)
         return 0;
     }
     std::cout << "calibration: " << Rev2Calibrator::estimateMinutes() << " minutes, top-up " << Rev2Calibrator::topUpMinutes() << " minutes, extra " << Rev2Calibrator::extraMinutes() << " minutes" << std::endl;
+    if (argc > 3 && juce::String (argv[2]) == "patch")     // the panel with a program dump loaded
+    {
+        juce::MemoryBlock syx;
+        juce::File::getCurrentWorkingDirectory().getChildFile (argv[3]).loadFileAsData (syx);
+        if (syx.getSize() > 5)
+        {
+            const auto d = Rev2Patch::unpack (static_cast<const juce::uint8*> (syx.getData()) + 4, (int) syx.getSize() - 5);
+            proc.loadEditBufferDump (Rev2Patch::makeEditBufferDump (static_cast<const juce::uint8*> (d.getData()), (int) d.getSize()));
+        }
+    }
     Rev2Panel panel (proc);
     if (argc > 2 && juce::String (argv[2]) == "setup")
         panel.showSetupForScreenshot();

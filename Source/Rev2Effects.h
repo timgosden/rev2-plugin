@@ -28,7 +28,9 @@ public:
     {
         bool on = false, sync = false;
         int type = 0;
-        float mix = 0.0f, p1 = 0.0f, p2 = 0.0f;    // knob values with modulation: 0-127, 0-255, 0-127
+        int divide = 3;                            // a synced delay's note value, 0 (16th) to 10 (whole)
+        float mix = 0.0f, p1 = 0.0f, p2 = 0.0f;    // knob values, the last two with modulation: 0-127, 0-255, 0-127
+        float wet = -1.0f;                         // the mix knob as modulated, for the effect's share only (below 0: same as mix)
         double bpm = 120.0;
         float lowestNoteHz = 261.63f;              // for the ring modulator's pitch tracking
     };
@@ -36,21 +38,25 @@ public:
     void prepare (double hostRate, int oversampling);
     void reset();
     void set (const Settings&);
+    void restartLfo (float holdSeconds = 0.0f);
 
     void processOversampled (float* left, float* right, int numSamples);
     void processHost (float* left, float* right, int numSamples);
 
     // Knob laws, public so tests and the calibration fit can use the same numbers.
-    static float delaySeconds (float p1, bool sync, double bpm, int delayType = 1);   // 1 mono, 2 stereo, 3 BBD
+    static float delaySeconds (float p1, int delayType = 1);   // 1 mono, 2 stereo, 3 BBD
+    static float syncedDelaySeconds (int divide, double bpm);
     static float mixWet (float mix01);
     static float mixDry (float mix01);
-    static float reverbLowCutHz (float p2);
-    static float lfoHz (float p1);
-    static float chorusHz (float p1);   // measured: 3.26 times the shared law
+    static float reverbLowCutCoef (float p2);
+    static float chorusHz (float p1);
+    static float phaserHz (float p1);
+    static float flangerHz (float p1);
     static float reverbSeconds (float p1);
-    static float reverbColourHz (float p2);
-    static float ringHz (float p1, bool track, float lowestNoteHz);
+    static float reverbTopCoef (float p2);
+    static float ringHz (float p1, bool track, float lowestNoteHz, bool right = false);
     static float distortionGainDb (float p1);
+    static float distortionCeiling (float p1);
     static float distortionToneHz (float p2);
     static float highPassHz (float p1);
     static float highPassQ (float p2);
@@ -63,6 +69,7 @@ private:
         void setSize (int samples);
         void clear();
         void push (float x)              { data[(size_t) write] = x; write = (write + 1) & mask; }
+        float at (int delay) const       { return data[(size_t) ((write - 1 - delay) & mask)]; }   // whole samples behind the last push
         float read (float delay) const;  // delay in samples behind the next push, 3 or more
     };
 
@@ -89,19 +96,30 @@ private:
     double sr = 48000.0, osr = 192000.0;
     Settings target;
     int type = 0;                    // the effect that is running; follows target.type through a fade
-    float mix = 0.0f;                // smoothed 0-1
+    float mix = 0.0f, wet = 0.0f;    // smoothed 0-1
     float a = 0.0f, b = 0.0f;        // smoothed working values for the two parameters
     bool primed = false;
     float mixCoef = 0.001f, mixCoefOs = 0.0003f;
 
     // Delays, chorus, flangers
     Delay line[2];
-    OnePole loopLp[2], loopLp2[2], loopHp[2], wetLp[2];
-    float lfoPhase = 0.0f, feedbackState[2] = {};
+    OnePole loopLp[2], loopLp2[2], loopHp[2], wetLp[2], crossLp[2];
+    float topHist[2][8] = {};
+    int topPos = 0;
+    float lfoPhase = 0.0f, lfoHold = 0.0f;
+    float dryLate = 0.0f;                  // flangers: how much of the dry sound is the held-back one
+    int dryFill = 0;
+    void moveLfo()                              // one sample on, at the rate in a
+    {
+        if (lfoHold > 0.0f) { lfoHold -= 1.0f / (float) sr; return; }
+        lfoPhase += a / (float) sr;
+        if (lfoPhase >= 1.0f) lfoPhase -= 1.0f;
+    }
     float inFade = 0.0f, inFadeCoef = 0.002f;   // what goes into a freshly cleared delay line fades in
 
     // Phasers
-    float ap[2][6] = {}, apCoef = 0.0f, phaserOut[2] = {};
+    float ap[2][8] = {}, apCoef[8] = {}, phaserOut[2] = {}, sweepHz = -1.0f;
+    Delay dryLine[2];                           // flangers: the dry sound, held back to the middle of the sweep
     int controlCount = 0;
 
     // Reverb
@@ -111,8 +129,13 @@ private:
     OnePole fdnDamp[numLines], fdnDc[numLines];
     float reverbPhase = 0.0f, reverbTimeSet = -1.0f;
 
-    // Ring mod, distortion, high-pass
-    double ringPhase = 0.0;
+    // Ring mod, distortion, high-pass. Measured on the distortion's half mixes: what goes through
+    // an effect comes out 1.99 ms behind the dry sound, whatever the effect does to it.
+    Delay lateLine[2];
+    int lateBy = 0;
+    float late (int side, float x)   { lateLine[side].push (x); return lateLine[side].at (lateBy); }
+    float ceiling = 0.7f;
+    double ringPhase = 0.0, ringPhaseR = 0.0;
     double distLast[2] = {}, distLastF[2] = {};
     static constexpr int clipBlock = 4096;
     std::unique_ptr<juce::dsp::Oversampling<float>> clipUp;   // the clipper alone runs four times higher again

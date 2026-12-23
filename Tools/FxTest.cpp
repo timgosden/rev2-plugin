@@ -132,6 +132,14 @@ namespace
     //==========================================================================
     void nullTests()
     {
+        // Between two samples, the way the effects' own delay lines read.
+        const auto dryAt = [] (const std::vector<float>& x, double pos)
+        {
+            const size_t i = (size_t) pos; const float f = (float) (pos - (double) i);
+            const float ym = x[i - 1], y0 = x[i], y1 = x[i + 1], y2 = x[i + 2];
+            const float c1 = 0.5f * (y1 - ym), c2 = ym - 2.5f * y0 + 2.0f * y1 - 0.5f * y2, c3 = 0.5f * (y2 - ym) + 1.5f * (y0 - y1);
+            return ((c3 * f + c2) * f + c1) * f + y0;
+        };
         // Mix at zero must leave the signal exactly as it was, for every effect.
         for (int type = 1; type <= 13; ++type)
         {
@@ -141,6 +149,15 @@ namespace
             for (size_t i = 0; i < l.size(); ++i) { l[i] = random.nextFloat() * 2.0f - 1.0f; r[i] = random.nextFloat() * 2.0f - 1.0f; }
             const auto dryL = l, dryR = r;
             rig.run (l, r);
+            if (type == 8 || type == 9)
+            {
+                // The flangers hold the dry sound back 68.5 samples at 48 kHz, to the middle of their sweep.
+                float worst = 0.0f;
+                for (size_t i = 24000; i < l.size(); ++i)
+                    worst = juce::jmax (worst, std::abs (l[i] - dryAt (dryL, (double) i - 68.5)), std::abs (r[i] - dryAt (dryR, (double) i - 68.5)));
+                check (worst < 1.0e-3f, juce::String ("mix 0 is the dry sound, 1.43 ms late: ") + names[type], juce::String (toDb (worst), 0) + " dB off");
+                continue;
+            }
             check (l == dryL && r == dryR, juce::String ("mix 0 is bit-exact dry: ") + names[type]);
         }
     }
@@ -164,7 +181,7 @@ namespace
                 Rig burstRig (rate, 4, type, 127.0f, p1, 64.0f);
                 burstRig.run (bl, br);
                 // First and second repeat: where they land, and how much quieter the second is.
-                const double expect = Rev2Effects::delaySeconds (p1, false, 120.0, type) * rate;
+                const double expect = Rev2Effects::delaySeconds (p1, type) * rate, late = 0.00195 * rate;   // every echo is 1.95 ms late (measured)
                 auto peakNear = [&] (double centre, int& at)
                 {
                     float best = 0.0f; at = 0;
@@ -173,11 +190,11 @@ namespace
                     return best;
                 };
                 int at1 = 0, at2 = 0;
-                const float e1 = peakNear (100.0 + expect, at1), e2 = peakNear (100.0 + 2.0 * expect, at2);
+                const float e1 = peakNear (100.0 + late + expect, at1), e2 = peakNear (100.0 + late + 2.0 * expect, at2);
                 const double tolerance = type == 3 ? 40.0 : 1.0;      // the bucket-brigade repeat is smeared by its filter
-                check (std::abs ((at1 - 100) - expect) <= tolerance,
+                check (std::abs ((at1 - 100) - late - expect) <= tolerance,
                        juce::String (names[type]) + " time at knob " + juce::String ((int) p1),
-                       juce::String ((at1 - 100) / rate * 1000.0, 2) + " ms, expected " + juce::String (expect / rate * 1000.0, 2));
+                       juce::String ((at1 - 100) / rate * 1000.0, 2) + " ms, expected " + juce::String ((expect + late) / rate * 1000.0, 2));
                 const double b1 = rms (bl, (size_t) (at1 - 20), (size_t) (at1 + 520)), b2 = rms (bl, (size_t) (at2 - 20), (size_t) (at2 + 520));
                 if (type != 3)
                     check (std::abs (b2 / b1 - 64.0 / 127.0) < 0.01, juce::String (names[type]) + " feedback ratio",
@@ -187,9 +204,10 @@ namespace
             }
 
         // Clock sync at 120 BPM: a quarter note is 0.5 s; a whole note (2 s) halves to 1 s.
-        check (std::abs (Rev2Effects::delaySeconds (6.0f * 256.0f / 11.0f + 1.0f, true, 120.0) - 0.5f) < 1.0e-6f, "sync: quarter note at 120 BPM is 500 ms");
-        check (std::abs (Rev2Effects::delaySeconds (255.0f, true, 120.0) - 1.0f) < 1.0e-6f, "sync: whole note at 120 BPM halves to 1 s");
-        check (std::abs (Rev2Effects::delaySeconds (255.0f, true, 60.0) - 1.0f) < 1.0e-6f, "sync: whole note at 60 BPM halves twice to 1 s");
+        check (std::abs (Rev2Effects::syncedDelaySeconds (3, 120.0) - 0.25f) < 1.0e-6f, "sync: 8th note at 120 BPM is 250 ms (measured)");
+        check (std::abs (Rev2Effects::syncedDelaySeconds (6, 120.0) - 0.5f) < 1.0e-6f, "sync: quarter note at 120 BPM is 500 ms");
+        check (std::abs (Rev2Effects::syncedDelaySeconds (10, 120.0) - 1.0f) < 1.0e-6f, "sync: whole note at 120 BPM halves to 1 s");
+        check (std::abs (Rev2Effects::syncedDelaySeconds (10, 60.0) - 1.0f) < 1.0e-6f, "sync: whole note at 60 BPM halves twice to 1 s");
 
         // Stereo delay keeps left and right apart.
         {
@@ -197,7 +215,9 @@ namespace
             std::vector<float> l ((size_t) 48000, 0.0f), r (l.size(), 0.0f);
             l[10] = 1.0f;
             rig.run (l, r);
-            check (rms (r, 0, r.size()) == 0.0 && rms (l, 0, l.size()) > 0.0, "DDL Stereo keeps the channels separate");
+            const size_t first = (size_t) (48000.0 * (Rev2Effects::delaySeconds (60.0f, 2) + 0.00195)) + 10, gap = (size_t) (48000.0 * Rev2Effects::delaySeconds (60.0f, 2));
+            const auto near = [&] (const std::vector<float>& x, size_t at) { return rms (x, at - 200, at + 200); };
+            check (near (r, first) > 0.0 && near (l, first) == 0.0 && near (l, first + gap) > 0.0 && near (r, first + gap) == 0.0, "DDL Stereo: a sound on the left echoes right, then left (measured)");
         }
     }
 
@@ -209,7 +229,7 @@ namespace
             for (float p1 : { 90.0f, 170.0f })
             {
                 const double rate = 48000.0, seconds = 24.0;
-                Rig rig (rate, 4, type, type >= 8 ? 127.0f : 64.0f, p1, 100.0f);
+                Rig rig (rate, 4, type, 64.0f, p1, 100.0f);
                 auto l = sine (type == 4 ? 2000.0 : 900.0, rate, seconds, 0.5f);
                 auto r = l;
                 rig.run (l, r);
@@ -218,7 +238,7 @@ namespace
                 std::vector<double> level;
                 for (size_t i = (size_t) rate; i + (size_t) hop < l.size(); i += (size_t) hop)
                     level.push_back (rms (l, i, i + (size_t) hop));
-                const double expectHz = type == 4 ? Rev2Effects::chorusHz (p1) : Rev2Effects::lfoHz (p1);
+                const double expectHz = type == 4 ? Rev2Effects::chorusHz (p1) : type <= 7 ? Rev2Effects::phaserHz (p1) : Rev2Effects::flangerHz (p1);
                 const double expectLag = rate / hop / expectHz;
                 // The level can repeat twice per sweep (up and down look alike), so accept the
                 // sweep period or half of it.
@@ -232,12 +252,13 @@ namespace
                 check (toDb (hi / lo) > 1.0, juce::String (names[type]) + " sweep is audible", juce::String (toDb (hi / lo), 1) + " dB level swing");
             }
 
-        // Chorus depth: the sweep of the delay, read from the phase of a tone.
+        // Chorus depth: the sweep of the left tap's delay, read from the phase of a tone on the left alone
+        // (each side also takes the other side's tap away from its own).
         {
             const double rate = 48000.0, hz = 500.0;
             Rig rig (rate, 4, 4, 127.0f, 120.0f, 127.0f);
             auto l = sine (hz, rate, 12.0, 0.5f);
-            auto r = l;
+            std::vector<float> r (l.size(), 0.0f);
             rig.run (l, r);
             double lo = 1.0e9, hi = -1.0e9;
             const int win = 480;
@@ -257,7 +278,7 @@ namespace
                 lo = juce::jmin (lo, last); hi = juce::jmax (hi, last);
             }
             const double sweepMs = (hi - lo) / (2.0 * pi * hz) * 1000.0;
-            check (std::abs (sweepMs - 11.32) < 0.6, "Chorus depth at full: delay sweeps 11.3 ms peak to peak (measured)", juce::String (sweepMs, 2) + " ms");
+            check (std::abs (sweepMs - 17.41) < 0.6, "Chorus depth at full: delay sweeps 17.4 ms peak to peak (measured)", juce::String (sweepMs, 2) + " ms");
         }
     }
 
@@ -336,8 +357,8 @@ namespace
             const size_t a = l.size() / 2, b = l.size();
             const double sumTone = tone (l, a, b, 1000.0 + carrier, rate * os), diffTone = tone (l, a, b, std::abs (1000.0 - carrier), rate * os);
             const double leak = tone (l, a, b, 1000.0, rate * os);
-            check (std::abs (sumTone - 0.25) < 0.01 && std::abs (diffTone - 0.25) < 0.01, "Ring Mod makes sum and difference tones",
-                   juce::String (sumTone, 3) + " and " + juce::String (diffTone, 3) + ", expected 0.250 each");
+            check (std::abs (sumTone - 0.211) < 0.01 && std::abs (diffTone - 0.211) < 0.01, "Ring Mod makes sum and difference tones",
+                   juce::String (sumTone, 3) + " and " + juce::String (diffTone, 3) + ", expected 0.211 each (measured: 0.845 of a full ring)");
             check (toDb (leak / 0.25) < -80.0, "Ring Mod: the input does not leak through", juce::String (toDb (leak / 0.25), 0) + " dB");
         }
         // Tracking: the carrier follows the lowest note by a fixed ratio.
@@ -415,13 +436,11 @@ namespace
             rig.run (l, r);
             return toDb (tone (l, l.size() / 2, l.size(), hz, up) / 0.5);
         };
-        // Resonance knob for Q = 0.707 (flat): solve the law.
-        float flat = 0.0f;
-        for (float k = 0.0f; k <= 127.0f; k += 0.25f)
-            if (std::abs (Rev2Effects::highPassQ (k) - 0.7071f) < std::abs (Rev2Effects::highPassQ (flat) - 0.7071f)) flat = k;
-        check (std::abs (gainAt (cutoff, flat) + 3.0) < 0.3, "HP Filter is 3 dB down at its cutoff", juce::String (gainAt (cutoff, flat), 2) + " dB at " + juce::String (cutoff, 0) + " Hz");
-        check (std::abs ((gainAt (cutoff / 8.0, flat) - gainAt (cutoff / 4.0, flat)) + 12.0) < 0.5, "HP Filter falls 12 dB per octave below it");
-        check (std::abs (gainAt (cutoff * 8.0, flat)) < 0.2, "HP Filter is flat above it");
+        // Two poles: at the corner frequency the level is the Q.
+        const double atCorner = gainAt (cutoff, 0.0f), expected = toDb (Rev2Effects::highPassQ (0.0f));
+        check (std::abs (atCorner - expected) < 0.3, "HP Filter level at its corner", juce::String (atCorner, 2) + " dB at " + juce::String (cutoff, 0) + " Hz, expected " + juce::String (expected, 2));
+        check (std::abs ((gainAt (cutoff / 8.0, 0.0f) - gainAt (cutoff / 4.0, 0.0f)) + 12.0) < 0.5, "HP Filter falls 12 dB per octave below it");
+        check (std::abs (gainAt (cutoff * 8.0, 0.0f)) < 0.2, "HP Filter is flat above it");
         check (gainAt (cutoff, 127.0f) > 10.0, "HP Filter resonance peaks at the cutoff", juce::String (gainAt (cutoff, 127.0f), 1) + " dB");
     }
 
@@ -502,7 +521,7 @@ namespace
             rig.run (l, r);
             int at = 0; float best = 0.0f;
             for (int i = 0; i < (int) l.size(); ++i) if (std::abs (l[(size_t) i]) > best) { best = std::abs (l[(size_t) i]); at = i; }
-            check (std::abs ((at - 10) / rate - Rev2Effects::delaySeconds (100.0f, false, 120.0)) < 1.5 / rate,
+            check (std::abs ((at - 10) / rate - 0.00195 - Rev2Effects::delaySeconds (100.0f)) < 1.5 / rate,
                    "delay time is the same at " + juce::String (rate / 1000.0, 1) + " kHz");
         }
     }

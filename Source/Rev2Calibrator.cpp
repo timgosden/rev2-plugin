@@ -435,7 +435,7 @@ juce::MemoryBlock Rev2Calibrator::plainProgram (const juce::MemoryBlock& from)
     for (auto& p : std::vector<std::pair<juce::String, int>> {
              { "osc1freq", 24 }, { "osc2freq", 24 }, { "osc1shape", 1 }, { "osc1key", 1 }, { "osc2key", 1 }, { "osc1reset", 1 },
              { "cutoff", 164 }, { "poles", 1 }, { "aenvamt", 127 }, { "aenvsustain", 127 }, { "volume", 127 },
-             { "bendrange", 2 }, { "bpm", 120 }, { "panmode", 1 },
+             { "bendrange", 2 }, { "bpm", 120 }, { "fxdiv", 3 }, { "panmode", 1 },
              { "seqmode", 2 } })   // No Gate: a running sequencer must not chop the test notes
         setParam (base, p.first, p.second);
     for (int layer = 0; layer < 2; ++layer)

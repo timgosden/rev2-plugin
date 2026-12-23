@@ -1,4 +1,5 @@
 #pragma once
+#include "Rev2Params.h"
 #include "Rev2Effects.h"
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_dsp/juce_dsp.h>
@@ -30,7 +31,11 @@ public:
     void setSplitAtKey (bool atKey) { splitAtKey = atKey; }   // false: a split patch plays layer A on every note (scoring only)
     void reset();
     void setIdleNotes (const std::vector<int>& notes);   // tests: the notes the Rev2's voices last played, first voice first; they drone as idle voices do
+    // Tests: Tim's Rev2 runs its left side 1.9 dB under its right, ahead of the effects (the mono
+    // delay's echoes come back even). Set to 0.95 this does the same, to compare effects with it.
+    void setSideLean (float db) { sideLean = std::pow (10.0f, -0.05f * db); }
     void resetKeepingPitches();   // tests: a reset that leaves each voice's oscillators where its last note put them
+    void restartEffectLfos (float holdSeconds = 0.0f);   // as a program load does
     void resetVoiceOrder();   // the next note starts again at the first voice, as after a program load
 
     // For tests: called for every note the engine starts or releases (sample time, layer, note, on).
@@ -64,7 +69,7 @@ private:
         bool arpOn; int arpMode, arpRange, arpRepeats, clockDiv;
         int seqType, seqMode;                 // type: 0 gated, 1 poly
         int gatedDest[4]; juce::uint8 gated[4][16];
-        bool fxOn, fxSync; int fxType, fxMix, fxP1, fxP2;
+        bool fxOn, fxSync; int fxType, fxMix, fxP1, fxP2, fxDiv;
         juce::uint8 polyNote[6][64], polyVel[6][64];
     };
 
@@ -80,7 +85,7 @@ private:
         int arpPos = 0, arpRepeat = 0;
         int sounding[16] = {}; int numSounding = 0; bool gateOpen = false;
         int polySounding[6] = { -1, -1, -1, -1, -1, -1 }; bool polyHold[6] = {};
-        int gatedStep[4] = {}; float seqValue[4] = {}; bool rest = false;
+        int gatedStep[4] = {}; float seqTarget[4] = {}, seqValue[4] = {}; bool rest = false;
         int polyStep = 0, transpose = 0;
     };
 
@@ -100,13 +105,15 @@ private:
         bool active = false, held = false, sustained = false;
         bool played = false;                   // has sounded since the last reset: it can drone (see startDrones)
         float auHeld = 0.0f, auDc = 0.0f, leak = 0.013f;
+        juce::int64 silentSince = 0;
         bool warm = false;   // its filter holds a live signal (see startVoice)
         bool hush = false;   // silenced while a retriggered unison note waits to start (see voiceOn)
         int layer = 0, note = 60, index = 0, chordOffset = 0;
-        float velocity = 1.0f, detuneCents = 0.0f, pan = 0.0f;
+        float velocity = 1.0f, detuneCents = 0.0f, pan = 0.0f;   // pan: dB, right over left, at full Pan Spread
         float seq[4] = {};                     // gated sequencer values this voice took at its key press (Key Step)
         juce::uint32 age = 0;
         float pitch = 60.0f, glideFrom = 60.0f;        // in semitones
+        float oscPitch[2] = { 60.0f, 60.0f }, oscFrom[2] = { 60.0f, 60.0f };   // each oscillator glides by itself
         // Each oscillator is a timer and a ramp (see renderVoice): how far the timer has counted
         // towards its reset (0 to 1), how high the ramp has climbed, and how high it was at the last reset.
         float phase[2] = {}, ramp[2] = {}, top[2] = { 1.0f, 1.0f };  bool subHigh = false;
@@ -121,6 +128,7 @@ private:
         float offsetHeld = 0.0f, offset = 0.0f, offsetTarget = 0.0f;
         float rampMean[2] = {}, idleSize[2] = { 1.0f, 1.0f }, idleHz[2] = { 261.6f, 261.6f }, idleMean[2] = {};   // for the waves' averages: now, and where the idle voice was left
         bool offsetCold = true;
+        float lastSeq[4] = {}, lastVelocity = 0.0f;       // the sequencer and velocity it was left on
         int idleNote = 60;                                // the last note this voice played
         float nzHeld = 0.0f, nzCount = 0.0f;
         float hissFast[2] = { 0.0f, 0.0f };                     // each oscillator's own hiss (see oscillator)
@@ -130,7 +138,7 @@ private:
         float gain = 0.0f, gainTarget = 0.0f, panL = 0.7f, panR = 0.7f;
         EnvState fenv, aenv, env3;
         float lfoPhase[4] = {}, lfoValue[4] = {}, lfoHold[4] = {};
-        float lfoFreqMul[4] = { 1, 1, 1, 1 }, lfoAmtAdd[4] = {};
+        float lfoFreqMul[4] = { 1, 1, 1, 1 }, lfoAmtAdd[4] = {}, slotAmtAdd[8] = {};
         float fmDepth[6] = {};                 // noise then audio out, to osc 1, osc 2, cutoff
         float lastOut = 0.0f;
     };
@@ -147,8 +155,10 @@ private:
     void advancePlayers (int samples);
     void fireStep (int layer);
     void fireGatedValues (int layer);
+    void slewValues (int layer, int samples);
     void releaseSounding (int layer, bool all);
     void stopPlayer (int layer);
+    double stepLength (int layer) const;
     double stepSamples (int layer, int stepIndex) const;
     void startVoice (Voice&, int layer, int note, float velocity, float detune, int index);
     Voice* findVoice (int layer);
@@ -163,6 +173,7 @@ private:
     std::unique_ptr<juce::dsp::Oversampling<float>> oversampler[2];
     juce::AudioBuffer<float> hostChunk[2];
     Rev2Effects effects[2];
+    std::array<juce::uint8, (size_t) Rev2Params::dataSize> lastProgram {};
     float fxMod[2][3] = {};                        // modulation of FX mix, param 1 and param 2, per layer
     juce::uint32 newestAge[2] = {};
     float lowestHz[2] = { 261.63f, 261.63f };
@@ -176,6 +187,7 @@ private:
     struct FloorNoise { float pink[7] = {}; float lp = 0.0f, brown = 0.0f; };
     FloorNoise floorNoise[3];                           // shared, left only, right only
     juce::Random floorRandom;
+    float sideLean = 1.0f;
     float noiseFloorGain = 0.0f, floorHpCoeff = 0.0f, floorBrownCoeff = 0.0f, floorWhiteScale = 1.0f;
     // Audio Out mod source: what the voices of each layer put out together (after their VCAs),
     // kept for one control tick so every voice hears the others.
@@ -186,12 +198,15 @@ private:
     int layerMode = 0, splitPoint = 60;
     bool splitAtKey = true;      // see layerPlays
     bool hasProgram = false;
+    // The note an oscillator plays: with Key Follow off, as if the lowest C (MIDI 12) were held.
+    float oscNote (const Voice& v, int o) const    { return layers[v.layer].oscKey[o] ? (float) v.note : 12.0f; }
     Voice voices[maxVoices];
     float subHang[maxVoices] {};                    // the last program's sub level still fading on each voice, as a share of the knob
     juce::uint32 clock = 0;
     float bend = 0.0f, modWheel = 0.0f, pressure = 0.0f;
     bool sustainPedal = false;
     float lastPitch[2] = { 60.0f, 60.0f };
+    float glideNow[2] = { 60.0f, 60.0f };                              // where a layer's glide has got to
     // Unison: the keys held on each layer in the order they went down, and the one sounding.
     struct MonoKey { int note; float velocity; };
     MonoKey monoKeys[2][16] {};

@@ -206,6 +206,8 @@ private:
     struct PendingByte { int offset, value; };
     std::array<PendingByte, 64> pendingBytes {};
     int numPendingBytes = 0;
+    bool pendingWholePatch = false;                  // audio thread: a mapped knob without an NRPN moved
+    std::atomic<bool> sendWholePatch { false };      // and the message thread sends the patch for it
     juce::MidiBuffer midiScratch;
 
     void updateFollow() { link.followHardware = follow.load(); if (editorOpen) activeInstance = this; }

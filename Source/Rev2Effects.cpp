@@ -36,51 +36,61 @@ float Rev2Effects::mixDry (float mix01)
     return x <= 64.0f ? 1.0f : fromTable (table, (x - 64.0f) / 63.0f);
 }
 
-float Rev2Effects::delaySeconds (float p1, bool sync, double bpm, int delayType)
+float Rev2Effects::delaySeconds (float p1, int delayType)
 {
-    if (! sync)
-    {
-        // Measured: straight lines. Mono runs to 1.45 s, stereo to half that, and the
-        // bucket-brigade one from 0.19 s to 1.49 s.
-        if (delayType == 2) return juce::jmax (0.002f, 0.00284f * p1);
-        if (delayType == 3) return 0.190f + 0.0051f * p1;
-        return juce::jmax (0.003f, 0.00568f * p1);
-    }
+    // Measured, to 0.02 ms: straight lines. Mono runs to 1.45 s, stereo to half that, and the
+    // bucket-brigade one from 0.19 s to 1.49 s.
+    if (delayType == 2) return 0.00051f + 0.0028434f * p1;
+    if (delayType == 3) return 0.1861f + 0.005099f * p1;
+    return 0.00101f + 0.005687f * p1;
+}
 
-    // Guide, in its order: whole, half dot, half, quarter dot, quarter, quarter triplet, 8th dot,
-    // 8th, 8th triplet, 16th dot, 16th. Taken here from the short end at knob 0.
-    // (The recordings gave an 8th note at every knob position with sync on, which is not
-    // understood yet, so this stays as the guide has it.)
+float Rev2Effects::syncedDelaySeconds (int divide, double bpm)
+{
+    // The guide's note values from the short end (see "fxdiv" in Rev2Params.cpp): 16th, 16th dot,
+    // 8th triplet, 8th, 8th dot, quarter triplet, quarter, quarter dot, half, half dot, whole.
+    // Measured at 3: an 8th note at 60, 90, 120, 150 and 240 BPM.
     static const float beats[] = { 0.25f, 0.375f, 1.0f / 3.0f, 0.5f, 0.75f, 2.0f / 3.0f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f };
-    const int index = juce::jlimit (0, 10, (int) (p1 * 11.0f / 256.0f));
-    float seconds = beats[index] * 60.0f / (float) juce::jlimit (30.0, 250.0, bpm);
+    float seconds = beats[juce::jlimit (0, 10, divide)] * 60.0f / (float) juce::jlimit (30.0, 250.0, bpm);
     while (seconds > 1.0f)
         seconds *= 0.5f;                       // guide: halved until it fits in one second
     return seconds;
 }
 
-float Rev2Effects::lfoHz (float p1)              { return 0.05f * std::pow (200.0f, juce::jlimit (0.0f, 1.0f, p1 / 255.0f)); }
-// Measured (EXTRA TESTS, wet only): straight line, 0.51 Hz at 32 to 3.28 Hz at 224, flat above.
-float Rev2Effects::chorusHz (float p1)           { return 0.044f + 0.01448f * juce::jlimit (0.0f, 224.0f, p1); }
+// Measured: straight line, 0.51 Hz at 32 to 3.286 Hz at 224, flat above.
+float Rev2Effects::chorusHz (float p1)           { return 0.0458f + 0.014465f * juce::jlimit (0.0f, 224.0f, p1); }
+// Measured on every rate step of the three phasers and two flangers, to 0.2%: straight lines up to
+// 7.3 Hz and 11 Hz.
+float Rev2Effects::phaserHz (float p1)           { return 0.0458f + 0.028557f * juce::jlimit (0.0f, 255.0f, p1); }
+float Rev2Effects::flangerHz (float p1)          { return 0.0157f + 0.04319f * juce::jlimit (0.0f, 255.0f, p1); }
 
 // Measured decay times (to -60 dB) at knob 0, 32, 64 ... 255.
 float Rev2Effects::reverbSeconds (float p1)
 {
-    static const float table[] = { 0.33f, 0.55f, 0.70f, 0.84f, 1.05f, 1.40f, 1.91f, 2.84f, 4.96f };
+    static const float table[] = { 0.32f, 0.523f, 0.62f, 0.76f, 1.025f, 1.387f, 1.89f, 2.92f, 5.5f };
     return fromTable (table, p1 / 255.0f);
 }
 
-// Measured: colour tilts the reverb. Below the middle it closes a low-pass on it, above the
-// middle it thins the bass out instead.
-float Rev2Effects::reverbColourHz (float p2)     { return 700.0f * std::pow (20000.0f / 700.0f, juce::jlimit (0.0f, 1.0f, p2 / 64.0f)); }
-float Rev2Effects::reverbLowCutHz (float p2)     { return juce::jmax (0.0f, 3000.0f * (p2 - 64.0f) / 63.0f); }
+// Measured: colour tilts the reverb. Below the middle it closes a one-pole low-pass on it, above
+// the middle a one-pole low cut opens instead. Both are the plainest digital kind with the knob as
+// the coefficient: 32 (half way closed) reads 5.5 kHz, 0 bottoms out at 90 Hz, 96 cuts under
+// 2.2 kHz and 127 under 5 kHz.
+float Rev2Effects::reverbTopCoef (float p2)     { return juce::jlimit (0.0117f, 1.0f, p2 / 64.0f); }
+float Rev2Effects::reverbLowCutCoef (float p2)  { return juce::jlimit (0.0f, 0.5f, (p2 - 64.0f) / 128.0f); }
 
-// Measured level against the dry signal, in dB, every 15 steps of the knob. With one voice
-// playing it stays clean until about 170.
+// Measured, every 15 steps of the knob: the slope through the clipper in dB, read off the wet cycle
+// against the dry one, and the level it clips at. (One voice only starts to clip at about 170, so
+// the clipping level below 165 is my guess. The slope from 240 up is carried on in a straight line.)
 float Rev2Effects::distortionGainDb (float p1)
 {
-    static const float table[] = { -7.6f, -8.8f, -9.7f, -8.4f, -7.0f, -5.6f, -4.6f, -4.1f, -2.6f, -0.8f, 1.3f, 5.9f, 9.4f, 9.4f, 9.0f, 8.7f, 8.5f, 8.4f };
+    static const float table[] = { -7.1f, -8.3f, -9.2f, -7.8f, -6.4f, -5.0f, -4.1f, -3.6f, -2.0f, -0.3f, 1.9f, 6.4f, 11.9f, 17.5f, 23.8f, 29.5f, 34.0f, 38.0f };
     return fromTable (table, p1 / 255.0f);
+}
+
+float Rev2Effects::distortionCeiling (float p1)
+{
+    static const float table[] = { 0.700f, 0.572f, 0.487f, 0.440f, 0.4155f, 0.4055f, 0.4018f };
+    return fromTable (table, (p1 - 165.0f) / 90.0f);
 }
 
 // Measured with noise: the tone low-pass at 0, 16, 32 ... 127.
@@ -90,18 +100,18 @@ float Rev2Effects::distortionToneHz (float p2)
     return fromTable (table, p2 / 127.0f);
 }
 
-// Measured roughly (the reference take was silent, so only the knee could be read).
-float Rev2Effects::highPassHz (float p1)         { return juce::jmax (10.0f, 1.83f * std::pow (juce::jmax (0.0f, p1), 1.4f)); }
-float Rev2Effects::highPassQ (float p2)          { return 0.7071f * std::pow (6.0f, juce::jlimit (0.0f, 1.0f, p2 / 127.0f)); }
+// Measured with noise at every 15 steps and five resonances.
+float Rev2Effects::highPassHz (float p1)         { return 8.0f + 1.236f * std::pow (juce::jmax (0.0f, p1), 1.5f); }
+float Rev2Effects::highPassQ (float p2)          { return 0.79f + 0.0395f * juce::jlimit (0.0f, 127.0f, p2); }
 
-// Measured: a sine at 4 Hz per step of the knob, or with tracking on, the note's frequency
-// times the knob over 32 (so 32, 64, 96 ... land on its harmonics). Notes from the top two
-// octaves gave lower carriers than this, which is not worked out yet.
-float Rev2Effects::ringHz (float p1, bool track, float lowestNoteHz)
+// Measured to a tenth of a hertz: without tracking the two sides have a sine each, 1 to 1,020 Hz on
+// the left and 2 to 2,000 Hz on the right, in a straight line. With tracking (any setting but 0)
+// both sides follow the note, at its frequency times knob x 8 / 255.
+float Rev2Effects::ringHz (float p1, bool track, float lowestNoteHz, bool right)
 {
     if (! track)
-        return 4.0f * p1;
-    return juce::jlimit (0.0f, 12000.0f, lowestNoteHz * p1 / 32.0f);
+        return right ? 2.45f + 7.8331f * p1 : 1.15f + 3.9951f * p1;
+    return juce::jlimit (0.0f, 12000.0f, lowestNoteHz * p1 / 31.9f);
 }
 
 //==============================================================================
@@ -149,6 +159,11 @@ void Rev2Effects::prepare (double hostRate, int oversampling)
 
     for (auto& l : line)
         l.setSize ((int) (sr * 1.55) + 16);
+    lateBy = juce::roundToInt (0.001988 * osr);
+    for (auto& l : lateLine)
+        l.setSize (lateBy + 16);
+    for (auto& l : dryLine)
+        l.setSize ((int) (0.002 * sr) + 16);
 
     // Reverb: eight delay lines of mutually prime lengths (41 to 93 ms), two chains of four
     // all-pass diffusers and a short pre-delay.
@@ -175,12 +190,16 @@ void Rev2Effects::prepare (double hostRate, int oversampling)
 void Rev2Effects::clearState()
 {
     for (auto& l : line) l.clear();
+    for (auto& l : lateLine) l.clear();
+    for (auto& l : dryLine) l.clear();
+    sweepHz = -1.0f;
     for (int c = 0; c < 2; ++c)
     {
-        loopLp[c].z = loopLp2[c].z = loopHp[c].z = wetLp[c].z = 0.0f;
-        feedbackState[c] = phaserOut[c] = 0.0f;
+        loopLp[c].z = loopLp2[c].z = loopHp[c].z = wetLp[c].z = crossLp[c].z = 0.0f;
+        phaserOut[c] = 0.0f;
         for (auto& s : ap[c]) s = 0.0f;
         for (auto& d : diffuser[c]) d.clear();
+        for (auto& h : topHist[c]) h = 0.0f;
         preDelay[c].clear();
         distLast[c] = distLastF[c] = 0.0;
         distDc[c].z = distTone[c].z = 0.0f;
@@ -193,20 +212,30 @@ void Rev2Effects::clearState()
     }
     if (clipUp != nullptr)
         clipUp->reset();
-    lfoPhase = 0.0f;
-    inFade = 0.0f;
+    lfoPhase = type == 4 ? 0.5f : 0.0f;
+    inFade = dryLate = 0.0f;
+    dryFill = 0;
     reverbPhase = 0.0f;
-    ringPhase = 0.0;
+    ringPhase = 0.15;     // (not nought: with the knob at 0 and tracking on, the carrier stands still)
+    ringPhaseR = 0.2;
     controlCount = 0;
     reverbTimeSet = -1.0f;
     primed = false;
+}
+
+// Measured: loading a patch starts the effects' own LFO again, the phasers' at the bottom of the
+// sweep, the flangers' half way up it, and the chorus's half a cycle in.
+void Rev2Effects::restartLfo (float holdSeconds)
+{
+    lfoPhase = type == 4 ? 0.5f : 0.0f;
+    lfoHold = holdSeconds;
 }
 
 void Rev2Effects::reset()
 {
     clearState();
     type = 0;
-    mix = 0.0f;
+    mix = wet = 0.0f;
 }
 
 void Rev2Effects::set (const Settings& s)
@@ -220,11 +249,11 @@ void Rev2Effects::set (const Settings& s)
 // has work to do.
 bool Rev2Effects::advanceType (bool oversampledStage)
 {
-    if (type != target.type && (type == 0 || mix < 0.0005f))
+    if (type != target.type && (type == 0 || (juce::jmax (mix, wet) < 0.0005f && dryLate < 0.0005f)))
     {
-        clearState();
         type = target.type;
-        mix = 0.0f;
+        clearState();
+        mix = wet = 0.0f;
     }
     return oversampledStage ? isOversampledType (type) : isHostType (type);
 }
@@ -259,164 +288,215 @@ void Rev2Effects::processHost (float* left, float* right, int n)
 #define REV2_FX_FADE_IN  inFade = inFade > 0.9999f ? 1.0f : inFade + inFadeCoef * (1.0f - inFade);
 #define REV2_FX_BEGIN(valueA, valueB)                                                       \
     const float mixTarget = type == target.type ? juce::jlimit (0.0f, 1.0f, target.mix / 127.0f) : 0.0f; \
+    const float wetTarget = type == target.type ? juce::jlimit (0.0f, 1.0f, (target.wet < 0.0f ? target.mix : target.wet) / 127.0f) : 0.0f; \
     const float targetA = (valueA), targetB = (valueB);                                     \
     if (! primed) { a = targetA; b = targetB; primed = true; }
 
 //==============================================================================
 void Rev2Effects::delayBlock (float* l, float* r, int n)
 {
-    REV2_FX_BEGIN (juce::jmax (3.0f, delaySeconds (target.p1, target.sync, target.bpm, type) * (float) sr),
-                   juce::jmin (0.985f, target.p2 / 127.0f))
+    // Measured on all three (the raw recordings, echo by echo): the effect answers 1.95 ms late on
+    // top of its delay time, comes back at 0.9 of the dry level, and feeds back knob / 128.
+    REV2_FX_BEGIN (juce::jmax (0.0005f, target.sync ? syncedDelaySeconds (target.divide, target.bpm) : delaySeconds (target.p1, type)) * (float) sr,
+                   juce::jmin (127.0f, target.p2) / 128.0f)
     const bool bbd = type == 3, stereo = type == 2;
     // Delay time glides to a new setting, which bends the pitch of the repeats as a tape or
     // bucket-brigade delay does. The bucket-brigade one is slower about it.
     const float timeCoef = coefFor (bbd ? 0.12 : 0.05, sr), paramCoef = coefFor (0.01, sr);
-    const float hpCoef = lowPassCoef (70.0f, sr);
+    const float late = 0.00195f * (float) sr;
+    const float lpCoef = lowPassCoef (9500.0f, sr), topCoef = lowPassCoef (15000.0f, sr);
+    constexpr float level = 0.9f;
 
     for (int i = 0; i < n; ++i)
     {
         a += timeCoef * (targetA - a);
         b += paramCoef * (targetB - b);
         mix += mixCoef * (mixTarget - mix);
-        const float wetG = mixWet (mix), dryG = mixDry (mix);
+        wet += mixCoef * (wetTarget - wet);
+        const float wetG = level * mixWet (wet), dryG = mixDry (mix);
+        const float loop = juce::jmax (3.0f, a);
         REV2_FX_FADE_IN
         float wetL, wetR;
         if (stereo)
         {
-            wetL = line[0].read (a);
-            wetR = line[1].read (a);
-            line[0].push (inFade * l[i] + b * wetL);
-            line[1].push (inFade * r[i] + b * wetR);
+            // The sides cross on every pass: left's first echo comes out on the right, its
+            // second on the left, and so on.
+            const float back0 = line[1].read (loop), back1 = line[0].read (loop);
+            wetL = line[1].read (a + late);
+            wetR = line[0].read (a + late);
+            line[0].push (inFade * l[i] + b * back0);
+            line[1].push (inFade * r[i] + b * back1);
         }
         else
         {
-            float d = line[0].read (a);
+            float back = line[0].read (loop), d = line[0].read (a + late);
             if (bbd)
             {
-                // A bucket-brigade line: band-limited, darker the longer it is, and it rounds
-                // off loud repeats instead of clipping them.
-                const float lpCoef = lowPassCoef (juce::jlimit (1500.0f, 8000.0f, 2500.0f * std::sqrt (0.25f * (float) sr / a)), sr);
-                d = loopLp2[0].lp (loopLp[0].lp (d, lpCoef), lpCoef);
-                d -= loopHp[0].lp (d, hpCoef);
-                // (The small lift: measured, its repeats die away no faster than the other delays' do.)
-                line[0].push (4.0f * std::tanh (0.25f * (inFade * 0.5f * (l[i] + r[i]) + b * (1.0f + 0.12f * b * b * b * b) * d)));
+                // The bucket-brigade line loses some top on every pass and turns the repeats
+                // over: every second one comes back upside down. It rounds loud repeats off.
+                d = wetLp[0].lp (d, lpCoef);
+                back = -4.0f * std::tanh (0.25f * loopLp[0].lp (back, lpCoef));
             }
-            else
-                line[0].push (inFade * 0.5f * (l[i] + r[i]) + b * d);
+            line[0].push (inFade * 0.5f * (l[i] + r[i]) + b * back);
             wetL = wetR = d;
         }
-        l[i] = dryG * l[i] + wetG * (wetL);
-        r[i] = dryG * r[i] + wetG * (wetR);
+        // (the echoes come back a little duller than the dry sound: 1 dB down at 7.5 kHz)
+        l[i] = dryG * l[i] + wetG * crossLp[0].lp (wetL, topCoef);
+        r[i] = dryG * r[i] + wetG * crossLp[1].lp (wetR, topCoef);
     }
 }
 
 void Rev2Effects::chorusBlock (float* l, float* r, int n)
 {
-    // Measured on Tim's Rev2 (CALIBRATE top-up and EXTRA TESTS, wet only): rate and depth laws
-    // in chorusHz and below; the two sides come out partly opposed (left/right correlation
-    // -0.38 on noise at every rate), which is what makes it wide.
-    REV2_FX_BEGIN (chorusHz (target.p1), juce::jlimit (0.0f, 1.0f, target.p2 / 127.0f))
-    const float paramCoef = coefFor (0.02, sr), lpCoef = lowPassCoef (9000.0f, sr);
-    const float base = 0.010f * (float) sr;
+    // Taken apart from the noise recordings (half mix: the dry sound is left plus right, the wet one
+    // left minus right), where this explains 98% of the wet sound at every rate and depth.
+    // Two taps, left's and right's, sweep against each other in a straight-line triangle:
+    // 25.2 ms down to 7.8 ms and 48.4 ms down to 31 ms at full depth. Each side then takes the
+    // other's tap away from its own, but only above about 400 Hz. That is what makes it wide, and
+    // why it all but cancels in mono. The right side comes out one 48 kHz sample late.
+    REV2_FX_BEGIN (chorusHz (target.p1), juce::jlimit (0.0f, 127.0f, target.p2))
+    const float paramCoef = coefFor (0.02, sr), hpCoef = lowPassCoef (390.0f, sr), shelfCoef = lowPassCoef (120.0f, sr);
+    // The Rev2 reads its line at 48 kHz, straight between two samples, which dulls the top
+    // (1 dB at 8 kHz, 5 at 16). The second value is the same tap one 48 kHz sample later.
+    const float step = (float) (sr / 48000.0);
+    const auto tap = [step] (const Delay& d, float ms, float& now, float& after)
+    {
+        const float at = 48.0f * ms, whole = std::floor (at), f = at - whole;
+        const float x0 = d.read (whole * step), x1 = d.read ((whole + 1.0f) * step), x2 = d.read ((whole + 2.0f) * step);
+        now = x0 + f * (x1 - x0);
+        after = x1 + f * (x2 - x1);
+    };
 
     for (int i = 0; i < n; ++i)
     {
         a += paramCoef * (targetA - a);
         b += paramCoef * (targetB - b);
         mix += mixCoef * (mixTarget - mix);
-        const float wetG = mixWet (mix), dryG = mixDry (mix);
-        lfoPhase += a / (float) sr;
-        if (lfoPhase >= 1.0f) lfoPhase -= 1.0f;
-        const float lfo = std::sin (2.0f * pi * lfoPhase);
-        // Measured: sweep depth 5.7 ms x (depth / 127) ^ 0.65, nothing at 0.
-        const float sweep = 0.00566f * std::pow (b, 0.65f) * (float) sr;
-        // Left and right sweep in opposite directions, which is where the width comes from.
-        const float wetL = wetLp[0].lp (line[0].read (base + sweep * lfo), lpCoef);
-        const float wetR = (wetLp[1].lp (line[1].read (base - sweep * lfo), lpCoef) - 0.38f * wetL) * 0.935f;
+        wet += mixCoef * (wetTarget - wet);
+        const float wetG = mixWet (wet), dryG = mixDry (mix);
+        const float up = 1.0f - std::abs (2.0f * lfoPhase - 1.0f), range = 0.17f + 0.13575f * b;
+        moveLfo();
+        const float t1 = 25.18f - 0.0007f * b - range * up, t2 = 48.37f - 0.0006f * b - range * (1.0f - up);
         REV2_FX_FADE_IN
         line[0].push (inFade * l[i]);
         line[1].push (inFade * r[i]);
-        l[i] = dryG * l[i] + wetG * (wetL);
-        r[i] = dryG * r[i] + wetG * (wetR);
+        float own1, late1, own2, late2;
+        tap (line[0], t1, own1, late1);
+        tap (line[1], t2, own2, late2);
+        // (the taps lose half a decibel under about 120 Hz)
+        const float wetL = 0.69f * (own1 - 0.07f * wetLp[0].lp (own1, shelfCoef)) - 0.485f * (own2 - crossLp[0].lp (own2, hpCoef));
+        const float wetR = 0.69f * (late2 - 0.07f * wetLp[1].lp (late2, shelfCoef)) - 0.485f * (late1 - crossLp[1].lp (late1, hpCoef));
+        l[i] = dryG * l[i] + wetG * wetL;
+        r[i] = dryG * r[i] + wetG * wetR;
     }
 }
 
 void Rev2Effects::phaserBlock (float* l, float* r, int n)
 {
-    REV2_FX_BEGIN (lfoHz (target.p1), juce::jlimit (0.0f, 1.0f, target.p2 / 127.0f))
-    const float paramCoef = coefFor (0.02, sr);
-    // Six all-pass stages give three notches once mixed with the dry signal.
-    const float feedback = type == 5 ? 0.78f : type == 6 ? 0.40f : 0.25f;
-    const float centre = type == 7 ? 520.0f : 760.0f, octaves = type == 7 ? 2.6f : 2.2f;
-    const float wetGain = 1.0f - 0.4f * feedback;
+    // Worked out from the noise recordings, slice by slice, with the all-pass corner left free:
+    // High   8 stages, their corners a little apart, 0.83 fed back, swept 150 Hz to 2.4 kHz in a
+    //        straight-line triangle
+    // Low    6 stages, 0.43 fed back, 232 Hz to 3.9 kHz, the same triangle
+    // Mst    6 stages with their corners spread over a ratio of 9, 0.1 fed back; the triangle
+    //        is squared and then smoothed (94 ms), so a fast sweep is a small one, as an optical
+    //        phaser's is
+    // High and Low come out of the right side 11.6 ms behind the left. All three sit 94 samples
+    // behind the dry sound, which puts a fine comb over the notches.
+    REV2_FX_BEGIN (phaserHz (target.p1), juce::jlimit (0.0f, 127.0f, target.p2))
+    const float paramCoef = coefFor (0.02, sr), lagCoef = coefFor (0.0938, sr);
+    const bool master = type == 7;
+    const int stages = type == 5 ? 8 : 6;
+    const float feedback = type == 5 ? 0.835f : type == 6 ? 0.43f : 0.1f;
+    const float level = type == 5 ? 0.80f : type == 6 ? 0.78f : 0.69f;
+    const float step = (float) (sr / 48000.0), lag[2] = { 94.1f * step, (master ? 94.1f : 650.25f) * step };
+    static const float spreads[3][8] = { { 0.4025f, 0.5220f, 0.6771f, 0.8781f, 1.1388f, 1.4770f, 1.9155f, 2.4843f },
+                                         { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f },
+                                         { 0.3329f, 0.5169f, 0.8025f, 1.2461f, 1.9348f, 3.0042f } };
+    const float* spread = spreads[type - 5];
 
     for (int i = 0; i < n; ++i)
     {
         a += paramCoef * (targetA - a);
         b += paramCoef * (targetB - b);
         mix += mixCoef * (mixTarget - mix);
-        const float wetG = mixWet (mix), dryG = mixDry (mix);
-        lfoPhase += a / (float) sr;
-        if (lfoPhase >= 1.0f) lfoPhase -= 1.0f;
-        if ((controlCount++ & 7) == 0)
+        wet += mixCoef * (wetTarget - wet);
+        const float wetG = level * mixWet (wet), dryG = mixDry (mix);
+        const float up = 1.0f - std::abs (2.0f * lfoPhase - 1.0f);        // 0 at the start of a cycle, 1 half way
+        moveLfo();
+        if (master)
         {
-            const float lfo = type == 7 ? 4.0f * std::abs (lfoPhase - 0.5f) - 1.0f      // triangle
-                                        : std::sin (2.0f * pi * lfoPhase);
-            const float hz = juce::jmin (0.45f * (float) sr, centre * std::pow (2.0f, octaves * b * lfo));
-            const float t = std::tan (pi * hz / (float) sr);
-            apCoef = (t - 1.0f) / (t + 1.0f);
+            const float to = 30.6f + b / 127.0f * (19.6f + 75.2f * up) * (19.6f + 75.2f * up);
+            sweepHz = sweepHz < 0.0f ? to : sweepHz + lagCoef * (to - sweepHz);
         }
+        else
+            sweepHz = type == 5 ? 150.0f + 17.6f * b * up : 232.0f + 28.65f * b * up;
+        if ((controlCount++ & 7) == 0)
+            for (int s = 0; s < stages; ++s)
+            {
+                const float t = std::tan (pi * juce::jmin (0.45f * (float) sr, sweepHz * spread[s]) / (float) sr);
+                apCoef[s] = (t - 1.0f) / (t + 1.0f);
+            }
+        REV2_FX_FADE_IN
         float* io[2] = { l + i, r + i };
         for (int c = 0; c < 2; ++c)
         {
-            float x = *io[c] + feedback * phaserOut[c];
-            for (auto& state : ap[c])
+            float x = inFade * *io[c] + feedback * phaserOut[c];
+            for (int s = 0; s < stages; ++s)
             {
-                const float y = apCoef * x + state;
-                state = x - apCoef * y;
+                const float y = apCoef[s] * x + ap[c][s];
+                ap[c][s] = x - apCoef[s] * y;
                 x = y;
             }
             phaserOut[c] = x;
-            *io[c] = dryG * *io[c] + wetG * (x * wetGain);
+            line[c].push (x);
+            *io[c] = dryG * *io[c] + wetG * line[c].read (lag[c] + 1.0f);
         }
     }
 }
 
 void Rev2Effects::flangerBlock (float* l, float* r, int n)
 {
-    REV2_FX_BEGIN (lfoHz (target.p1), juce::jlimit (0.0f, 1.0f, target.p2 / 127.0f))
-    const float paramCoef = coefFor (0.02, sr);
-    // Through-zero: one copy sits at a fixed short delay while the other sweeps from in front
-    // of it to behind it. The guide says to run the flangers fully wet, so both copies are in
-    // the wet signal.
-    const float fixed = 0.0025f * (float) sr;
-    const float feedback = type == 8 ? 0.7f : 0.0f;
+    // Measured: one swept delay a side, 0.08 to 2.8 ms at full depth round a middle of 1.43 ms, on a
+    // sine, the right side a sixteenth of a cycle behind the left. The dry sound is held back to
+    // the middle, so at half mix the sweep passes through zero. Flanger 1 feeds 0.69 back, upside
+    // down on the left and right way up on the right; Flanger 2 feeds nothing back.
+    REV2_FX_BEGIN (flangerHz (target.p1), juce::jlimit (0.0f, 127.0f, target.p2))
+    const float paramCoef = coefFor (0.02, sr), step = (float) (sr / 48000.0);
+    const float feedback[2] = { type == 8 ? -0.69f : 0.0f, type == 8 ? 0.69f : 0.0f };
+    constexpr float middle = 68.5f, level = 0.9f;
+    // Switching the flanger in or out slides the dry sound between on time and held back, once there is
+    // something in the line to slide to: no click.
+    const float lateTarget = type == target.type ? 1.0f : 0.0f;
 
     for (int i = 0; i < n; ++i)
     {
+        if (dryFill < (int) (middle * step) + 4) ++dryFill;
+        else dryLate += inFadeCoef * (lateTarget - dryLate);
         a += paramCoef * (targetA - a);
         b += paramCoef * (targetB - b);
         mix += mixCoef * (mixTarget - mix);
-        const float wetG = mixWet (mix), dryG = mixDry (mix);
-        lfoPhase += a / (float) sr;
-        if (lfoPhase >= 1.0f) lfoPhase -= 1.0f;
-        const float lfo = std::sin (2.0f * pi * lfoPhase);
+        wet += mixCoef * (wetTarget - wet);
+        const float wetG = level * mixWet (wet), dryG = mixDry (mix);
+        const float at[2] = { lfoPhase + 0.0625f, lfoPhase };
+        moveLfo();
         REV2_FX_FADE_IN
-        const float swept = 3.0f + fixed * (1.0f + lfo * (0.15f + 0.85f * b));
         float* io[2] = { l + i, r + i };
         for (int c = 0; c < 2; ++c)
         {
-            const float moving = line[c].read (swept), still = line[c].read (3.0f + fixed);
-            line[c].push (inFade * *io[c] + feedback * feedbackState[c]);
-            feedbackState[c] = moving;
-            *io[c] = dryG * *io[c] + wetG * (0.5f * (moving + still));
+            const float back = middle + 0.512f * b * std::sin (2.0f * pi * at[c]), whole = std::floor (back), f = back - whole;
+            const float x0 = line[c].read (whole * step), moving = x0 + f * (line[c].read ((whole + 1.0f) * step) - x0);
+            const float x = inFade * *io[c];
+            line[c].push (x + feedback[c] * moving);
+            const float dry = *io[c] + dryLate * (dryLine[c].read (middle * step) - *io[c]);
+            dryLine[c].push (*io[c]);
+            *io[c] = dryG * dry + wetG * moving;
         }
     }
 }
 
 void Rev2Effects::reverbBlock (float* l, float* r, int n)
 {
-    REV2_FX_BEGIN (reverbSeconds (target.p1), reverbColourHz (target.p2))
+    REV2_FX_BEGIN (reverbSeconds (target.p1), target.p2)
     const float blockCoef = coefFor (0.05, sr / juce::jmax (1, n));
     a += blockCoef * (targetA - a);
     b += blockCoef * (targetB - b);
@@ -428,16 +508,17 @@ void Rev2Effects::reverbBlock (float* l, float* r, int n)
     }
     // The tail itself loses a little top each time round; the colour knob shapes what comes out.
     const float dampCoef = lowPassCoef (juce::jmin (14000.0f, 0.45f * (float) sr), sr);
-    const float toneCoef = lowPassCoef (juce::jmin (b, 0.45f * (float) sr), sr);
-    const float lowCut = reverbLowCutHz (target.p2);
-    const float lowCutCoef = lowCut > 1.0f ? lowPassCoef (lowCut, sr) : 0.0f;
+    const auto atRate = [this] (float c) { return 1.0f - std::pow (1.0f - c, 48000.0f / (float) sr); };   // a coefficient at the Rev2's 48 kHz
+    const float toneCoef = atRate (reverbTopCoef (b)), lowCutCoef = atRate (reverbLowCutCoef (b));
     const float dcCoef = lowPassCoef (20.0f, sr);
-    const float pre = 0.008f * (float) sr, wobble = 5.0f * (float) (sr / 48000.0);
+    const int topStep = juce::jlimit (1, 7, juce::roundToInt (sr / 48000.0));
+    const float pre = 0.008f * (float) sr, early = 0.023f * (float) sr, wobble = 5.0f * (float) (sr / 48000.0);
 
     for (int s = 0; s < n; ++s)
     {
         mix += mixCoef * (mixTarget - mix);
-        const float wetG = mixWet (mix), dryG = mixDry (mix);
+        wet += mixCoef * (wetTarget - wet);
+        const float wetG = mixWet (wet), dryG = mixDry (mix);
         reverbPhase += 0.61f / (float) sr;
         if (reverbPhase >= 1.0f) reverbPhase -= 1.0f;
 
@@ -460,13 +541,15 @@ void Rev2Effects::reverbBlock (float* l, float* r, int n)
 
         // Feedback delay network. Two lines move very slightly, which keeps a long tail from
         // ringing on fixed pitches.
-        float out[numLines], sum = 0.0f;
+        float out[numLines], heard[numLines], sum = 0.0f;
         for (int i = 0; i < numLines; ++i)
         {
             float length = fdnLength[i];
             if (i == 1) length += wobble * std::sin (2.0f * pi * reverbPhase);
             if (i == 6) length += wobble * std::cos (2.0f * pi * reverbPhase);
-            float o = fdnDamp[i].lp (fdn[i].read (length), dampCoef);
+            heard[i] = fdn[i].read (length - early);     // measured: the first echo is 26.5 ms behind the note
+            const float raw = fdn[i].read (length);
+            float o = raw + 0.5f * (fdnDamp[i].lp (raw, dampCoef) - raw);
             o -= fdnDc[i].lp (o, dcCoef);
             out[i] = o;
             sum += o;
@@ -475,10 +558,15 @@ void Rev2Effects::reverbBlock (float* l, float* r, int n)
         for (int i = 0; i < numLines; ++i)
             fdn[i].push ((out[i] - sum) * fdnGain[i] + in[i & 1] * ((i & 2) != 0 ? -0.5f : 0.5f));
 
-        // The low-pass never takes the top away entirely (measured: it levels off about 20 dB down).
-        float wetL = 0.45f * (out[0] - out[2] + out[4] - out[6]), wetR = 0.45f * (out[1] - out[3] + out[5] - out[7]);
-        wetL = 0.92f * wetLp[0].lp (wetL, toneCoef) + 0.08f * wetL;
-        wetR = 0.92f * wetLp[1].lp (wetR, toneCoef) + 0.08f * wetR;
+        float wetL = 0.45f * (heard[0] - heard[2] + heard[4] - heard[6]), wetR = 0.45f * (heard[1] - heard[3] + heard[5] - heard[7]);
+        // Measured: the very top is dull at any colour, 6 dB down at 16 kHz and 12 at 20, which is
+        // what reading between two samples at 48 kHz does.
+        const int was = (topPos + 8 - topStep) & 7;
+        topHist[0][topPos] = wetL;
+        topHist[1][topPos] = wetR;
+        wetL = wetLp[0].lp (0.5f * (wetL + topHist[0][was]), toneCoef);
+        wetR = wetLp[1].lp (0.5f * (wetR + topHist[1][was]), toneCoef);
+        topPos = (topPos + 1) & 7;
         if (lowCutCoef > 0.0f)
         {
             wetL -= loopHp[0].lp (wetL, lowCutCoef);
@@ -493,33 +581,33 @@ void Rev2Effects::reverbBlock (float* l, float* r, int n)
 void Rev2Effects::ringBlock (float* l, float* r, int n)
 {
     // (0.5: the Rev2 counts middle C as 130.8 Hz for this.)
-    REV2_FX_BEGIN (ringHz (target.p1, target.p2 >= 64.0f, 0.5f * target.lowestNoteHz), 0.0f)
+    const bool track = target.p2 >= 1.0f;
+    REV2_FX_BEGIN (ringHz (target.p1, track, 0.5f * target.lowestNoteHz, false), ringHz (target.p1, track, 0.5f * target.lowestNoteHz, true))
     const float paramCoef = coefFor (0.01, osr);
 
     for (int i = 0; i < n; ++i)
     {
         a += paramCoef * (targetA - a);
+        b += paramCoef * (targetB - b);
         mix += mixCoefOs * (mixTarget - mix);
-        const float wetG = mixWet (mix), dryG = mixDry (mix);
+        wet += mixCoefOs * (wetTarget - wet);
+        const float wetG = 0.845f * mixWet (wet), dryG = mixDry (mix);
         ringPhase += (double) a / osr;
         if (ringPhase >= 1.0) ringPhase -= 1.0;
-        const float carrier = (float) std::sin (2.0 * 3.14159265358979 * ringPhase);
-        l[i] = dryG * l[i] + wetG * (l[i] * carrier);
-        r[i] = dryG * r[i] + wetG * (r[i] * carrier);
+        ringPhaseR += (double) b / osr;
+        if (ringPhaseR >= 1.0) ringPhaseR -= 1.0;
+        l[i] = dryG * l[i] + wetG * late (0, l[i]) * (float) std::sin (2.0 * 3.14159265358979 * ringPhase);
+        r[i] = dryG * r[i] + wetG * late (1, r[i]) * (float) std::sin (2.0 * 3.14159265358979 * ringPhaseR);
     }
 }
 
 void Rev2Effects::distortionBlock (float* l, float* r, int total)
 {
     REV2_FX_BEGIN (std::pow (10.0f, distortionGainDb (target.p1) / 20.0f), distortionToneHz (target.p2))
-    const float paramCoef = coefFor (0.01, osr), dcCoef = lowPassCoef (12.0f, osr);
-    // The voices reach the output stage about 10 dB over its nominal level, so the drive is set
-    // against that, and the result is brought back up afterwards.
-    // Up to about 165 on the knob one voice passes clean and only the level changes; chords
-    // and the top of the knob push into the clipper. (Measured: the level. The hardware's
-    // harmonics above 180 grow without its peaks flattening, which a plain clipper does not do.)
-    const float push = 1.2f * std::pow (10.0f, juce::jmax (0.0f, target.p1 - 165.0f) * 0.006f);
-    const float inScale = push, outScale = std::pow (push / 1.2f, 0.75f) / push, bias = 0.0f;
+    const float paramCoef = coefFor (0.01, osr), dcCoef = lowPassCoef (25.7f, osr);
+    // The curve is a hard clip: straight, then flat (measured cycle by cycle). A 26 Hz high-pass
+    // follows it, which makes the tops of a clipped wave lean over.
+    ceiling += juce::jlimit (0.0f, 1.0f, paramCoef * (float) total) * (distortionCeiling (target.p1) - ceiling);
 
     for (int start = 0; start < total; start += clipBlock)
     {
@@ -531,14 +619,13 @@ void Rev2Effects::distortionBlock (float* l, float* r, int total)
         for (int i = 0; i < n; ++i)
         {
             a += paramCoef * (targetA - a);
-            work[0][i] = io[0][i] * inScale * a + bias;
-            work[1][i] = io[1][i] * inScale * a + bias;
+            work[0][i] = late (0, io[0][i]) * a / ceiling;
+            work[1][i] = late (1, io[1][i]) * a / ceiling;
         }
 
         // Clip, four times higher again than the voices run (about 768 kHz), and with
-        // first-order antiderivative anti-aliasing on top: the output is the average of tanh
-        // over the step from the last sample to this one. A full-level square wave from the
-        // top of the keyboard then folds back more than 70 dB down.
+        // first-order antiderivative anti-aliasing on top: the output is the average of the clipped
+        // curve over the step from the last sample to this one.
         juce::dsp::AudioBlock<float> block (work, 2, (size_t) n);
         auto up = clipUp->processSamplesUp (block);
         for (int c = 0; c < 2; ++c)
@@ -548,9 +635,9 @@ void Rev2Effects::distortionBlock (float* l, float* r, int total)
             for (int i = 0; i < 4 * n; ++i)
             {
                 const double v = (double) x[i], av = std::abs (v);
-                const double big = av + std::log1p (std::exp (-2.0 * av)) - 0.6931471805599453;   // ln cosh
+                const double big = av < 1.0 ? 0.5 * v * v : av - 0.5;      // the curve's area
                 const double step = v - last;
-                x[i] = (float) (std::abs (step) > 1.0e-6 ? (big - lastBig) / step : std::tanh (0.5 * (v + last)));
+                x[i] = (float) (std::abs (step) > 1.0e-6 ? (big - lastBig) / step : juce::jlimit (-1.0, 1.0, 0.5 * (v + last)));
                 last = v;
                 lastBig = big;
             }
@@ -559,18 +646,19 @@ void Rev2Effects::distortionBlock (float* l, float* r, int total)
         }
         clipUp->processSamplesDown (block);
 
-        // Remove the offset the lopsided clipper leaves, then tone and level.
+        // High-pass, tone and level.
         for (int i = 0; i < n; ++i)
         {
             b += paramCoef * (targetB - b);
             mix += mixCoefOs * (mixTarget - mix);
-            const float wetG = mixWet (mix), dryG = mixDry (mix);
+            wet += mixCoefOs * (wetTarget - wet);
+            const float wetG = mixWet (wet), dryG = mixDry (mix);
             const float toneCoef = (i & 15) == 0 || i == 0 ? (lastToneCoef = lowPassCoef (juce::jmin (b, 0.45f * (float) osr), osr)) : lastToneCoef;
             for (int c = 0; c < 2; ++c)
             {
                 float out = work[c][i];
                 out -= distDc[c].lp (out, dcCoef);
-                out = distTone[c].lp (out, toneCoef) * outScale;
+                out = distTone[c].lp (out, toneCoef) * ceiling;
                 io[c][i] = dryG * io[c][i] + wetG * out;
             }
         }
@@ -587,7 +675,8 @@ void Rev2Effects::highPassBlock (float* l, float* r, int n)
         a += paramCoef * (targetA - a);
         b += paramCoef * (targetB - b);
         mix += mixCoefOs * (mixTarget - mix);
-        const float wetG = mixWet (mix), dryG = mixDry (mix);
+        wet += mixCoefOs * (wetTarget - wet);
+        const float wetG = mixWet (wet), dryG = mixDry (mix);
         if ((i & 15) == 0 || svfG == 0.0f)
         {
             svfG = std::tan (pi * juce::jmin (a, 0.45f * (float) osr) / (float) osr);
@@ -597,13 +686,13 @@ void Rev2Effects::highPassBlock (float* l, float* r, int n)
         float* io[2] = { l + i, r + i };
         for (int c = 0; c < 2; ++c)
         {
-            const float x = *io[c];
+            const float dry = *io[c], x = late (c, dry);
             const float v3 = x - svf2[c];
             const float v1 = a1 * svf1[c] + a2 * v3;
             const float v2 = svf2[c] + a2 * svf1[c] + a3 * v3;
             svf1[c] = 2.0f * v1 - svf1[c];
             svf2[c] = 2.0f * v2 - svf2[c];
-            *io[c] = dryG * x + wetG * (x - svfK * v1 - v2);
+            *io[c] = dryG * dry + wetG * (x - svfK * v1 - v2);
         }
     }
 }
