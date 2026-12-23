@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include "Version.h"
 #include "Rev2Variations.h"
 
 using namespace Rev2Colours;
@@ -55,6 +56,11 @@ public:
             slider.onValueChange = [this] { if (! updating) changed ((int) slider.getValue()); };
             addAndMakeVisible (slider);
         }
+        led.onContext = slider.onContext = combo.onContext = [this]
+        {
+            if (auto* dd = def())
+                panel.showMapMenu (Rev2LinkProcessor::midiTargetFor (*dd, panel.layer), *this);
+        };
         refresh();
     }
 
@@ -109,9 +115,17 @@ public:
     void paint (juce::Graphics& g) override
     {
         auto r = getLocalBounds();
+        // Waiting for a controller knob: the name lights up.
+        auto* d = def();
+        const bool learning = d != nullptr && panel.processor.getMidiLearnTarget() == Rev2LinkProcessor::midiTargetFor (*d, panel.layer);
+        if (learning && kind == Kind::led)
+        {
+            g.setColour (Rev2Colours::led);
+            g.drawRoundedRectangle (r.toFloat().reduced (1.5f), 4.0f, 1.0f);
+        }
         if (kind != Kind::led)
         {
-            g.setColour (legend);
+            g.setColour (learning ? Rev2Colours::led : legend);
             g.setFont (Rev2Look::legendFont());
             g.drawFittedText (juce::String (label).toUpperCase(), r.removeFromBottom (24), juce::Justification::centredTop, 2);
         }
@@ -157,9 +171,9 @@ private:
     juce::String idTemplate;
     juce::String label;
     Kind kind = Kind::knob;
-    juce::Slider slider;
-    juce::ComboBox combo;
-    juce::ToggleButton led;
+    MapClick<juce::Slider> slider;
+    MapClick<juce::ComboBox> combo;
+    MapClick<juce::ToggleButton> led;
     juce::String valueText;
     bool updating = false;
 };
@@ -257,53 +271,195 @@ public:
 };
 
 //==============================================================================
-// Preset list: every program found in the chosen folder and its subfolders. Click or
-// arrow keys to audition. Filter by sound type, bank, favourites or words; the panel's
-// < > buttons then step through the same list. Right-click a preset to set its type.
-class PresetBrowser : public Overlay
+// The preset library, over the whole panel (see PresetTags.h). It closes with its own
+// buttons, Esc, Return or a double-click, never by clicking beside it.
+class PresetBrowser : public Overlay,
+                      private juce::Timer
 {
 public:
     explicit PresetBrowser (Rev2Panel& p)
-        : Overlay (p, "PRESETS", juce::Rectangle<int> (780, 650).withCentre ({ Rev2Panel::panelWidth / 2, Rev2Panel::panelHeight / 2 })),
+        : Overlay (p, {}, juce::Rectangle<int> (Rev2Panel::panelWidth - 80, Rev2Panel::panelHeight - 50).withCentre ({ Rev2Panel::panelWidth / 2, Rev2Panel::panelHeight / 2 })),
           browser (p.processor, { lcdText, dimLegend, led.withAlpha (0.85f), frame, lcdBack }, [] (float size) { return Rev2Look::legendFont (size); })
     {
-        auto inner = box.reduced (16).withTrimmedTop (22);
-        auto top = inner.removeFromTop (26);
-        folderButton.setBounds (top.removeFromLeft (120));
-        top.removeFromLeft (8);
-        rescanButton.setBounds (top.removeFromLeft (80));
-        top.removeFromLeft (8);
-        copyButton.setBounds (top.removeFromLeft (130));
-        saveButton.setBounds (top.removeFromRight (120));
-        inner.removeFromTop (8);
-        browser.setBounds (inner);
-
-        folderButton.onClick = [this] { chooseFolder(); };
-        rescanButton.onClick = [this] { panel.processor.rescanPresets(); };
-        copyButton.onClick = [this] { panel.processor.toggleCopyFromSynth(); };
-        saveButton.onClick = [this]
-        {
-            const auto result = panel.processor.saveCurrentToFolder();
-            if (result.failed())
-                panel.showValue ("Save", result.getErrorMessage());
+        browser.setBounds (box.reduced (16, 14));
+        browser.onClose = [this] { panel.closeOverlays(); };
+        browser.onError = [this] (const juce::String& message) { panel.showValue ("Save", message); };
+        browser.menuItems = {
+            { "Choose the preset folder...", [this] { chooseFolder(); } },
+            { panel.processor.isCopyingFromSynth() ? "Stop copying from the Rev2" : "Copy every program from the Rev2", [this] { panel.processor.toggleCopyFromSynth(); } },
+            { "Send my favourites to the Rev2...", [this] { askSendFavourites(); } },
+            { "Put a backup back on the Rev2...", [this] { askRestore(); } },
+            { "Show the Rev2 backups in Finder", [this] { auto f = panel.processor.getBackupFolder(); f.createDirectory(); f.revealToUser(); } },
         };
-
-        for (juce::Component* c : std::initializer_list<juce::Component*> { &folderButton, &rescanButton, &copyButton, &saveButton, &browser })
-            addAndMakeVisible (c);
+        browser.isHidden = [this] (int index) { return panel.processor.isHidden (index); };
+        browser.onDeleteKey = [this] (int index) { askDelete (index); };
+        browser.addRowItems = [this] (juce::PopupMenu& menu, int index)
+        {
+            auto& proc = panel.processor;
+            menu.addItem (1000, "Store in a Rev2 slot...");
+            if (proc.isHidden (index))
+                menu.addItem (1002, "Show again (unhide)");
+            else
+                menu.addItem (1001, proc.hasOwnFile (index) ? "Delete (move to the Trash)..." : "Delete (hide from the list)...");
+        };
+        browser.rowItemChosen = [this] (int id, int index)
+        {
+            if (id == 1000)       askStore (index);
+            else if (id == 1001)  askDelete (index);
+            else if (id == 1002)  { panel.processor.unhidePreset (index); rebuild(); }
+        };
+        addAndMakeVisible (browser);
+        if (panel.processor.isSlotJobRunning())
+            showProgress();
 
         // Look again every time it opens, so banks added since (like From Diva) show up.
         panel.processor.rescanPresets();
         rebuild();
     }
 
+    void mouseDown (const juce::MouseEvent&) override {}
+
+    void askForScreenshot (int question)
+    {
+        if (question == 1)       askStore (3);
+        else if (question == 2)  askSendFavourites();
+        else if (question == 3)  askDelete (3);
+    }
+
     void rebuild()
     {
         const auto folder = panel.processor.getPresetFolder();
-        browser.setFolderText (folder.isDirectory() ? folder.getFullPathName() : "Choose a folder containing .syx preset files");
+        browser.setFolderText (folder.isDirectory() ? folder.getFullPathName() : "Choose a folder containing .syx preset files (MENU)");
         browser.rebuild();
     }
 
 private:
+    // Everything that deletes, or writes to the Rev2's own memory, asks in the bottom row first.
+    void say (const juce::String& text) { browser.showBar (text, {}, nullptr, {}, {}, "OK"); }
+
+    // The preset a question was asked about, as long as the list hasn't changed under it.
+    bool stillThere (int index, const juce::String& key) const
+    {
+        auto& presets = panel.processor.getPresets();
+        return juce::isPositiveAndBelow (index, (int) presets.size()) && presets[(size_t) index].tagKey() == key;
+    }
+
+    void askDelete (int index)
+    {
+        auto& proc = panel.processor;
+        if (busy() || ! juce::isPositiveAndBelow (index, (int) proc.getPresets().size()) || proc.isHidden (index))
+            return;
+        const auto& p = proc.getPresets()[(size_t) index];
+        const bool trash = proc.hasOwnFile (index);
+        browser.showBar (trash ? "Delete \"" + p.name + "\"? Its file goes to the Trash."
+                               : "Hide \"" + p.name + "\"? It stays in its bank file. MENU > Show hidden presets brings it back.",
+                         trash ? "DELETE" : "HIDE",
+                         [this, index, key = p.tagKey()] (int, int)
+                         {
+                             if (! stillThere (index, key))
+                                 return;
+                             const auto result = panel.processor.deletePreset (index);
+                             rebuild();
+                             if (result.failed())
+                                 say (result.getErrorMessage());
+                         });
+    }
+
+    void askStore (int index)
+    {
+        auto& proc = panel.processor;
+        if (busy() || ! juce::isPositiveAndBelow (index, (int) proc.getPresets().size()))
+            return;
+        const auto& p = proc.getPresets()[(size_t) index];
+        juce::StringArray slots;
+        for (int i = 1; i <= 128; ++i)
+            slots.add ("P" + juce::String (i).paddedLeft ('0', 3));
+        browser.showBar ("Store \"" + p.name + "\" on the Rev2, replacing what is in this slot (backed up first):", "STORE",
+                         [this, index, key = p.tagKey()] (int bank, int slot)
+                         {
+                             if (! stillThere (index, key))
+                                 return;
+                             const auto result = panel.processor.storePresetToSlot (index, bank, slot);
+                             if (result.failed()) say (result.getErrorMessage()); else showProgress();
+                         },
+                         { "U1", "U2", "U3", "U4" }, slots);
+        browser.setBarChoice (3, 127);   // the last slot of the last bank, the one least likely to be missed
+    }
+
+    void askSendFavourites()
+    {
+        auto& proc = panel.processor;
+        if (busy())
+            return;
+        juce::String problem;
+        const auto plan = proc.favouritesPlan (problem);
+        if (plan.empty())
+        {
+            say (problem);
+            return;
+        }
+        int favourites = 0;
+        for (int i = 0; i < (int) proc.getPresets().size(); ++i)
+            if (proc.isFavourite (i) && ! proc.isHidden (i))
+                ++favourites;
+        browser.showBar ("Fill the Rev2's U1 to U4 with your " + juce::String (favourites) + " favourites and blank the other "
+                             + juce::String (512 - favourites) + " slots? All 512 are backed up first.", "SEND",
+                         [this] (int, int)
+                         {
+                             const auto result = panel.processor.sendFavouritesToSynth();
+                             if (result.failed()) say (result.getErrorMessage()); else showProgress();
+                         });
+    }
+
+    void askRestore()
+    {
+        if (busy())
+            return;
+        const auto names = panel.processor.slotBackups();
+        if (names.isEmpty())
+        {
+            say ("No backups yet. One is made every time something is stored on the Rev2.");
+            return;
+        }
+        browser.showBar ("Put this backup back on the Rev2 (what is there now is backed up first):", "RESTORE",
+                         [this, names] (int choice, int)
+                         {
+                             const auto result = panel.processor.restoreBackup (names[choice]);
+                             if (result.failed()) say (result.getErrorMessage()); else showProgress();
+                         },
+                         names);
+    }
+
+    // While something is being written to the Rev2 the bottom row belongs to its progress.
+    bool busy()
+    {
+        if (! panel.processor.isSlotJobRunning())
+            return false;
+        showProgress();
+        return true;
+    }
+
+    void showProgress()
+    {
+        browser.showBar (panel.processor.slotJobText(), {}, nullptr, {}, {}, "STOP", [this] { panel.processor.stopSlotJob(); });
+        startTimerHz (5);
+    }
+
+    void timerCallback() override
+    {
+        auto& proc = panel.processor;
+        if (proc.isSlotJobRunning())
+        {
+            if (browser.isBarShowing())
+                browser.setBarText (proc.slotJobText());
+            else
+                showProgress();
+            return;
+        }
+        stopTimer();
+        say (proc.slotJobText());
+    }
+
     void chooseFolder()
     {
         auto start = panel.processor.getPresetFolder();
@@ -318,7 +474,6 @@ private:
                               });
     }
 
-    juce::TextButton folderButton { "CHOOSE FOLDER" }, rescanButton { "RESCAN" }, copyButton { "COPY FROM SYNTH" }, saveButton { "SAVE CURRENT" };
     PresetTags::Browser<Rev2LinkProcessor> browser;
     std::unique_ptr<juce::FileChooser> chooser;
 };
@@ -576,7 +731,7 @@ namespace
           { "PRINT",          { "#print*2", "#take*2" } },
           { "LAYER",          { "#layerA", "#layerB", "layermode*2", "splitpoint" } },
           { "CLOCK",          { "bpm", "clockdiv*2" } },
-          { "OUTPUT",         { "#volume" } },
+          { "OUTPUT",         { "#volume", "#noise" } },
           { " ",              { "#setup*2" } } },
 
         { { "OSCILLATOR 1",   { "osc1freq", "osc1fine", "osc1shape", "osc1shapemod", "osc1glide", "osc1key", "osc1reset" } },
@@ -618,7 +773,7 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
     buildLayout();
 
     // Setup box: connection and instrument settings, tucked away so the panel stays clear.
-    setupBox = juce::Rectangle<int> (560, 350).withCentre ({ panelWidth / 2, panelHeight / 2 });
+    setupBox = juce::Rectangle<int> (560, 420).withCentre ({ panelWidth / 2, panelHeight / 2 });
     {
         auto* o = new Overlay (*this, "SETUP", setupBox);
         o->onPaint = [this] (juce::Graphics& g, juce::Rectangle<int> box) { paintSetup (g, box); };
@@ -647,12 +802,18 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
         latencyKnob.setBounds (row2.removeFromLeft (w).withSizeKeepingCentre (48, 48));
         measureButton.setBounds (row2.removeFromLeft (w).withSizeKeepingCentre (w - 8, 24));
         meterArea = row2.withSizeKeepingCentre (10, 46);
+        fromRev2Area = inner.removeFromTop (30);
+        // BANK TEST is off the panel since v0.6.26 (Tim, 22 Dec: the full play-through is
+        // recorded). The run and its button's wiring stay, so a later engine can be checked
+        // against the same patches: add bankButton back here and to the list below.
+        extraButton.setBounds (inner.removeFromBottom (30).removeFromLeft (150).reduced (0, 2));
+        inner.removeFromBottom (4);
         calibrateButton.setBounds (inner.removeFromBottom (30).removeFromLeft (150).reduced (0, 2));
         inner.removeFromBottom (4);
         matchButton.setBounds (inner.removeFromBottom (30).removeFromLeft (150).reduced (0, 2));
 
         for (juce::Component* c : std::initializer_list<juce::Component*> { &outPort, &inPort, &channelBox, &audioBox, &soundBox, &playLed, &followLed,
-                                                                            &sendOnLoadLed, &latencyKnob, &measureButton, &calibrateButton, &matchButton })
+                                                                            &sendOnLoadLed, &latencyKnob, &measureButton, &calibrateButton, &extraButton, &matchButton })
             o->addAndMakeVisible (c);
     }
 
@@ -688,7 +849,9 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
     nextButton.onClick = [this] { processor.stepPreset (1); };
     measureButton.onClick = [this] { processor.startLatencyMeasure(); };
     printButton.onClick = [this] { processor.togglePrint(); };
-    calibrateButton.onClick = [this] { processor.toggleCalibration(); };
+    calibrateButton.onClick = [this] { processor.toggleCalibration();             setupOverlay->repaint(); };
+    extraButton.onClick     = [this] { processor.toggleCalibration (true);        setupOverlay->repaint(); };
+    bankButton.onClick      = [this] { processor.toggleCalibration (false, true); setupOverlay->repaint(); };
     matchButton.onClick = [this] { processor.startMatch(); };
     varyButton.onClick = [this]
     {
@@ -718,6 +881,7 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
     {
         refreshPorts();
         refreshAudioChoices();
+        processor.ensurePresets();   // so BANK TEST's patch count is right before PRESETS has been opened
         setupOverlay->setVisible (true);
         setupOverlay->toFront (false);
     };
@@ -750,6 +914,24 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
         repaint (volumeLabel);
     };
     addAndMakeVisible (volumeKnob);
+    volumeKnob.onContext = [this] { showMapMenu (Rev2LinkProcessor::midiTargetVolume, volumeKnob); };
+    noiseKnob.onContext = [this] { showMapMenu (Rev2LinkProcessor::midiTargetNoise, noiseKnob); };
+
+    // Soft synth noise floor: 0 dB is the Rev2's own, the bottom of the knob is none.
+    noiseKnob.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+    noiseKnob.setTextBoxStyle (juce::Slider::NoTextBox, true, 0, 0);
+    noiseKnob.setRotaryParameters (juce::degreesToRadians (225.0f), juce::degreesToRadians (495.0f), true);
+    noiseKnob.setRange (-40.0, 40.0, 0.5);
+    noiseKnob.setDoubleClickReturnValue (true, 0.0);
+    noiseKnob.setValue (processor.getNoise().get(), juce::dontSendNotification);
+    noiseKnob.onDragStart = [this] { processor.getNoise().beginChangeGesture(); };
+    noiseKnob.onDragEnd = [this] { processor.getNoise().endChangeGesture(); };
+    noiseKnob.onValueChange = [this]
+    {
+        processor.getNoise().setValueNotifyingHost (processor.getNoise().convertTo0to1 ((float) noiseKnob.getValue()));
+        repaint (noiseLabel);
+    };
+    addAndMakeVisible (noiseKnob);
 
     for (juce::Component* c : std::initializer_list<juce::Component*> { &grabButton, &sendButton, &presetsButton, &setupButton, &printButton, &varyButton,
                                                                         &prevButton, &nextButton, &layerA, &layerB })
@@ -772,6 +954,8 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
 
 Rev2Panel::~Rev2Panel()
 {
+    juce::PopupMenu::dismissAllActiveMenus();
+    processor.cancelMidiLearn();
     processor.setEditorOpen (false);
     processor.removeChangeListener (this);
     presetOverlay.reset();
@@ -857,8 +1041,13 @@ void Rev2Panel::buildLayout()
                 }
                 else if (item == "#volume")
                 {
-                    volumeKnob.setBounds (cell.withTrimmedBottom (24).withSizeKeepingCentre (44, 44));
+                    volumeKnob.setBounds (cell.withTrimmedBottom (24).withSizeKeepingCentre (38, 38));
                     volumeLabel = cell.withTop (cell.getBottom() - 24);
+                }
+                else if (item == "#noise")
+                {
+                    noiseKnob.setBounds (cell.withTrimmedBottom (24).withSizeKeepingCentre (38, 38));
+                    noiseLabel = cell.withTop (cell.getBottom() - 24);
                 }
                 else if (item == "#presets") presetsButton.setBounds (button);
                 else if (item == "#grab")    grabButton.setBounds (button);
@@ -951,8 +1140,17 @@ void Rev2Panel::refreshPrint()
 void Rev2Panel::refreshOptions()
 {
     channelBox.setSelectedId (processor.midiChannel, juce::dontSendNotification);
-    calibrateButton.setButtonText (processor.isCalibrating() ? "STOP CALIBRATING" : "CALIBRATE");
-    calibrateButton.setToggleState (processor.isCalibrating(), juce::dontSendNotification);
+    const bool extraRun = processor.isExtraCalibration(), bankRun = processor.isBankCalibration();
+    const bool fullRun = processor.isCalibrating() && ! extraRun && ! bankRun;
+    bankButton.setButtonText (bankRun ? "STOP BANK TEST" : "BANK TEST");
+    bankButton.setToggleState (bankRun, juce::dontSendNotification);
+    bankButton.setEnabled (! fullRun && ! extraRun);
+    calibrateButton.setButtonText (fullRun ? "STOP CALIBRATING" : "CALIBRATE");
+    calibrateButton.setToggleState (fullRun, juce::dontSendNotification);
+    calibrateButton.setEnabled (! extraRun && ! bankRun);
+    extraButton.setButtonText (extraRun ? "STOP TESTS" : "EXTRA TESTS");
+    extraButton.setToggleState (extraRun, juce::dontSendNotification);
+    extraButton.setEnabled (! fullRun && ! bankRun);
     soundBox.setSelectedItemIndex (processor.soundMode, juce::dontSendNotification);
     followLed.setToggleState (processor.getFollowHardware(), juce::dontSendNotification);
     playLed.setToggleState (processor.playFromLogic, juce::dontSendNotification);
@@ -1024,15 +1222,64 @@ void Rev2Panel::changeListenerCallback (juce::ChangeBroadcaster*)
         browser->rebuild();
 }
 
+void Rev2Panel::showMapMenu (int target, juce::Component& control)
+{
+    if (target < 0)
+        return;
+    const int cc = Rev2LinkProcessor::midiCcFor (target);
+    const bool waiting = processor.getMidiLearnTarget() == target;
+    juce::PopupMenu menu;
+    menu.setLookAndFeel (&getLookAndFeel());
+    menu.addSectionHeader (Rev2LinkProcessor::midiTargetName (target).toUpperCase() + (cc >= 0 ? "  (CC " + juce::String (cc) + ")" : juce::String()));
+    menu.addItem (1, waiting ? "Stop waiting for a knob" : cc >= 0 ? "Map to a different knob" : "Map");
+    menu.addItem (2, "Remove mapping", cc >= 0);
+    menu.addItem (3, "Remove all mappings", Rev2LinkProcessor::midiMappingCount() > 0);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (control),
+                        [safe = juce::Component::SafePointer<Rev2Panel> (this), target, waiting] (int choice)
+    {
+        if (safe == nullptr)
+            return;
+        auto& p = safe->processor;
+        if (choice == 1)
+        {
+            safe->touchedAt = 0;   // the display shows what to do next
+            if (waiting) p.cancelMidiLearn(); else p.startMidiLearn (target);
+        }
+        else if (choice == 2) { safe->touchedAt = 0; p.clearMidiMapping (target); }
+        else if (choice == 3) { safe->touchedAt = 0; p.clearAllMidiMappings(); }
+    });
+}
+
 void Rev2Panel::timerCallback()
 {
+    // Knobs moved from the controller, and a mapping being made or finished.
+    if (const auto moves = processor.midiMoves.load(); moves != seenMidiMoves)
+    {
+        seenMidiMoves = moves;
+        refreshAll();
+    }
+    if (const int learning = processor.getMidiLearnTarget(); learning != seenLearnTarget)
+    {
+        seenLearnTarget = learning;
+        for (auto* c : controls)
+            c->repaint();
+        repaint (volumeLabel.getUnion (noiseLabel));
+    }
+    if (! noiseKnob.isMouseButtonDown() && std::abs ((float) noiseKnob.getValue() - processor.getNoise().get()) > 0.2f)
+    {
+        noiseKnob.setValue (processor.getNoise().get(), juce::dontSendNotification);
+        repaint (noiseLabel);
+    }
     if (! volumeKnob.isMouseButtonDown() && std::abs ((float) volumeKnob.getValue() - processor.getVolume().get()) > 0.04f)
     {
         volumeKnob.setValue (processor.getVolume().get(), juce::dontSendNotification);   // Logic's automation moves it
         repaint (volumeLabel);
     }
     if (setupOverlay->isVisible())
+    {
         setupOverlay->repaint (meterArea.expanded (2));
+        setupOverlay->repaint (fromRev2Area);
+    }
     {
         using State = Rev2LinkProcessor::PrintState;
         const auto state = processor.getPrintState();
@@ -1070,10 +1317,20 @@ void Rev2Panel::paintSetup (juce::Graphics& g, juce::Rectangle<int>)
     below ("AUTO SET", measureButton.getBounds(), y);
     below ("INPUT", meterArea, y);
     g.setColour (dimLegend.brighter (0.2f));
-    g.drawFittedText ("Plays about " + juce::String (juce::roundToInt (Rev2Calibrator::estimateMinutes()))
-                          + " minutes of test sounds on the Rev2 and records them, to tune the soft synth.",
-                      calibrateButton.getBounds().translated (calibrateButton.getWidth() + 12, 0).withWidth (350),
-                      juce::Justification::centredLeft, 2);
+    g.drawFittedText (processor.getLink().describeLastReceived(), fromRev2Area, juce::Justification::centredLeft, 2);
+    // Beside each test button: what it does, or in red why the last press didn't start it.
+    const auto beside = [this, &g] (const juce::Button& b, int run, const juce::String& text)
+    {
+        const auto note = processor.getCalibrationNote (run);
+        g.setColour (note.isNotEmpty() ? led : dimLegend.brighter (0.2f));
+        g.drawFittedText (note.isNotEmpty() ? note : text, b.getBounds().translated (b.getWidth() + 12, 0).withWidth (350),
+                          juce::Justification::centredLeft, 2);
+    };
+    beside (calibrateButton, 0, "Plays about " + juce::String (juce::roundToInt (Rev2Calibrator::estimateMinutes()))
+                                    + " minutes of test sounds on the Rev2 and records them, to tune the soft synth.");
+    beside (extraButton, 1, "Plays about " + juce::String (juce::roundToInt (Rev2Calibrator::extraMinutes()))
+                                + " minute of velocity and filter tests. It loads its own patches (BoiteMusique from your presets), so just press it.");
+    g.setColour (dimLegend.brighter (0.2f));
     g.drawFittedText ("Plays one note on the Rev2 and sets the soft synth to the same level, and evens out the Rev2's left and right. Now: soft synth "
                           + juce::String (processor.getSoftTrimDb(), 1) + " dB, balance " + juce::String (processor.getBalanceDb(), 1) + " dB.",
                       matchButton.getBounds().translated (matchButton.getWidth() + 12, 0).withWidth (350),
@@ -1093,28 +1350,23 @@ void Rev2Panel::paint (juce::Graphics& g)
     const auto paintVolumeLabel = [this, &g]
     {
         const auto db = volumeKnob.getValue();
-        g.setColour (legend);
+        const int learning = processor.getMidiLearnTarget();
         g.setFont (Rev2Look::legendFont());
+        g.setColour (learning == Rev2LinkProcessor::midiTargetVolume ? Rev2Colours::led : legend);
         g.drawFittedText (db <= -59.9 ? "OFF" : (db > 0.04 ? "+" : "") + juce::String (db, 1) + " DB", volumeLabel, juce::Justification::centredTop, 1);
+        const auto nz = noiseKnob.getValue();
+        g.setColour (learning == Rev2LinkProcessor::midiTargetNoise ? Rev2Colours::led : legend);
+        g.drawFittedText (nz <= -39.9 ? "NOISE OFF" : "NOISE " + juce::String (nz > 0.2 ? "+" : "") + juce::String (juce::roundToInt (nz)), noiseLabel, juce::Justification::centredTop, 1);
     };
 
     // Wooden end cheeks
     for (auto side : { 0, panelWidth - cheek })
     {
         const auto r = juce::Rectangle<float> ((float) side, 0.0f, (float) cheek, (float) panelHeight);
-        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff5a3420), r.getX(), 0, juce::Colour (0xff3e2214), r.getRight(), 0, false));
-        g.fillRect (r);
-        juce::Random rng (side + 7);
-        for (int i = 0; i < 26; ++i)
-        {
-            const auto gx = r.getX() + rng.nextFloat() * r.getWidth();
-            juce::Path grain;
-            grain.startNewSubPath (gx, 0);
-            for (int yy = 0; yy <= panelHeight; yy += 40)
-                grain.lineTo (gx + std::sin ((float) yy * 0.01f + (float) i) * 1.5f, (float) yy);
-            g.setColour (juce::Colour (0xff2a160c).withAlpha (0.15f + rng.nextFloat() * 0.25f));
-            g.strokePath (grain, juce::PathStrokeType (0.6f + rng.nextFloat()));
-        }
+        // 4x the panel's own size, so it stays sharp when the window is enlarged on a Retina screen.
+        static const juce::Image woodL = Rev2Look::woodImage (cheek * 4, panelHeight * 4, 11);
+        static const juce::Image woodR = Rev2Look::woodImage (cheek * 4, panelHeight * 4, 23);
+        g.drawImage (side == 0 ? woodL : woodR, r, juce::RectanglePlacement::stretchToFit);
         g.setColour (juce::Colours::black.withAlpha (0.5f));
         g.drawVerticalLine (side == 0 ? cheek - 1 : side, 0.0f, (float) panelHeight);
     }
@@ -1142,7 +1394,8 @@ void Rev2Panel::paint (juce::Graphics& g)
         g.drawText ("PROPHET REV2", strip, juce::Justification::centredLeft);
         g.setColour (dimLegend);
         g.setFont (Rev2Look::legendFont (10.5f).withExtraKerningFactor (0.18f));
-        g.drawText ("REV2 LINK   /   NORCOAST AUDIO", strip, juce::Justification::centredRight);
+        g.drawText (juce::String ("REV2 LINK  V") + REV2_LINK_VERSION + "  (BUILT " + juce::String (rev2BuildStamp()).toUpperCase() + ")   /   NORCOAST AUDIO",
+                    strip, juce::Justification::centredRight);
     }
 
     // Display
@@ -1198,15 +1451,23 @@ Rev2LinkEditor::Rev2LinkEditor (Rev2LinkProcessor& p)
     setResizeLimits (Rev2Panel::panelWidth / 2, Rev2Panel::panelHeight / 2,
                      Rev2Panel::panelWidth * 2, Rev2Panel::panelHeight * 2);
     getConstrainer()->setFixedAspectRatio ((double) Rev2Panel::panelWidth / Rev2Panel::panelHeight);
+    setLookAndFeel (&panel.getLookAndFeel());   // the resize grip, drawn to sit on the wood
     setSize (Rev2Panel::panelWidth * 9 / 10, Rev2Panel::panelHeight * 9 / 10);
 
     stopButtonsTakingKeys (*this);
 }
 
-Rev2LinkEditor::~Rev2LinkEditor() = default;
+Rev2LinkEditor::~Rev2LinkEditor() { setLookAndFeel (nullptr); }
 
 void Rev2LinkEditor::resized()
 {
     const auto scale = (float) getWidth() / (float) Rev2Panel::panelWidth;
     panel.setTransform (juce::AffineTransform::scale (scale));
+}
+
+void Rev2Panel::showPresetsForScreenshot (int question)
+{
+    presetsButton.onClick();
+    if (auto* browser = dynamic_cast<PresetBrowser*> (presetOverlay.get()))
+        browser->askForScreenshot (question);
 }

@@ -6,8 +6,10 @@
 #include "Rev2Calibrator.h"
 #include "Rev2Params.h"
 #include "PresetTags.h"
+#include "Rev2SlotJob.h"
 #include <juce_data_structures/juce_data_structures.h>
 #include <juce_audio_formats/juce_audio_formats.h>
+#include <array>
 
 class Rev2LinkProcessor : public juce::AudioProcessor,
                           public juce::ChangeBroadcaster,
@@ -64,6 +66,8 @@ public:
         juce::MemoryBlock raw;    // a Prophet '08 edit buffer dump to pass through
         juce::String bank;        // file path inside the preset folder, without .syx ("From Diva/Diva - Cercle Vol. 1")
         int guessedType = PresetTags::untyped;
+        juce::File file;          // the .syx it came from
+        int inFile = 1;           // how many presets that file holds
         juce::String tagKey() const { return PresetTags::Store::keyFor (bank, name); }
     };
     const std::vector<Preset>& getPresets() const { return presets; }
@@ -87,6 +91,33 @@ public:
     void setBrowseFilter (const PresetTags::Filter& f) { browseFilter = f; }
     std::vector<int> filteredPresets() const;      // indices matching the filter
     void loadRandomPreset();                       // from the filtered list
+    juce::Result savePresetAs (const juce::String& name, int type);   // into Saved, under a new name
+    // Delete: a preset in a file of its own goes to the Trash; one inside a bank file is
+    // hidden instead (the bank file is never rewritten) and can be shown again.
+    bool isHidden (int index) const;
+    bool hasOwnFile (int index) const;
+    juce::Result deletePreset (int index);
+    void unhidePreset (int index);
+
+    // Writing to the Rev2's own memory (user banks U1 to U4 only; see Rev2SlotJob.h). Every one
+    // of these backs up the slots it is about to change into "Rev2 Backups" in the preset folder.
+    juce::Result storePresetToSlot (int index, int bank, int slot);
+    // Favourites in library order from U1 P001 up, a blank "Init" program in every slot after them.
+    juce::Result sendFavouritesToSynth();
+    std::vector<Rev2SlotJob::Write> favouritesPlan (juce::String& problem) const;
+    juce::File getBackupFolder() const;
+    juce::StringArray slotBackups() const;                 // folder names, newest first
+    juce::Result restoreBackup (const juce::String& name);
+    bool isSlotJobRunning() const { return slotJob.isRunning(); }
+    juce::String slotJobText() const { return slotJob.progress(); }
+    void stopSlotJob() { slotJob.stop(); }
+    // Sending a whole bank is only offered once a single slot has been stored and read back on this computer.
+    bool slotWriteProven() const;
+    static juce::MemoryBlock initProgram();
+    Rev2SlotJob& getSlotJob() { return slotJob; }          // for the tests
+
+    void browserRemember();                        // the sound as the browser opens
+    void browserRestore();                         // CANCEL: back to that sound
     juce::Result saveCurrentToFolder();
 
     // Ports and options (message thread)
@@ -116,7 +147,13 @@ public:
     juce::File getLastPrint() const { return lastPrint; }
 
     // CALIBRATE: records the real Rev2 playing a long set of test patches.
-    void toggleCalibration();
+    void toggleCalibration (bool extra = false, bool bank = false);
+    bool isExtraCalibration() const { return calibrator.isRunning() && calibrator.isExtraRun(); }
+    bool isBankCalibration() const { return calibrator.isRunning() && calibrator.isBankRun(); }
+    int bankTestCount() const;                     // patches a BANK TEST would play now
+    // Why the last CALIBRATE (0), EXTRA TESTS (1) or BANK TEST (2) press didn't start, for the SETUP box.
+    juce::String getCalibrationNote (int run) const { return run == calibrationNoteRun ? calibrationNote : juce::String(); }
+    void ensurePresets();                          // read the preset folder if it hasn't been read yet
     bool isCalibrating() const { return calibrator.isRunning(); }
 
     // Where the sound comes from: 0 = automatic (the built-in soft synth when the Rev2
@@ -131,6 +168,7 @@ public:
     void setLatencyMs (double ms);
     double getLatencyMs() const { return latencyMs; }
     juce::AudioParameterFloat& getVolume() const { return *volumeParam; }
+    juce::AudioParameterFloat& getNoise() const { return *noiseParam; }
     void startLatencyMeasure();
     // MATCH: plays one plain note on the Rev2 and sets the soft synth's level and the left/right
     // balance of the Rev2's audio from it. Both are kept for every project on this computer.
@@ -139,9 +177,41 @@ public:
     float getBalanceDb() const  { return balanceDb.load(); }
     std::atomic<float> inputLevel { 0.0f };
 
+    // A knob or switch moved on the Rev2 itself (public for the tests).
+    void hardwareParamMoved (int nrpn, int value);
+
+    // MIDI mapping: right-click a control, MAP, turn a knob on the controller. The map is one
+    // controller number (CC) per control, kept for every project on this computer and shared
+    // by every Rev2 Link that is open. A "target" names what a CC moves: a patch parameter on
+    // one layer, or the VOLUME or NOISE knob.
+    static constexpr int midiTargetVolume = 0x4000, midiTargetNoise = 0x4001;
+    static int midiTargetFor (const Rev2Params::Def&, int layer);
+    static juce::String midiTargetName (int target);
+    void startMidiLearn (int target);
+    void cancelMidiLearn();
+    int getMidiLearnTarget() const { return learnTarget.load(); }
+    static int midiCcFor (int target);             // -1 = not mapped
+    static int midiMappingCount();
+    void clearMidiMapping (int target);
+    void clearAllMidiMappings();
+    std::atomic<juce::uint32> midiMoves { 0 };     // counts patch values moved by the controller
 
 private:
-    void updateFollow() { link.followHardware = follow && editorOpen; }
+    static juce::File midiMapFile();
+    static void loadMidiMap();
+    static void saveMidiMap();
+    void applyMappedControllers (juce::MidiBuffer&);   // audio thread
+    std::atomic<int> learnTarget { -1 }, learnedCc { -1 };
+    std::atomic<int> volumeCc { -1 }, noiseCc { -1 };   // values waiting for the message thread
+    struct PendingByte { int offset, value; };
+    std::array<PendingByte, 64> pendingBytes {};
+    int numPendingBytes = 0;
+    juce::MidiBuffer midiScratch;
+
+    void updateFollow() { link.followHardware = follow.load(); if (editorOpen) activeInstance = this; }
+    // The Rev2 Link that last had its window open or played the Rev2 is the one that follows
+    // the synth, so two tracks with two patches don't both copy whatever the synth is doing.
+    static std::atomic<Rev2LinkProcessor*> activeInstance;
     std::atomic<bool> follow { true }, editorOpen { false };
     void handleAsyncUpdate() override;
     void timerCallback() override;
@@ -174,12 +244,19 @@ private:
         juce::MemoryBlock bank;
         juce::File folder;
     } copier;
+    Rev2SlotJob slotJob;
+    juce::Result startSlotJob (std::vector<Rev2SlotJob::Write>, const juce::String& what);
     void requestNextProgram();
     void programArrived (const juce::MemoryBlock&);
     std::vector<Preset> presets;
     int currentPreset = -1;
     PresetTags::Store tags;
     PresetTags::Filter browseFilter;
+    juce::MemoryBlock rememberedProgram;
+    juce::String rememberedKey;
+    bool presetsScanned = false;
+    juce::String calibrationNote;
+    int calibrationNoteRun = -1;
     juce::Random random;
     std::unique_ptr<juce::PropertiesFile> settings;
 
@@ -196,6 +273,7 @@ private:
 
     juce::String status;
     double latencyMs = 0.0;
+    juce::AudioParameterFloat* noiseParam = nullptr;    // soft synth noise floor, dB against the Rev2's own
     juce::AudioParameterFloat* volumeParam = nullptr;   // output volume in dB, owned by the processor
     juce::SmoothedValue<float> volumeGain { 1.0f };
     double sampleRate = 44100.0;
@@ -207,7 +285,10 @@ private:
     juce::int64 matchCount = 0;
     double matchSumL = 0.0, matchSumR = 0.0;
     juce::int64 matchSamples = 0;
-    std::atomic<float> softTrimDb { 0.0f }, balanceDb { 0.0f };   // balance: positive lifts the left
+    // Balance: positive lifts the left. The default is what CALIBRATE measured on Tim's Rev2 and
+    // interface (the right came back 1.9 dB louder); MATCH replaces it with this computer's value.
+    static constexpr float defaultBalanceDb = 1.9f;
+    std::atomic<float> softTrimDb { 0.0f }, balanceDb { defaultBalanceDb };
     static juce::File matchFile();
     void loadMatch();
     void saveMatch() const;

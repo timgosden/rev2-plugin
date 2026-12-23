@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(Rev2Link VERSION 0.1.0)
+project(Rev2Link VERSION 0.6.34)   # keep in step with Source/Version.h
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -40,6 +40,7 @@ juce_add_plugin(Rev2Link
     AU_MAIN_TYPE kAudioUnitType_MusicDevice)
 
 target_sources(Rev2Link PRIVATE
+    Source/BuildStamp.cpp
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
     Source/Rev2AudioIn.cpp
@@ -48,6 +49,7 @@ target_sources(Rev2Link PRIVATE
     Source/Rev2Link.cpp
     Source/Rev2Params.cpp
     Source/Rev2Patch.cpp
+    Source/Rev2SlotJob.cpp
     Source/Rev2Variations.cpp)
 
 target_compile_definitions(Rev2Link PUBLIC
@@ -70,9 +72,9 @@ target_link_libraries(Rev2Link
 option(REV2_BUILD_SHOT "Build the panel screenshot tool" OFF)
 if(REV2_BUILD_SHOT)
     juce_add_console_app(Rev2Shot PRODUCT_NAME "Rev2Shot")
-    target_sources(Rev2Shot PRIVATE Tools/Shot.cpp Tools/FxTest.cpp
+    target_sources(Rev2Shot PRIVATE Tools/Shot.cpp Tools/FxTest.cpp Source/BuildStamp.cpp
         Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/Rev2Link.cpp Source/Rev2AudioIn.cpp Source/Rev2Calibrator.cpp Source/Rev2Engine.cpp Source/Rev2Effects.cpp
-        Source/Rev2Patch.cpp Source/Rev2Params.cpp Source/Rev2Variations.cpp)
+        Source/Rev2Patch.cpp Source/Rev2Params.cpp Source/Rev2Variations.cpp Source/Rev2SlotJob.cpp)
     target_compile_definitions(Rev2Shot PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_FLAC=1)
     target_link_libraries(Rev2Shot PRIVATE juce::juce_audio_utils juce::juce_dsp juce::juce_audio_devices
         juce::juce_recommended_config_flags)
@@ -82,8 +84,12 @@ endif()
 option(REV2_BUILD_BENCH "Build the BenchRun tool for Tools/bench.py" OFF)
 if(REV2_BUILD_BENCH)
     juce_add_console_app(BenchRun PRODUCT_NAME "BenchRun")
-    target_sources(BenchRun PRIVATE Tools/BenchRun.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/Rev2Link.cpp Source/Rev2AudioIn.cpp Source/Rev2Calibrator.cpp Source/Rev2Engine.cpp Source/Rev2Effects.cpp
-        Source/Rev2Patch.cpp Source/Rev2Params.cpp Source/Rev2Variations.cpp)
+    target_sources(BenchRun PRIVATE Tools/BenchRun.cpp Source/BuildStamp.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/Rev2Link.cpp Source/Rev2AudioIn.cpp Source/Rev2Calibrator.cpp Source/Rev2Engine.cpp Source/Rev2Effects.cpp
+        Source/Rev2Patch.cpp Source/Rev2Params.cpp Source/Rev2Variations.cpp Source/Rev2SlotJob.cpp)
     target_compile_definitions(BenchRun PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_FLAC=1)
     target_link_libraries(BenchRun PRIVATE juce::juce_audio_utils juce::juce_dsp juce::juce_audio_devices juce::juce_recommended_config_flags)
 endif()
+
+# Recompile the build stamp every time, so the panel's version line shows when this copy was built.
+add_custom_target(Rev2BuildStamp ALL COMMAND ${CMAKE_COMMAND} -E touch ${CMAKE_CURRENT_SOURCE_DIR}/Source/BuildStamp.cpp)
+add_dependencies(Rev2Link Rev2BuildStamp)

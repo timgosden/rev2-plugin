@@ -3,6 +3,24 @@
 #include "PluginProcessor.h"
 #include "Rev2Look.h"
 
+// Right-click (or ctrl-click) on a control is for MIDI mapping, and must not also turn the
+// knob, open the list or flip the switch.
+template <class Base>
+struct MapClick : public Base
+{
+    using Base::Base;
+    std::function<void()> onContext;
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        context = e.mods.isPopupMenu();
+        if (! context)          Base::mouseDown (e);
+        else if (onContext)     onContext();
+    }
+    void mouseDrag (const juce::MouseEvent& e) override { if (! context) Base::mouseDrag (e); }
+    void mouseUp (const juce::MouseEvent& e) override   { if (! context) Base::mouseUp (e); context = false; }
+    bool context = false;
+};
+
 class PanelControl;
 class EnvGraph;
 
@@ -30,9 +48,10 @@ public:
     void refreshAll();
     void paintSetup (juce::Graphics&, juce::Rectangle<int> box);
     void closeOverlays();
+    void showMapMenu (int target, juce::Component& control);   // MIDI mapping: MAP, then turn a knob
     void showVaryForScreenshot() { varyButton.onClick(); }
     void showStepsForScreenshot() { stepsButton.onClick(); }
-    void showPresetsForScreenshot() { presetsButton.onClick(); }
+    void showPresetsForScreenshot (int question = 0);   // 1 store in a slot, 2 send favourites, 3 delete
     void showSetupForScreenshot() { refreshAudioChoices(); setupOverlay->setVisible (true); setupOverlay->toFront (false); }
 
 private:
@@ -65,15 +84,18 @@ private:
     juce::TextButton grabButton { "GRAB" }, sendButton { "SEND" }, measureButton { "MEASURE" };
     juce::TextButton presetsButton { "PRESETS" }, setupButton { "SETUP" }, prevButton { "<" }, nextButton { ">" }, stepsButton { "STEPS" };
     std::unique_ptr<juce::Component> setupOverlay, presetOverlay, varyOverlay, seqOverlay, takeChip;
-    juce::TextButton varyButton { "VARY" }, calibrateButton { "CALIBRATE" }, matchButton { "MATCH" };
+    juce::TextButton varyButton { "VARY" }, calibrateButton { "CALIBRATE" }, extraButton { "EXTRA TESTS" }, bankButton { "BANK TEST" }, matchButton { "MATCH" };
     juce::TextButton printButton { "PRINT" };
     void refreshPrint();
     juce::Rectangle<int> setupBox;
     juce::ToggleButton followLed { "FOLLOW" }, playLed { "PLAY" }, sendOnLoadLed { "AUTO SEND" }, seqLed { "SEQ" };
     juce::ToggleButton layerA { "A" }, layerB { "B" };
-    juce::Slider latencyKnob, volumeKnob;
-    juce::Rectangle<int> volumeLabel;
-    juce::Rectangle<int> meterArea;
+    juce::Slider latencyKnob;
+    MapClick<juce::Slider> volumeKnob, noiseKnob;
+    juce::uint32 seenMidiMoves = 0;
+    int seenLearnTarget = -1;
+    juce::Rectangle<int> volumeLabel, noiseLabel;
+    juce::Rectangle<int> meterArea, fromRev2Area;
     juce::OwnedArray<juce::ToggleButton> lfoButtons, modButtons;
     juce::StringArray outIds, inIds;
 

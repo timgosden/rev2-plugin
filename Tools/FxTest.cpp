@@ -218,7 +218,7 @@ namespace
                 std::vector<double> level;
                 for (size_t i = (size_t) rate; i + (size_t) hop < l.size(); i += (size_t) hop)
                     level.push_back (rms (l, i, i + (size_t) hop));
-                const double expectHz = Rev2Effects::lfoHz (p1);
+                const double expectHz = type == 4 ? Rev2Effects::chorusHz (p1) : Rev2Effects::lfoHz (p1);
                 const double expectLag = rate / hop / expectHz;
                 // The level can repeat twice per sweep (up and down look alike), so accept the
                 // sweep period or half of it.
@@ -257,7 +257,7 @@ namespace
                 lo = juce::jmin (lo, last); hi = juce::jmax (hi, last);
             }
             const double sweepMs = (hi - lo) / (2.0 * pi * hz) * 1000.0;
-            check (std::abs (sweepMs - 10.0) < 0.6, "Chorus depth at full: delay sweeps 10 ms peak to peak", juce::String (sweepMs, 2) + " ms");
+            check (std::abs (sweepMs - 11.32) < 0.6, "Chorus depth at full: delay sweeps 11.3 ms peak to peak (measured)", juce::String (sweepMs, 2) + " ms");
         }
     }
 

@@ -46,6 +46,7 @@ public:
     static float mixDry (float mix01);
     static float reverbLowCutHz (float p2);
     static float lfoHz (float p1);
+    static float chorusHz (float p1);   // measured: 3.26 times the shared law
     static float reverbSeconds (float p1);
     static float reverbColourHz (float p2);
     static float ringHz (float p1, bool track, float lowestNoteHz);

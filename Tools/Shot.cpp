@@ -34,17 +34,27 @@ int main (int argc, char** argv)
         const int settle = (int) (0.25 * rate);
 
         juce::MemoryBlock base ((size_t) Rev2Params::dataSize, true);
-        auto set = [] (juce::MemoryBlock& d, const juce::String& id, int v)
+        auto set = [] (juce::MemoryBlock& d, const juce::String& name, int v)
         {
-            if (auto* def = Rev2Params::find (id))
+            const bool onlyA = name.startsWith ("a:"), onlyB = name.startsWith ("b:");   // one layer only
+            if (auto* def = Rev2Params::find (onlyA || onlyB ? name.substring (2) : name))
                 for (int layer = 0; layer < (def->global ? 1 : 2); ++layer)
-                    d[(size_t) (def->offset + layer * Rev2Params::layerBOffset)] = (char) v;
+                    if (! (onlyA && layer == 1) && ! (onlyB && layer == 0))
+                        d[(size_t) (def->offset + layer * Rev2Params::layerBOffset)] = (char) v;
         };
+        // The patch that was loaded when the run started, for "ownPatch" steps (EXTRA TESTS).
+        juce::MemoryBlock own;
+        {
+            juce::MemoryBlock syx;
+            juce::File (argv[2]).getSiblingFile ("patch-before-calibration.syx").loadFileAsData (syx);
+            if (syx.getSize() > 5)
+                own = Rev2Patch::unpack (static_cast<const juce::uint8*> (syx.getData()) + 4, (int) syx.getSize() - 5);
+        }
         if (auto* b = manifest["base"].getDynamicObject())
             for (auto& kv : b->getProperties())
                 set (base, kv.name.toString(), (int) kv.value);
 
-        struct Ev { juce::int64 at; int kind; int note, vel; juce::MemoryBlock prog; };   // 0 program, 1 on, 2 off
+        struct Ev { juce::int64 at; int kind; int note, vel; juce::MemoryBlock prog; bool carry = false, bank = false; };   // 0 program, 1 on, 2 off
         std::map<juce::String, std::vector<Ev>> files;
         std::map<juce::String, juce::int64> lengths;
         if (auto* list = manifest["steps"].getArray())
@@ -53,7 +63,20 @@ int main (int argc, char** argv)
                 const auto file = st["file"].toString();
                 if (only.isNotEmpty() && ! file.contains (only))
                     continue;
-                auto prog = base;
+                auto prog = (bool) st["ownPatch"] && own.getSize() > 0 ? own : base;
+                const bool keep = (bool) st["keep"];   // a phrase: the patch is not sent again
+                // What is sounding carries on through the patch send (see below). In the bank run
+                // the last patch's tail is still ringing, with the new patch's release, when the
+                // next chord starts: 38 to 48 dB under full scale on many patches.
+                const bool carry = (bool) st["ownPatch"] || st.hasProperty ("patchFile");
+                if (st.hasProperty ("patchFile"))      // bank run: the patch as it was played
+                {
+                    juce::MemoryBlock syx;
+                    juce::File (argv[2]).getSiblingFile (st["patchFile"].toString()).loadFileAsData (syx);
+                    if (syx.getSize() > 5)
+                        prog = Rev2Patch::unpack (static_cast<const juce::uint8*> (syx.getData()) + 4, (int) syx.getSize() - 5);
+                }
+                // (A bank step's settings, effects off and arpeggiator off, go on top of its patch.)
                 if (auto* o = st["set"].getDynamicObject())
                     for (auto& kv : o->getProperties())
                         set (prog, kv.name.toString(), (int) kv.value);
@@ -63,24 +86,37 @@ int main (int argc, char** argv)
                 if (st.hasProperty ("firstNote"))
                 {
                     const juce::int64 first = on - (juce::int64) (0.5 * rate);
-                    ev.push_back ({ first - settle, 0, 0, 0, prog });
+                    ev.push_back ({ first - settle, 0, 0, 0, prog, carry });
                     ev.push_back ({ first, 1, (int) st["firstNote"], vel, {} });
                     ev.push_back ({ on, 1, note, vel, {} });
                     ev.push_back ({ on + 1, 2, (int) st["firstNote"], 0, {} });
                 }
                 else
                 {
-                    ev.push_back ({ on - settle, 0, 0, 0, prog });
+                    if (! keep)
+                        ev.push_back ({ on - settle, 0, 0, 0, prog, carry, st.hasProperty ("patchFile") });
                     ev.push_back ({ on, 1, note, vel, {} });
                 }
                 ev.push_back ({ off, 2, note, 0, {} });
+                const bool quiet = (bool) st["quietChordFirst"];
+                if (auto* chord = st["chord"].getArray())
+                    for (auto& n : *chord)
+                    {
+                        ev.push_back ({ quiet ? on - 1 : on, 1, (int) n, quiet ? 1 : vel, {} });
+                        ev.push_back ({ off, 2, (int) n, 0, {} });
+                    }
                 lengths[file] = (juce::int64) st["endSample"];
             }
 
         for (auto& [file, events] : files)
         {
+            std::stable_sort (events.begin(), events.end(), [] (const Ev& x, const Ev& y) { return x.at < y.at; });
             Rev2Engine engine;
             engine.prepare (rate);
+            if (const char* nz = std::getenv ("REV2_NOISE_DB")) engine.setNoiseFloor (juce::Decibels::decibelsToGain ((float) std::atof (nz)));
+            // The Rev2 played layer A on every note of the split patches in the play-through
+            // recording; a manifest copy with this set is rendered the same way.
+            if ((bool) manifest["splitNotesPlayLayerA"]) engine.setSplitAtKey (false);
             const int block = 64;
             const auto total = lengths[file] + block;
             juce::AudioBuffer<float> out (2, (int) total), buffer (2, block);
@@ -95,9 +131,22 @@ int main (int argc, char** argv)
                     const int offset = (int) juce::jlimit ((juce::int64) 0, (juce::int64) block - 1, e.at - pos);
                     if (e.kind == 0)
                     {
-                        if (! (file.contains ("pan") || file.contains ("slop")))   // those need the voices to keep rotating
-                            engine.reset();   // a new patch on the Rev2 also cuts what was sounding
+                        // A new patch on the Rev2 starts the voice order again but does not cut
+                        // what is sounding: with the grabbed patch's long release (Sitcom Piano's
+                        // pad) the earlier test notes are still ringing under each new one, 5 dB
+                        // under it in round 5's pad tests. Slop needs the drift to carry on too.
+                        if (e.carry || file.contains ("pan") || file.contains ("slop") || file.contains ("own"))
+                            engine.resetVoiceOrder();
+                        else
+                            engine.resetKeepingPitches();   // the Rev2's voice is still at the last step's pitch
                         engine.setProgram (static_cast<const juce::uint8*> (e.prog.getData()), (int) e.prog.getSize());
+                        // Bank run: each patch gets its own random draws, so a change that touches
+                        // some patches leaves the others' renders as they were.
+                        // REV2_TAKE=n gives every step other random draws: a second take of the
+                        // same notes, for measuring how far two takes of one thing differ.
+                        static const juce::int64 take = std::getenv ("REV2_TAKE") != nullptr ? std::atoll (std::getenv ("REV2_TAKE")) : 0;
+                        if (e.bank || take != 0)
+                            engine.seedRandom (0x5265763211LL + e.at + take * 104729);
                     }
                     else if (e.kind == 1) midi.addEvent (juce::MidiMessage::noteOn (1, e.note, (juce::uint8) e.vel), offset);
                     else                  midi.addEvent (juce::MidiMessage::noteOff (1, e.note), offset);
@@ -119,6 +168,125 @@ int main (int argc, char** argv)
 
     if (argc > 1 && juce::String (argv[1]) == "fxtest")
         return runFxTests();
+
+    if (argc > 1 && juce::String (argv[1]) == "followtest")
+    {
+        // Knob moves arriving from the Rev2 change the plugin's patch without sending anything back.
+        Rev2LinkProcessor proc;
+        juce::MemoryBlock data ((size_t) Rev2Params::dataSize, true);
+        proc.setProgram (data, "test");
+        bool ok = true;
+        for (auto& d : Rev2Params::all())
+        {
+            for (int layer = 0; layer < (d.global ? 1 : 2); ++layer)
+            {
+                const int want = juce::jlimit (d.min, d.max, d.max > 0 ? (d.min + d.max) / 2 + 1 : 0);
+                proc.hardwareParamMoved (d.nrpn + (layer ? Rev2Params::layerBNrpn : 0), want);
+                const auto got = (int) (juce::uint8) proc.getProgram()[d.offset + (layer ? Rev2Params::layerBOffset : 0)];
+                if (got != want) { ok = false; std::cout << "FAIL " << d.id << " layer " << layer << " got " << got << " want " << want << std::endl; }
+            }
+        }
+        const auto before = proc.getProgram();
+        proc.hardwareParamMoved (1088, 1);    // sequencer play/stop: not a patch value
+        proc.hardwareParamMoved (4104, 1);    // a global
+        proc.hardwareParamMoved (99999, 5);   // junk
+        if (proc.getProgram() != before) { ok = false; std::cout << "FAIL non-patch NRPN changed the patch" << std::endl; }
+        std::cout << (ok ? "ALL PASS follow" : "FOLLOW FAILED") << std::endl;
+        return ok ? 0 : 1;
+    }
+
+    if (argc > 1 && juce::String (argv[1]) == "maptest")
+    {
+        // MIDI mapping: MAP, turn a controller knob, and from then on that knob moves the control.
+        Rev2LinkProcessor proc;
+        proc.clearAllMidiMappings();
+        proc.soundMode = 2;
+        proc.setPlayConfigDetails (0, 2, 48000.0, 256);
+        proc.prepareToPlay (48000.0, 256);
+        juce::MemoryBlock data ((size_t) Rev2Params::dataSize, true);
+        proc.setProgram (data, "test");
+        bool ok = true;
+        const auto check = [&ok] (bool cond, const char* what) { if (! cond) { ok = false; std::cout << "FAIL " << what << std::endl; } };
+        const auto send = [&proc] (int cc, int value)
+        {
+            juce::AudioBuffer<float> buffer (2, 256);
+            buffer.clear();
+            juce::MidiBuffer midi;
+            midi.addEvent (juce::MidiMessage::controllerEvent (3, cc, value), 10);
+            proc.processBlock (buffer, midi);
+        };
+        const auto byteAt = [&proc] (const Rev2Params::Def& d, int layer) { return (int) (juce::uint8) proc.getProgram()[d.offset + (layer ? Rev2Params::layerBOffset : 0)]; };
+
+        const auto* cutoff = Rev2Params::find ("cutoff");
+        const auto* reso = Rev2Params::find ("reso");
+        if (cutoff == nullptr || reso == nullptr) { std::cout << "FAIL no cutoff or resonance parameter" << std::endl; return 1; }
+        const int cutA = Rev2LinkProcessor::midiTargetFor (*cutoff, 0), cutB = Rev2LinkProcessor::midiTargetFor (*cutoff, 1);
+        const int resA = Rev2LinkProcessor::midiTargetFor (*reso, 0);
+
+        send (74, 90);
+        check (byteAt (*cutoff, 0) == 0, "an unmapped controller moved something");
+
+        proc.startMidiLearn (cutA);
+        send (64, 127);   // the sustain pedal can't be mapped
+        check (proc.getMidiLearnTarget() == cutA, "the sustain pedal ended the learn");
+        send (74, 127);
+        check (proc.getMidiLearnTarget() < 0, "learn did not finish");
+        check (Rev2LinkProcessor::midiCcFor (cutA) == 74, "cutoff A is not on CC 74");
+        check (byteAt (*cutoff, 0) == cutoff->max, "CC 127 is not the top of the knob");
+        send (74, 0);
+        check (byteAt (*cutoff, 0) == cutoff->min, "CC 0 is not the bottom of the knob");
+        send (74, 64);
+        check (std::abs (byteAt (*cutoff, 0) - (cutoff->min + cutoff->max) / 2) <= 1, "CC 64 is not the middle");
+        check (byteAt (*cutoff, 1) == 0, "layer B moved with layer A");
+
+        proc.startMidiLearn (cutB);
+        send (21, 127);
+        check (Rev2LinkProcessor::midiCcFor (cutB) == 21 && byteAt (*cutoff, 1) == cutoff->max, "layer B cutoff on CC 21");
+
+        proc.startMidiLearn (resA);       // a knob that is already in use moves to the new control
+        send (74, 127);
+        check (Rev2LinkProcessor::midiCcFor (resA) == 74 && Rev2LinkProcessor::midiCcFor (cutA) < 0, "CC 74 did not move to resonance");
+        check (byteAt (*reso, 0) == reso->max, "resonance did not follow CC 74");
+
+        proc.startMidiLearn (cutA);       // one knob per control: the old one lets go
+        send (22, 10);
+        send (21, 0);
+        check (Rev2LinkProcessor::midiCcFor (cutA) == 22 && Rev2LinkProcessor::midiCcFor (cutB) == 21, "remapping");
+
+        proc.startMidiLearn (Rev2LinkProcessor::midiTargetVolume);
+        send (23, 127);
+        check (Rev2LinkProcessor::midiCcFor (Rev2LinkProcessor::midiTargetVolume) == 23, "volume on CC 23");
+        // The message thread saves the map and moves the volume.
+        juce::MessageManager::callAsync ([] { juce::MessageManager::getInstance()->stopDispatchLoop(); });
+        juce::Timer::callAfterDelay (300, [] { juce::MessageManager::getInstance()->stopDispatchLoop(); });
+        juce::MessageManager::getInstance()->runDispatchLoop();
+        juce::Thread::sleep (50);
+        juce::MessageManager::callAsync ([] { juce::MessageManager::getInstance()->stopDispatchLoop(); });
+        juce::MessageManager::getInstance()->runDispatchLoop();
+        check (proc.getVolume().get() > 11.9f, "volume did not follow its controller");
+        check (Rev2LinkProcessor::midiMappingCount() == 4, "four mappings expected");
+
+        // What was written for the next time the plugin opens.
+        const auto file = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                            .getChildFile ("Norcoast Audio").getChildFile ("Rev2 Link").getChildFile ("midi-map.xml");
+        int saved = 0;
+        bool sawCutoffB = false;
+        if (const auto xml = juce::parseXML (file))
+            for (auto* e : xml->getChildWithTagNameIterator ("map"))
+            {
+                ++saved;
+                sawCutoffB = sawCutoffB || (e->getIntAttribute ("cc") == 21 && e->getStringAttribute ("control") == "cutoff" && e->getIntAttribute ("layer") == 1);
+            }
+        check (saved == 4 && sawCutoffB, "the saved map");
+
+        proc.clearMidiMapping (resA);
+        send (74, 0);
+        check (byteAt (*reso, 0) == reso->max, "a removed mapping still moves its control");
+        proc.clearAllMidiMappings();
+        check (Rev2LinkProcessor::midiMappingCount() == 0, "remove all");
+        std::cout << (ok ? "ALL PASS map" : "MAP FAILED") << std::endl;
+        return ok ? 0 : 1;
+    }
 
     if (argc > 1 && juce::String (argv[1]) == "selftest")
     {
@@ -153,6 +321,7 @@ int main (int argc, char** argv)
             std::vector<Event> events;
             e.noteLog = [&events] (juce::int64 t, int, int note, bool on) { events.push_back ({ t, note, on }); };
             e.prepare (48000.0);
+            if (const char* nz = std::getenv ("REV2_NOISE_DB")) e.setNoiseFloor (juce::Decibels::decibelsToGain ((float) std::atof (nz)));
             e.setProgram (static_cast<const juce::uint8*> (program.getData()), (int) program.getSize());
             e.setTempo (0.0);
             e.setSequencerPlaying (seqPlay);
@@ -261,8 +430,402 @@ int main (int argc, char** argv)
             std::cout << (ok ? "ok   " : "FAIL ") << "poly seq tie holds the note (" << (off - on) << " samples)" << std::endl;
             failures += ok ? 0 : 1;
         }
+        // Unison key priority (Key Mode): which key sounds as keys go down and come up.
+        {
+            auto sounding = [&] (int keyMode, std::vector<std::pair<int, bool>> keys)
+            {
+                auto d = base();
+                set (d, 123, 1); set (d, 124, 1); set (d, 122, keyMode);      // unison on, 2 voices
+                Rev2Engine e;
+                e.prepare (48000.0);
+                e.setProgram (static_cast<const juce::uint8*> (d.getData()), (int) d.getSize());
+                juce::AudioBuffer<float> buffer (2, 512);          // 10.7 ms: longer than a retrigger's wait
+                std::vector<int> got;
+                for (auto& k : keys)
+                {
+                    juce::MidiBuffer midi;
+                    midi.addEvent (k.second ? juce::MidiMessage::noteOn (1, k.first, (juce::uint8) 100) : juce::MidiMessage::noteOff (1, k.first), 0);
+                    e.render (buffer, midi, 512);
+                    got.push_back (e.soundingNote (0));
+                }
+                return got;
+            };
+            const std::vector<std::pair<int, bool>> keys { { 60, true }, { 64, true }, { 55, true }, { 55, false }, { 60, false }, { 64, false } };
+            expect ("unison low note",  sounding (0, keys), { 60, 60, 55, 60, 64, -1 });
+            expect ("unison high note", sounding (1, keys), { 60, 64, 64, 64, 64, -1 });
+            expect ("unison last note", sounding (2, keys), { 60, 64, 55, 64, 64, -1 });
+            expect ("unison last note retrigger", sounding (5, keys), { 60, 64, 55, 64, 64, -1 });
+            // A key that retriggers while another is held starts 8.5 ms later.
+            {
+                auto d = base();
+                set (d, 123, 1); set (d, 124, 1); set (d, 122, 5);
+                Rev2Engine e;
+                e.prepare (48000.0);
+                e.setProgram (static_cast<const juce::uint8*> (d.getData()), (int) d.getSize());
+                juce::AudioBuffer<float> buffer (2, 256);
+                juce::MidiBuffer first, second, none;
+                first.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100), 0);
+                second.addEvent (juce::MidiMessage::noteOn (1, 64, (juce::uint8) 100), 0);
+                std::vector<int> got;
+                e.render (buffer, first, 256);   got.push_back (e.soundingNote (0));
+                e.render (buffer, second, 256);  got.push_back (e.soundingNote (0));   // 5.3 ms on: still waiting
+                e.render (buffer, none, 256);    got.push_back (e.soundingNote (0));   // 10.7 ms on: started
+                expect ("unison retrigger waits 8.5 ms", got, { 60, 60, 64 });
+            }
+        }
+
         std::cout << (failures == 0 ? "ALL PASS" : "FAILURES: ") << (failures == 0 ? juce::String() : juce::String (failures)) << std::endl;
         return failures;
+    }
+    if (argc > 4 && juce::String (argv[1]) == "play")
+    {
+        // Plays the first program in a folder of .syx files on the soft synth, from a text file
+        // of notes ("seconds note velocity length" per line), into a WAV: for A/B against a PRINT.
+        // Anything after the WAV's name changes the patch first, as name=value with "a:" or "b:"
+        // in front for one layer: "a:fxon=0" prints with layer A's effect off.
+        proc.setPresetFolder (juce::File (argv[2]));
+        proc.soundMode = 2;
+        const double rate = 48000.0;
+        const int block = 64;
+        proc.setPlayConfigDetails (0, 2, rate, block);
+        proc.prepareToPlay (rate, block);
+        if (proc.getPresets().empty()) { std::cout << "no presets" << std::endl; return 1; }
+        proc.loadPreset (0);
+        for (int i = 5; i < argc; ++i)
+        {
+            const juce::String arg (argv[i]);
+            const auto name = arg.upToFirstOccurrenceOf ("=", false, false);
+            const int value = arg.fromFirstOccurrenceOf ("=", false, false).getIntValue();
+            const bool onlyA = name.startsWith ("a:"), onlyB = name.startsWith ("b:");
+            if (auto* def = Rev2Params::find (onlyA || onlyB ? name.substring (2) : name))
+            {
+                for (int layer = 0; layer < (def->global ? 1 : 2); ++layer)
+                    if (! (onlyA && layer == 1) && ! (onlyB && layer == 0))
+                        proc.setValue (*def, layer, value);
+            }
+            else
+                std::cout << "unknown parameter " << name << std::endl;
+        }
+        struct Ev { juce::int64 at; int note, vel; };
+        std::vector<Ev> events;
+        double end = 0.0;
+        for (auto line : juce::StringArray::fromLines (juce::File (argv[3]).loadFileAsString()))
+        {
+            auto t = juce::StringArray::fromTokens (line.trim(), " \t", "");
+            if (t.size() < 4) continue;
+            const double on = t[0].getDoubleValue(), len = t[3].getDoubleValue();
+            events.push_back ({ (juce::int64) (on * rate), t[1].getIntValue(), t[2].getIntValue() });
+            events.push_back ({ (juce::int64) ((on + len) * rate), t[1].getIntValue(), 0 });
+            end = juce::jmax (end, on + len + 3.0);
+        }
+        std::sort (events.begin(), events.end(), [] (const Ev& a, const Ev& b) { return a.at < b.at; });
+        const auto total = (juce::int64) (end * rate);
+        juce::AudioBuffer<float> out (2, (int) total), buffer (2, block);
+        size_t next = 0;
+        for (juce::int64 pos = 0; pos + block <= total; pos += block)
+        {
+            juce::MidiBuffer midi;
+            while (next < events.size() && events[next].at < pos + block)
+            {
+                const auto& e = events[next++];
+                const int offset = (int) juce::jlimit ((juce::int64) 0, (juce::int64) block - 1, e.at - pos);
+                midi.addEvent (e.vel > 0 ? juce::MidiMessage::noteOn (1, e.note, (juce::uint8) e.vel)
+                                         : juce::MidiMessage::noteOff (1, e.note), offset);
+            }
+            buffer.clear();
+            proc.processBlock (buffer, midi);
+            for (int c = 0; c < 2; ++c)
+                out.copyFrom (c, (int) pos, buffer, c, 0, block);
+        }
+        const juce::File wav (argv[4]);
+        wav.deleteFile();
+        if (auto stream = wav.createOutputStream())
+            if (auto w = std::unique_ptr<juce::AudioFormatWriter> (juce::WavAudioFormat().createWriterFor (stream.release(), rate, 2, 24, {}, 0)))
+                w->writeFromAudioSampleBuffer (out, 0, out.getNumSamples());
+        std::cout << proc.getPresets()[0].name << ": " << events.size() / 2 << " notes" << std::endl;
+        return 0;
+    }
+    // Deleting presets, and writing to the Rev2's own slots, against a pretend Rev2.
+    if (argc > 2 && juce::String (argv[1]) == "slottest")
+    {
+        bool ok = true;
+        const auto check = [&ok] (bool condition, const char* what)
+        {
+            if (! condition) { ok = false; std::cout << "FAIL " << what << std::endl; }
+        };
+        const auto folder = juce::File::createTempFile ("slottest");
+        folder.createDirectory();
+        const auto bankFile = folder.getChildFile ("Bank.syx");
+        juce::File (argv[2]).copyFileTo (bankFile);
+        Rev2LinkProcessor proc;
+        const auto previous = proc.getPresetFolder();
+        proc.setPresetFolder (folder);
+        const auto total = (int) proc.getPresets().size();
+        check (total > 100, "bank loaded");
+
+        // Delete inside a bank: hidden, bank file untouched, and it comes back.
+        const auto bankBytes = bankFile.getSize();
+        check (! proc.hasOwnFile (5) && proc.deletePreset (5).wasOk() && proc.isHidden (5), "hide a preset inside a bank");
+        check ((int) proc.filteredPresets().size() == total - 1 && bankFile.getSize() == bankBytes, "hidden preset leaves the list, file untouched");
+        {
+            Rev2LinkProcessor second;      // another track sees it too
+            second.rescanPresets();
+            check (second.isHidden (5), "hidden is kept in the preset folder");
+        }
+        auto f = proc.getBrowseFilter();
+        f.showHidden = true;
+        proc.setBrowseFilter (f);
+        check ((int) proc.filteredPresets().size() == total, "show hidden");
+        f.showHidden = false;
+        proc.setBrowseFilter (f);
+        proc.unhidePreset (5);
+        check (! proc.isHidden (5) && (int) proc.filteredPresets().size() == total, "unhide");
+
+        // Delete a preset in a file of its own: the file goes to the Trash.
+        juce::File ("~/.local/share/Trash/files").createDirectory();   // where JUCE looks on Linux
+        proc.loadPreset (7);
+        check (proc.savePresetAs ("Bin Me", PresetTags::bass).wasOk(), "save a single preset");
+        const auto own = proc.getCurrentPreset();
+        const auto ownFile = folder.getChildFile ("Saved/Bin Me.syx");
+        check (own >= 0 && proc.hasOwnFile (own) && ownFile.existsAsFile(), "saved preset has its own file");
+        proc.setFavourite (own, true);
+        check (proc.deletePreset (own).wasOk() && ! ownFile.existsAsFile() && (int) proc.getPresets().size() == total, "single preset goes to the Trash");
+        check (! folder.getChildFile ("Preset Tags.json").loadFileAsString().contains ("Bin Me"), "its star and type are forgotten");
+
+        // Favourites plan: starred, not hidden, in library order, then Init to the end.
+        for (int i : { 3, 10, 20 })
+            proc.setFavourite (i, true);
+        proc.deletePreset (10);
+        juce::String problem;
+        const auto plan = proc.favouritesPlan (problem);
+        const auto init = Rev2LinkProcessor::initProgram();
+        check (plan.size() == 512 && problem.isEmpty(), "plan fills 512 slots");
+        if (plan.size() == 512)
+        {
+            check (plan[0].data == proc.getPresets()[3].data && plan[1].data == proc.getPresets()[20].data, "favourites first, hidden one left out");
+            bool rest = true, places = true;
+            for (size_t i = 0; i < plan.size(); ++i)
+            {
+                rest = rest && (i < 2 || plan[i].data == init);
+                places = places && plan[i].bank == (int) i / 128 && plan[i].slot == (int) i % 128 && plan[i].bank < 4;
+            }
+            check (rest, "spare slots are Init");
+            check (places, "slots run U1 P001 to U4 P128");
+        }
+        check ((int) init.getSize() == Rev2Params::dataSize && juce::String::fromUTF8 (static_cast<const char*> (init.getData()) + Rev2Params::nameOffset, 4) == "Init", "Init program");
+
+        // A pretend Rev2: 8 banks of 128, factory banks refuse writes like the real one.
+        struct Synth
+        {
+            std::vector<juce::MemoryBlock> slots;
+            int writes = 0, factoryWrites = 0, requests = 0;
+            bool answers = true, takesWrites = true;
+            int fiddle = 0;      // bytes it changes on the way in
+        } synth;
+        for (int i = 0; i < 1024; ++i)
+        {
+            auto d = proc.getPresets()[(size_t) (i % total)].data;
+            d.setSize ((size_t) Rev2Params::dataSize);
+            d[300] = (char) (i & 0x7f);     // make every slot different
+            d[301] = (char) (i >> 7);
+            synth.slots.push_back (d);
+        }
+        const auto original = synth.slots;
+        const auto backups = folder.getChildFile ("Rev2 Backups");
+        size_t expectBackup = 0;
+        bool backupFirst = true;
+        Rev2SlotJob job;
+        Rev2SlotJob::Summary summary;
+        bool finished = false;
+        job.onFinished = [&] (const Rev2SlotJob::Summary& s) { summary = s; finished = true; };
+        job.request = [&] (int bank, int slot)
+        {
+            ++synth.requests;
+            if (synth.answers)
+                job.received (Rev2SlotJob::makeProgramDump (bank, slot, synth.slots[(size_t) (bank * 128 + slot)]));
+        };
+        job.send = [&] (const juce::MemoryBlock& bytes)
+        {
+            const auto* d = static_cast<const juce::uint8*> (bytes.getData());
+            if (! Rev2Patch::isProgramDump (d, (int) bytes.getSize()))
+                return;
+            ++synth.writes;
+            // By the first write, a whole backup must already be on disk.
+            size_t saved = 0;
+            for (auto& dir : backups.findChildFiles (juce::File::findDirectories, false))
+                saved = juce::jmax (saved, Rev2SlotJob::readBackup (dir).size());
+            backupFirst = backupFirst && saved >= expectBackup;
+            if (d[3] > 3) { ++synth.factoryWrites; return; }
+            if (! synth.takesWrites)
+                return;
+            auto data = Rev2Patch::unpack (d + 5, (int) bytes.getSize() - 5);
+            data.setSize ((size_t) Rev2Params::dataSize);
+            for (int i = 0; i < synth.fiddle; ++i)
+                data[(size_t) (900 + i)] = (char) (data[(size_t) (900 + i)] ^ 1);
+            synth.slots[(size_t) (d[3] * 128 + d[4])] = data;
+        };
+        const auto run = [&] (std::vector<Rev2SlotJob::Write> writes, const char* what)
+        {
+            finished = false;
+            summary = {};
+            synth.writes = synth.requests = 0;
+            expectBackup = writes.size();
+            const auto started = job.start (std::move (writes), backups, what);
+            for (int i = 0; started.wasOk() && ! finished && i < 5000; ++i)
+                job.timerCallback();
+            juce::Thread::sleep (1100);    // backup folders are named to the second
+            return started;
+        };
+        const auto userSame = [&] (const std::vector<juce::MemoryBlock>& a)
+        {
+            for (size_t i = 0; i < 512; ++i)
+                if (a[i] != synth.slots[i])
+                    return false;
+            return true;
+        };
+        const auto factorySame = [&]
+        {
+            for (size_t i = 512; i < 1024; ++i)
+                if (original[i] != synth.slots[i])
+                    return false;
+            return true;
+        };
+
+        // One slot.
+        std::vector<Rev2SlotJob::Write> one (1);
+        one[0].bank = 3; one[0].slot = 127; one[0].data = proc.getPresets()[3].data;
+        check (run (one, "one slot").wasOk() && finished && summary.ok && summary.written == 1 && synth.writes == 1, "one slot stored and read back");
+        check (synth.slots[511] == proc.getPresets()[3].data && backupFirst, "one slot holds the preset, backed up first");
+        const auto firstBackup = Rev2SlotJob::readBackup (summary.backup);
+        check (firstBackup.size() == 1 && firstBackup[0].bank == 3 && firstBackup[0].slot == 127 && firstBackup[0].data == original[511], "one-slot backup holds what was there");
+        check (run (firstBackup, "undo").wasOk() && summary.ok && userSame (original), "one-slot backup restores");
+
+        // All favourites.
+        std::vector<juce::MemoryBlock> wanted;
+        for (auto& w : plan)
+            wanted.push_back (w.data);
+        check (run (plan, "favourites").wasOk() && finished && summary.ok, "favourites job finishes");
+        check (summary.written + summary.unchanged == 512 && synth.writes == summary.written, "every slot written or already right");
+        check (userSame (wanted) && factorySame() && synth.factoryWrites == 0, "U banks hold the plan, factory banks untouched");
+        check (backupFirst, "the whole backup was on disk before the first write");
+        const auto fullBackup = summary.backup;
+        const auto saved = Rev2SlotJob::readBackup (fullBackup);
+        bool backupRight = saved.size() == 512 && fullBackup.getChildFile ("Rev2 U1.syx").existsAsFile() && fullBackup.getChildFile ("Rev2 U4.syx").existsAsFile();
+        for (auto& w : saved)
+            backupRight = backupRight && w.data == original[(size_t) (w.bank * 128 + w.slot)];
+        check (backupRight, "backup holds all 512 as they were");
+
+        // Again: nothing to do, nothing sent.
+        check (run (plan, "again").wasOk() && summary.ok && summary.written == 0 && summary.unchanged == 512 && synth.writes == 0, "second run writes nothing");
+
+        // Restore.
+        check (run (saved, "restore").wasOk() && summary.ok && userSame (original) && factorySame(), "restore puts every slot back");
+        proc.rescanPresets();
+        check ((int) proc.getPresets().size() == total && proc.slotBackups().size() >= 4, "backups are listed, and aren't presets");
+
+        // Refusals: factory banks, bad slots, short programs, the same slot twice.
+        auto bad = one;
+        bad[0].bank = 4;
+        check (run (bad, "factory").failed() && synth.requests == 0 && synth.writes == 0, "factory bank refused");
+        bad = one; bad[0].slot = 128;
+        check (run (bad, "slot").failed(), "slot 129 refused");
+        bad = one; bad[0].data.setSize (100);
+        check (run (bad, "short").failed(), "short program refused");
+        bad = one; bad.push_back (one[0]);
+        check (run (bad, "twice").failed(), "same slot twice refused");
+
+        // A synth that doesn't answer: no backup, so nothing is written.
+        synth.answers = false;
+        check (run (plan, "silent").wasOk() && finished && ! summary.ok && synth.writes == 0 && userSame (original), "no reply means no write");
+        synth.answers = true;
+
+        // A synth that ignores writes: stops at the first slot, says so.
+        synth.takesWrites = false;
+        check (run (plan, "deaf").wasOk() && finished && ! summary.ok && synth.writes == 3 && summary.written == 0, "a slot that doesn't take stops the job");
+        synth.takesWrites = true;
+
+        // A synth that tidies a few bytes: stored, and reported.
+        synth.fiddle = 3;
+        check (run (one, "fiddle").wasOk() && summary.ok && summary.written == 1 && summary.different == 1 && summary.differentBytes == 3, "small read-back differences are reported");
+        synth.fiddle = 200;
+        check (run (one, "mangle").wasOk() && ! summary.ok, "big read-back differences fail");
+        synth.fiddle = 0;
+
+        // STOP part way.
+        synth.slots = original;
+        finished = false;
+        expectBackup = 512;
+        check (job.start (plan, backups, "stop").wasOk(), "start for stop");
+        for (int i = 0; i < 10; ++i)
+            job.timerCallback();
+        job.stop();
+        check (finished && ! summary.ok && ! job.isRunning() && summary.message.contains ("Stopped"), "stop");
+
+        proc.setPresetFolder (previous);
+        folder.deleteRecursively();
+        std::cout << "slottest " << (ok ? "passed" : "FAILED") << std::endl;
+        return ok ? 0 : 1;
+    }
+
+    // Preset browser: CANCEL puts the sound back, SAVE AS writes a named, typed preset.
+    if (argc > 2 && juce::String (argv[1]) == "browsertest")
+    {
+        const auto folder = juce::File::createTempFile ("browsertest");
+        folder.createDirectory();
+        juce::File (argv[2]).copyFileTo (folder.getChildFile ("Bank.syx"));
+        Rev2LinkProcessor proc;
+        const auto previous = proc.getPresetFolder();
+        proc.setPresetFolder (folder);
+        bool ok = proc.getPresets().size() > 10;
+        proc.loadPreset (3);
+        const auto before = proc.getProgram();
+        proc.browserRemember();
+        proc.loadPreset (10);
+        ok = ok && proc.getProgram() != before;
+        proc.browserRestore();
+        ok = ok && proc.getProgram() == before && proc.getCurrentPreset() == 3;
+        const auto count = proc.getPresets().size();
+        ok = ok && proc.savePresetAs ("My Test Sound", PresetTags::keys).wasOk();
+        ok = ok && proc.getPresets().size() == count + 1 && folder.getChildFile ("Saved/My Test Sound.syx").existsAsFile();
+        const auto saved = proc.getCurrentPreset();
+        ok = ok && saved >= 0 && proc.getPresets()[(size_t) saved].name == "My Test Sound" && proc.presetType (saved) == PresetTags::keys
+                && proc.getPatchName() == "My Test Sound";
+        PresetTags::Filter f;
+        f.sortColumn = 1;
+        proc.setBrowseFilter (f);
+        const auto rows = proc.filteredPresets();
+        for (size_t i = 1; i < rows.size(); ++i)
+            ok = ok && proc.getPresets()[(size_t) rows[i - 1]].name.compareIgnoreCase (proc.getPresets()[(size_t) rows[i]].name) <= 0;
+        proc.setPresetFolder (previous);
+        folder.deleteRecursively();
+        std::cout << "browsertest " << (ok ? "passed" : "FAILED") << std::endl;
+        return ok ? 0 : 1;
+    }
+
+    if (argc > 2 && juce::String (argv[1]) == "banktry")
+    {
+        // What BANK TEST does in a session where PRESETS has never been opened, as far as it
+        // gets with no Rev2: the preset folder is in the settings, but nothing has read it yet.
+        // An optional PNG name draws the SETUP box afterwards.
+        proc.setPresetFolder (juce::File (argv[2]));
+        Rev2LinkProcessor cold;
+        cold.setPlayConfigDetails (2, 2, 48000.0, 256);
+        cold.prepareToPlay (48000.0, 256);
+        std::cout << "presets before " << cold.getPresets().size() << ", bank test count before " << cold.bankTestCount() << std::endl;
+        cold.toggleCalibration (false, true);
+        std::cout << "presets after " << cold.getPresets().size() << ", bank test count after " << cold.bankTestCount() << std::endl;
+        std::cout << "status: " << cold.getStatus() << std::endl << "note: " << cold.getCalibrationNote (2) << std::endl;
+        if (argc > 3)
+        {
+            Rev2Panel panel (cold);
+            panel.showSetupForScreenshot();
+            const auto image = panel.createComponentSnapshot (panel.getLocalBounds(), false, 2.0f);
+            juce::File out (juce::File::getCurrentWorkingDirectory().getChildFile (argv[3]));
+            out.deleteFile();
+            juce::FileOutputStream stream (out);
+            juce::PNGImageFormat().writeImageToStream (image, stream);
+        }
+        return 0;
     }
     if (argc > 2 && juce::String (argv[1]) == "bank")
     {
@@ -386,7 +949,12 @@ int main (int argc, char** argv)
         return 0;
     }
 
-    std::cout << "calibration: " << Rev2Calibrator::estimateMinutes() << " minutes, top-up " << Rev2Calibrator::topUpMinutes() << " minutes" << std::endl;
+    if (argc > 2 && juce::String (argv[2]) == "extrasteps")
+    {
+        std::cout << Rev2Calibrator::describeExtraSteps() << std::endl;
+        return 0;
+    }
+    std::cout << "calibration: " << Rev2Calibrator::estimateMinutes() << " minutes, top-up " << Rev2Calibrator::topUpMinutes() << " minutes, extra " << Rev2Calibrator::extraMinutes() << " minutes" << std::endl;
     Rev2Panel panel (proc);
     if (argc > 2 && juce::String (argv[2]) == "setup")
         panel.showSetupForScreenshot();
@@ -400,7 +968,7 @@ int main (int argc, char** argv)
         PresetTags::Filter f;
         if (argc > 4) f.type = PresetTags::typeFromName (argv[4]);
         proc.setBrowseFilter (f);
-        panel.showPresetsForScreenshot();
+        panel.showPresetsForScreenshot (argc > 5 ? juce::String (argv[5]).getIntValue() : 0);
     }
     const auto image = panel.createComponentSnapshot (panel.getLocalBounds(), false, 2.0f);
     juce::File out (juce::File::getCurrentWorkingDirectory().getChildFile (argc > 1 ? argv[1] : "panel.png"));

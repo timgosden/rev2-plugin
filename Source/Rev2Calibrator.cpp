@@ -7,11 +7,15 @@ namespace
     constexpr float settleSeconds = 0.25f;   // after sending a patch, before the note
     constexpr float gapSeconds = 0.08f;
 
-    void setParam (juce::MemoryBlock& data, const juce::String& id, int value)
+    // "a:" or "b:" in front of an id sets that layer only; otherwise both layers.
+    void setParam (juce::MemoryBlock& data, const juce::String& name, int value)
     {
+        const bool onlyA = name.startsWith ("a:"), onlyB = name.startsWith ("b:");
+        const auto id = onlyA || onlyB ? name.substring (2) : name;
         if (auto* d = Rev2Params::find (id))
             for (int layer = 0; layer < (d->global ? 1 : 2); ++layer)
-                data[(size_t) (d->offset + layer * Rev2Params::layerBOffset)] = (char) juce::jlimit (d->min, d->max, value);
+                if (! (onlyA && layer == 1) && ! (onlyB && layer == 0))
+                    data[(size_t) (d->offset + layer * Rev2Params::layerBOffset)] = (char) juce::jlimit (d->min, d->max, value);
     }
 }
 
@@ -284,12 +288,140 @@ double Rev2Calibrator::estimateMinutes()
     {
         Rev2Link dummyLink;
         Rev2Calibrator c (dummyLink);
-        double seconds = 0.0;
-        for (auto& s : c.steps)
-            seconds += settleSeconds + s.hold + s.release + gapSeconds + (s.firstNote >= 0 ? 0.5 : 0.0);
-        return seconds / 60.0;
+        return minutesOf (c.steps);
     }();
     return minutes;
+}
+
+//==============================================================================
+// The extra run, round 2 (21 Dec 2026, afternoon): aimed at what the scorecard showed was
+// furthest off after round 1. Round 1 (audio-rate mods, chorus, stack, unison) is recorded
+// in "2026-12-21 1354 extra" and is in the repository history.
+void Rev2Calibrator::buildBankSteps()
+{
+    // Every patch in the bank, effects and arpeggiator off: a chord, then an arpeggio. One
+    // patch load each; a file per 50 patches, so a stopped run keeps what it has.
+    for (int i = 0; i < (int) bank.size(); ++i)
+    {
+        auto note = [&] (int n, float hold, float release, std::vector<int> chord, bool keep)
+        {
+            Step s;
+            s.section = "bank-" + juce::String (i / 50 + 1).paddedLeft ('0', 2);
+            s.name = keep ? "arpeggio" : "chord";
+            s.set = { { "fxon", 0 }, { "arp", 0 } };
+            s.note = n;  s.hold = hold;  s.release = release;  s.chord = std::move (chord);
+            s.patch = i;  s.keep = keep;  s.gap = 0.0f;
+            steps.push_back (std::move (s));
+        };
+        note (48, 1.2f, 0.5f, { 55, 60, 64 }, false);
+        for (int n : { 48, 60, 67, 72, 64, 55 })
+            note (n, 0.14f, 0.03f, {}, true);
+        steps.back().release = 0.5f;
+    }
+}
+
+double Rev2Calibrator::bankMinutes (int patches)
+{
+    return patches * (settleSeconds + 1.7 + 6 * 0.17 + 0.47) / 60.0;
+}
+
+void Rev2Calibrator::buildExtraSteps()
+{
+    using Set = std::vector<std::pair<juce::String, int>>;
+    auto add = [this] (juce::String section, juce::String name, Set set, int note = 60, float hold = 1.5f, float release = 0.3f,
+                       std::vector<int> chord = {}, bool ownPatch = false)
+    {
+        Step s;
+        s.section = std::move (section);  s.name = std::move (name);  s.set = std::move (set);
+        s.note = note;  s.hold = hold;  s.release = release;  s.chord = std::move (chord);  s.ownPatch = ownPatch;
+        steps.push_back (std::move (s));
+    };
+    auto withExtra = [] (Set a, const Set& b) { a.insert (a.end(), b.begin(), b.end()); return a; };
+
+    const Set noFx = { { "fxon", 0 } };
+
+    // Round 6 (rounds 1 to 5 are in the git history; their recordings are fitted): how velocity
+    // drives the filter. About a minute, the last run before the Rev2 is out of reach for some
+    // weeks. Most useful first, and every step stands on its own, so a stopped run is still useful.
+    auto phrase = [this, &add] (const juce::String& section, const juce::String& name, const Set& set, std::vector<std::pair<int, int>> notesAndVelocities,
+                                float hold, float release, int patch = -1)
+    {
+        bool first = true;
+        for (auto& nv : notesAndVelocities)
+        {
+            add (section, name, set, nv.first, hold, release);
+            auto& s = steps.back();
+            s.velocity = nv.second;  s.patch = patch;  s.keep = ! first;  s.gap = 0.03f;
+            first = false;
+        }
+    };
+
+    // 1. The velocity law itself, read from the pitch of the self-oscillating filter (plain
+    //    patch, oscillators off, envelope held at its top): Env Velocity 36 and 127.
+    {
+        const Set ring = { { "osc1shape", 0 }, { "reso", 127 }, { "keyamt", 0 }, { "fenvsustain", 127 } };
+        phrase ("vel-filter", "envvel-36", withExtra (ring, { { "cutoff", 60 }, { "fenvvel", 36 } }),
+                { { 60, 1 }, { 60, 20 }, { 60, 40 }, { 60, 60 }, { 60, 80 }, { 60, 100 }, { 60, 115 }, { 60, 127 } }, 0.3f, 0.05f);
+        phrase ("vel-filter", "envvel-127", withExtra (ring, { { "cutoff", 48 }, { "fenvvel", 127 } }),
+                { { 60, 15 }, { 60, 30 }, { 60, 45 }, { 60, 60 }, { 60, 75 } }, 0.3f, 0.05f);
+        // The decay between the two settings measured in CALIBRATE (48 and 64).
+        add ("vel-filter", "decay-59", { { "osc1shape", 0 }, { "reso", 127 }, { "keyamt", 0 }, { "cutoff", 36 }, { "fenvamt", 227 }, { "fenvdecay", 59 } }, 60, 0.6f, 0.1f);
+    }
+
+    // 2. The patch Tim pointed at (BoiteMusique, from the preset list), effects off: each layer
+    //    alone and both, across velocities and notes. A layer is silenced at its VCA, because
+    //    its filter rings by itself. Releases are shortened on the single-layer steps so one
+    //    note's tail is gone before the next.
+    if (! bank.empty())
+    {
+        const Set quickRelease = { { "aenvrelease", 40 }, { "fenvrelease", 40 }, { "env3release", 40 } };
+        auto off = [] (const juce::String& layer)
+        {
+            return Set { { layer + "aenvamt", 0 }, { layer + "aenvvel", 0 }, { layer + "vcalevel", 0 },
+                         { layer + "osc1shape", 0 }, { layer + "osc2shape", 0 }, { layer + "noise", 0 }, { layer + "sub", 0 } };
+        };
+        const Set bAlone = withExtra (withExtra (off ("a:"), noFx), quickRelease), aAlone = withExtra (withExtra (off ("b:"), noFx), quickRelease);
+        std::vector<std::pair<int, int>> grid;
+        for (int note : { 60, 48, 72 })
+            for (int vel : { 30, 50, 70, 90, 110, 127 })
+                grid.push_back ({ note, vel });
+        phrase ("boite", "b-alone", bAlone, grid, 0.35f, 0.35f, 0);
+        phrase ("boite", "a-alone", aAlone, grid, 0.35f, 0.35f, 0);
+        phrase ("boite-whole", "fx-off", noFx, { { 60, 30 }, { 60, 50 }, { 60, 70 }, { 60, 90 }, { 60, 110 }, { 60, 127 },
+                                                 { 72, 30 }, { 72, 50 }, { 72, 70 }, { 72, 90 }, { 72, 110 }, { 72, 127 } }, 0.35f, 0.6f, 0);
+        phrase ("boite-whole", "as-loaded", {}, { { 60, 50 }, { 60, 90 }, { 60, 127 } }, 0.35f, 0.65f, 0);
+        // One thing taken out at a time, at two velocities: velocity into osc 1's pitch,
+        // Envelope 3 into resonance, sync, velocity into the filter envelope.
+        for (const char* layer : { "b:", "a:" })
+        {
+            const juce::String l (layer);
+            const Set& alone = l == "b:" ? bAlone : aAlone;
+            for (auto& v : std::vector<std::pair<juce::String, Set>> { { "no-vel-pitch", { { l + "velamt", 127 } } }, { "no-env3", { { l + "env3amt", 127 } } },
+                                                                      { "no-sync", { { l + "sync", 0 } } }, { "no-vel-filter", { { l + "fenvvel", 0 } } } })
+                phrase ("boite-parts", l.substring (0, 1) + "-" + v.first, withExtra (alone, v.second), { { 60, 70 }, { 60, 120 } }, 0.35f, 0.35f, 0);
+        }
+    }
+
+    // 3. Velocity into osc 1's pitch through the Velocity slot (plain saw): +21 as in that
+    //    patch, and full.
+    phrase ("vel-osc", "amount-21", { { "veldest", 1 }, { "velamt", 148 } }, { { 60, 1 }, { 60, 40 }, { 60, 80 }, { 60, 127 } }, 0.25f, 0.05f);
+    phrase ("vel-osc", "amount-127", { { "veldest", 1 }, { "velamt", 254 } }, { { 60, 40 }, { 60, 80 }, { 60, 127 } }, 0.25f, 0.05f);
+
+    // 4. The synced pair by itself (plain patch, filter open): osc 1 alone, then the mix the
+    //    patch uses.
+    {
+        const Set sync = { { "osc1shape", 3 }, { "osc1freq", 62 }, { "osc2shape", 3 }, { "osc2freq", 24 }, { "sync", 1 } };
+        phrase ("sync", "osc1-only", withExtra (sync, { { "mix", 0 } }), { { 48, 100 }, { 60, 100 }, { 72, 100 } }, 0.4f, 0.05f);
+        phrase ("sync", "mix-75", withExtra (sync, { { "mix", 75 } }), { { 48, 100 }, { 60, 100 }, { 72, 100 } }, 0.4f, 0.05f);
+    }
+
+    // 5. Envelope 3 into resonance with velocity (noise through the 4-pole filter, envelope
+    //    held): the height of the peak at three velocities, with and without the knob at 96.
+    {
+        const Set noise = { { "osc1shape", 0 }, { "noise", 127 }, { "cutoff", 96 }, { "keyamt", 0 }, { "env3dest", 11 }, { "env3amt", 161 }, { "env3vel", 127 }, { "env3sustain", 127 } };
+        phrase ("vel-reso", "from-0", noise, { { 60, 1 }, { 60, 64 }, { 60, 127 } }, 0.9f, 0.05f);
+        phrase ("vel-reso", "from-64", withExtra (noise, { { "reso", 64 } }), { { 60, 1 }, { 60, 127 } }, 0.9f, 0.05f);
+    }
 }
 
 juce::MemoryBlock Rev2Calibrator::plainProgram (const juce::MemoryBlock& from)
@@ -313,10 +445,22 @@ juce::MemoryBlock Rev2Calibrator::plainProgram (const juce::MemoryBlock& from)
 }
 
 //==============================================================================
-juce::String Rev2Calibrator::start (const juce::MemoryBlock& baseProgram, double sampleRate, int midiChannel)
+juce::String Rev2Calibrator::runName() const
+{
+    return runKind == Run::extra ? "extra6" : runKind == Run::bank ? "bank" : "full";
+}
+
+juce::String Rev2Calibrator::start (const juce::MemoryBlock& baseProgram, double sampleRate, int midiChannel, Run run)
 {
     if (running)
         return {};
+    runKind = run;
+    const bool extra = run != Run::full;
+    steps.clear();
+    if (run == Run::extra) buildExtraSteps(); else if (run == Run::bank) buildBankSteps(); else buildSteps();
+    if (steps.empty())
+        return "No patches to play: the preset browser's list is empty.";
+    const juce::String runName = this->runName();
     if (! link.isOutputOpen())
         return "Calibration needs the Rev2 connected.";
     if ((int) baseProgram.getSize() < Rev2Params::dataSize)
@@ -340,6 +484,7 @@ juce::String Rev2Calibrator::start (const juce::MemoryBlock& baseProgram, double
             const auto v = juce::JSON::parse (m);
             const auto* list = v["steps"].getArray();
             if (list == nullptr || list->isEmpty() || (bool) v["complete"] || (int) v["stepsPlanned"] != (int) steps.size()
+                || (v.hasProperty ("run") ? v["run"].toString() : juce::String ("full")) != runName
                 || std::abs ((double) v["sampleRate"] - sampleRate) > 0.5)
                 continue;
 
@@ -367,7 +512,7 @@ juce::String Rev2Calibrator::start (const juce::MemoryBlock& baseProgram, double
     // If the newest finished run is one of those, record only those sections again, into the
     // same folder, and keep the rest.
     topUp = false;
-    if (resumeFolder == juce::File())
+    if (resumeFolder == juce::File() && ! extra)
     {
         juce::Time newest;
         for (const auto& f : root.findChildFiles (juce::File::findDirectories, false))
@@ -378,7 +523,7 @@ juce::String Rev2Calibrator::start (const juce::MemoryBlock& baseProgram, double
                 continue;
             const auto v = juce::JSON::parse (m);
             const auto* list = v["steps"].getArray();
-            if (list == nullptr || ! (bool) v["complete"] || (int) v["format"] >= 2
+            if (list == nullptr || ! (bool) v["complete"] || (int) v["format"] >= 2 || v.hasProperty ("run")
                 || (int) v["stepsPlanned"] != (int) steps.size() || std::abs ((double) v["sampleRate"] - sampleRate) > 0.5)
                 continue;
             newest = m.getLastModificationTime();
@@ -395,7 +540,7 @@ juce::String Rev2Calibrator::start (const juce::MemoryBlock& baseProgram, double
     }
 
     folder = resumeFolder != juce::File() ? resumeFolder
-                                          : root.getChildFile (juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H%M"));
+                                          : root.getChildFile (juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H%M") + (extra ? " " + runName : juce::String()));
     if (! folder.createDirectory())
         return "Couldn't create " + folder.getFullPathName();
 
@@ -413,6 +558,24 @@ juce::String Rev2Calibrator::start (const juce::MemoryBlock& baseProgram, double
         const auto backup = folder.getChildFile ("patch-before-calibration.syx");
         if (resumeIndex == 0 || ! backup.existsAsFile())
             backup.replaceWithData (syx.getData(), syx.getSize());
+    }
+
+    if (! bank.empty())
+    {
+        // Each patch as it is played (effects off and so on), so the soft synth can play the same.
+        const auto dir = folder.getChildFile ("patches");
+        dir.createDirectory();
+        for (auto& st : steps)
+            if (st.patch >= 0 && st.patch < (int) bank.size() && ! st.keep)
+            {
+                // (EXTRA TESTS: the patch as it is in the list. Each step's own settings are in the manifest.)
+                const auto prog = run == Run::bank ? programFor (st) : bank[(size_t) st.patch].second;
+                juce::MemoryBlock syx;
+                const juce::uint8 f0 = 0xF0, f7 = 0xF7;
+                const auto dump = Rev2Patch::makeEditBufferDump (static_cast<const juce::uint8*> (prog.getData()), (int) prog.getSize());
+                syx.append (&f0, 1);  syx.append (dump.getData(), dump.getSize());  syx.append (&f7, 1);
+                dir.getChildFile (juce::String (st.patch).paddedLeft ('0', 3) + ".syx").replaceWithData (syx.getData(), syx.getSize());
+            }
     }
 
     // Stop the Rev2's sequencer (global NRPN 1088, Seq Play/Stop) on every channel.
@@ -455,6 +618,50 @@ bool Rev2Calibrator::needsLongNotes (const juce::String& section)
         || section == "fx-chorus" || section.startsWith ("fx-phaser") || section.startsWith ("fx-flanger");
 }
 
+double Rev2Calibrator::minutesOf (const std::vector<Step>& list)
+{
+    double seconds = 0.0;
+    for (auto& s : list)
+        seconds += (s.keep ? 0.0 : settleSeconds) + s.hold + s.release + (s.gap >= 0.0f ? s.gap : gapSeconds) + (s.firstNote >= 0 ? 0.5 : 0.0);
+    return seconds / 60.0;
+}
+
+juce::String Rev2Calibrator::describeExtraSteps()
+{
+    Rev2Link dummyLink;
+    Rev2Calibrator c (dummyLink);
+    c.steps.clear();
+    c.bank = { { "the patch from the preset list", {} } };
+    c.buildExtraSteps();
+    juce::String text;
+    for (auto& s : c.steps)
+    {
+        text << s.section << " / " << s.name << "  note " << s.note << " vel " << s.velocity << " hold " << s.hold << " release " << s.release
+             << (s.keep ? " keep" : "") << (s.patch >= 0 ? " patch" : "") << " :";
+        for (auto& kv : s.set)
+        {
+            const auto id = kv.first.startsWith ("a:") || kv.first.startsWith ("b:") ? kv.first.substring (2) : kv.first;
+            text << " " << kv.first << "=" << kv.second << (Rev2Params::find (id) == nullptr ? " (UNKNOWN)" : "");
+        }
+        text << "\n";
+    }
+    return text;
+}
+
+double Rev2Calibrator::extraMinutes()
+{
+    static const double minutes = []
+    {
+        Rev2Link dummyLink;
+        Rev2Calibrator c (dummyLink);
+        c.steps.clear();
+        c.bank = { { "the patch from the preset list", {} } };   // counted as found
+        c.buildExtraSteps();
+        return minutesOf (c.steps);
+    }();
+    return minutes;
+}
+
 double Rev2Calibrator::topUpMinutes()
 {
     Rev2Link dummyLink;
@@ -462,7 +669,7 @@ double Rev2Calibrator::topUpMinutes()
     double seconds = 0.0;
     for (auto& s : c.steps)
         if (needsLongNotes (s.section))
-            seconds += settleSeconds + s.hold + s.release + gapSeconds + (s.firstNote >= 0 ? 0.5 : 0.0);
+            seconds += (s.keep ? 0.0 : settleSeconds) + s.hold + s.release + (s.gap >= 0.0f ? s.gap : gapSeconds) + (s.firstNote >= 0 ? 0.5 : 0.0);
     return seconds / 60.0;
 }
 
@@ -475,7 +682,7 @@ juce::String Rev2Calibrator::getProgress() const
 
 juce::MemoryBlock Rev2Calibrator::programFor (const Step& s) const
 {
-    auto p = base;
+    auto p = s.patch >= 0 && s.patch < (int) bank.size() ? bank[(size_t) s.patch].second : s.ownPatch ? original : base;
     for (auto& kv : s.set)
         setParam (p, kv.first, kv.second);
     return p;
@@ -531,7 +738,8 @@ void Rev2Calibrator::beginStep()
         writeManifest (false);
         openSection (s.section);
     }
-    sendProgram (programFor (s));
+    if (! s.keep)
+        sendProgram (programFor (s));
     phase = Phase::settle;
     phaseStart = samples.load();
     lastAdvanceMs = juce::Time::getMillisecondCounter();
@@ -561,7 +769,7 @@ void Rev2Calibrator::timerCallback()
     switch (phase)
     {
         case Phase::settle:
-            if (elapsed < settleSeconds)
+            if (! s.keep && elapsed < settleSeconds)
                 break;
             if (s.firstNote >= 0)
             {
@@ -569,7 +777,13 @@ void Rev2Calibrator::timerCallback()
                 next (Phase::firstNote);
                 break;
             }
+            if (s.quietChordFirst)
+                for (int n : s.chord)
+                    link.sendNow (juce::MidiMessage::noteOn (channel, n, (juce::uint8) 1));
             link.sendNow (juce::MidiMessage::noteOn (channel, s.note, (juce::uint8) s.velocity));
+            if (! s.quietChordFirst)
+                for (int n : s.chord)
+                    link.sendNow (juce::MidiMessage::noteOn (channel, n, (juce::uint8) s.velocity));
             onSample = samples.load();
             next (Phase::hold);
             break;
@@ -587,13 +801,15 @@ void Rev2Calibrator::timerCallback()
             if (elapsed < s.hold)
                 break;
             link.sendNow (juce::MidiMessage::noteOff (channel, s.note));
+            for (int n : s.chord)
+                link.sendNow (juce::MidiMessage::noteOff (channel, n));
             offSample = samples.load();
             next (Phase::release);
             break;
 
         case Phase::release:
         {
-            if (elapsed < s.release + gapSeconds)
+            if (elapsed < s.release + (s.gap >= 0.0f ? s.gap : gapSeconds))
                 break;
             auto* o = new juce::DynamicObject();
             o->setProperty ("index", index);
@@ -604,6 +820,24 @@ void Rev2Calibrator::timerCallback()
             if (s.firstNote >= 0)
                 o->setProperty ("firstNote", s.firstNote);
             o->setProperty ("velocity", s.velocity);
+            if (! s.chord.empty())
+            {
+                juce::Array<juce::var> c;
+                for (int n : s.chord) c.add (n);
+                o->setProperty ("chord", c);
+            }
+            if (s.ownPatch)
+                o->setProperty ("ownPatch", true);
+            if (s.quietChordFirst)
+                o->setProperty ("quietChordFirst", true);
+            if (s.keep)
+                o->setProperty ("keep", true);
+            if (s.patch >= 0 && s.patch < (int) bank.size())
+            {
+                o->setProperty ("patch", s.patch);
+                o->setProperty ("patchName", bank[(size_t) s.patch].first);
+                o->setProperty ("patchFile", "patches/" + juce::String (s.patch).paddedLeft ('0', 3) + ".syx");
+            }
             o->setProperty ("noteOnSample", onSample);
             o->setProperty ("noteOffSample", offSample);
             o->setProperty ("endSample", now);
@@ -618,7 +852,7 @@ void Rev2Calibrator::timerCallback()
                 ++index;
             if (index >= (int) steps.size())
             {
-                stop ("Calibration finished. The recordings are in Music > Rev2 Link Calibration.");
+                stop (juce::String (runKind == Run::extra ? "Extra tests" : runKind == Run::bank ? "Bank test" : "Calibration") + " finished. The recordings are in Music > Rev2 Link Calibration.");
                 return;
             }
             beginStep();
@@ -634,6 +868,7 @@ void Rev2Calibrator::writeManifest (bool complete)
     root->setProperty ("sampleRate", rate);
     root->setProperty ("complete", complete || topUp);
     root->setProperty ("stepsPlanned", (int) steps.size());
+    root->setProperty ("run", runName());
     root->setProperty ("settleSeconds", settleSeconds);
     auto* b = new juce::DynamicObject();
     for (auto& d : Rev2Params::all())

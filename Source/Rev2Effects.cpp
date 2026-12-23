@@ -60,6 +60,8 @@ float Rev2Effects::delaySeconds (float p1, bool sync, double bpm, int delayType)
 }
 
 float Rev2Effects::lfoHz (float p1)              { return 0.05f * std::pow (200.0f, juce::jlimit (0.0f, 1.0f, p1 / 255.0f)); }
+// Measured (EXTRA TESTS, wet only): straight line, 0.51 Hz at 32 to 3.28 Hz at 224, flat above.
+float Rev2Effects::chorusHz (float p1)           { return 0.044f + 0.01448f * juce::jlimit (0.0f, 224.0f, p1); }
 
 // Measured decay times (to -60 dB) at knob 0, 32, 64 ... 255.
 float Rev2Effects::reverbSeconds (float p1)
@@ -310,7 +312,10 @@ void Rev2Effects::delayBlock (float* l, float* r, int n)
 
 void Rev2Effects::chorusBlock (float* l, float* r, int n)
 {
-    REV2_FX_BEGIN (lfoHz (target.p1), juce::jlimit (0.0f, 1.0f, target.p2 / 127.0f))
+    // Measured on Tim's Rev2 (CALIBRATE top-up and EXTRA TESTS, wet only): rate and depth laws
+    // in chorusHz and below; the two sides come out partly opposed (left/right correlation
+    // -0.38 on noise at every rate), which is what makes it wide.
+    REV2_FX_BEGIN (chorusHz (target.p1), juce::jlimit (0.0f, 1.0f, target.p2 / 127.0f))
     const float paramCoef = coefFor (0.02, sr), lpCoef = lowPassCoef (9000.0f, sr);
     const float base = 0.010f * (float) sr;
 
@@ -323,10 +328,11 @@ void Rev2Effects::chorusBlock (float* l, float* r, int n)
         lfoPhase += a / (float) sr;
         if (lfoPhase >= 1.0f) lfoPhase -= 1.0f;
         const float lfo = std::sin (2.0f * pi * lfoPhase);
-        const float sweep = (0.0004f + 0.0046f * b) * (float) sr;
+        // Measured: sweep depth 5.7 ms x (depth / 127) ^ 0.65, nothing at 0.
+        const float sweep = 0.00566f * std::pow (b, 0.65f) * (float) sr;
         // Left and right sweep in opposite directions, which is where the width comes from.
         const float wetL = wetLp[0].lp (line[0].read (base + sweep * lfo), lpCoef);
-        const float wetR = wetLp[1].lp (line[1].read (base - sweep * lfo), lpCoef);
+        const float wetR = (wetLp[1].lp (line[1].read (base - sweep * lfo), lpCoef) - 0.38f * wetL) * 0.935f;
         REV2_FX_FADE_IN
         line[0].push (inFade * l[i]);
         line[1].push (inFade * r[i]);
