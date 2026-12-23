@@ -227,11 +227,15 @@ namespace
     // and 0.7). (Those had the triangle's rounding at the wrong end, and the saw's
     // step falling as Shape Mod went up where the chip's grows.)
     // `ratio` is the ramp's height for the wave, `gain` its level, `base` and `height` where the
-    // wave and the pulse sit on the output stage, which bends a little (stage below).
-    struct ChipWave { float ratio, gain, base, height; };
-    constexpr ChipWave chipWaves[] = { {}, { 0.4905f, 0.9835f, -0.7689f, 1.2729f },     // saw
-                                           { 0.7526f, 0.9784f, -0.8832f, 1.3033f },     // saw + triangle
-                                           { 1.0f,    1.0f,    -1.0f,    1.3688f } };   // triangle
+    // wave and the pulse sit on the output stage, which bends a little (stage below). `corner` is
+    // how round the shaper's peak is and `fall` how much steeper than its climb the turn there is.
+    // The saw's top just reaches that peak, and folds over it between the Cs, where the ramp is
+    // taller: at F sharp its 6th to 9th harmonics are 0.8 to 1.3 dB down for it (saws at C1 to
+    // C5, F sharp 2 and 3, A3 and every second note from C5 up, December 2026: 0.03 dB left over).
+    struct ChipWave { float ratio, gain, base, height, corner, fall, bend, limit; };
+    constexpr ChipWave chipWaves[] = { {}, { 0.5034f, 0.9889f, -0.8493f, 1.3192f, 0.0059f, 1.6434f, 0.0927f, 0.0381f },     // saw
+                                           { 0.7526f, 1.0328f, -1.2372f, 1.3960f, 0.0098f, 1.9225f, 0.0463f, 0.0335f },     // saw + triangle
+                                           { 1.0f,    1.0f,    -1.0f,    1.3688f, 0.0098f, 1.9225f, 0.055f,  0.0421f } };   // triangle
     constexpr float pulseHeight = 1.351f;                  // the pulse on its own
 
     // The shaper: the ramp's level in (the triangle's ramp runs from 0 to about 1), the wave out.
@@ -240,22 +244,28 @@ namespace
     // floor shows on the low notes, where the ramp is taller than the shaper needs (coreSize): a
     // triangle at 8 Hz lies flat for a sixth of its cycle, at 21 Hz for an eighth (CALIBRATE, DC to
     // pitch, with the high-passes after it undone; 5 dB of error in its harmonics became 0.5).
-    inline float chipShaper (float x)
+    inline float chipShaper (const ChipWave& w, float ramp)
     {
         const auto over = [] (float u, float soft) { return 0.5f * (u + std::sqrt (u * u + soft * soft)); };
-        return 4.121f * (over (x - 0.0262f, 0.0f) - 1.9225f * over (x - 0.5003f, 0.0098f) + 0.9225f * over (x - 1.0206f, 0.0163f));
+        const float x = ramp * w.ratio;
+        return 4.121f * (over (x - 0.0262f, 0.0f) - w.fall * over (x - 0.5003f, w.corner) + (w.fall - 1.0f) * over (x - 1.0206f, 0.0163f));
     }
-    // The stage bends the triangle less than the other waves: its second harmonic is 27 to 29 dB down in
-    // six recordings, two days apart (0.0699 for all of them left it 1.5 to 2 dB too strong).
-    inline float chipBend (int shape) { return shape == 3 ? 0.055f : 0.0699f; }
-    inline float chipStage (float y, float bend) { return 1.0283f * (y + bend * y * y - 0.0421f * y * y * y); }
+    // On the saw the whole ramp sits higher the lower the note (0.033 of its height at C2, 0.066 at
+    // C1). Its comparator sees the same: the pulse Shape Mod adds gets narrower (chipPulseWidth).
+    inline float rampLift (int shape, float hz) { return shape == 1 ? 0.0328f * 65.4f / juce::jmax (32.7f, hz) : 0.0f; }
+    // The output stage: `bend` is its lean to one side, `limit` how it flattens towards both ends. Refit
+    // on 23 December to the saw and Saw + Tri on C1 to C5 at five Shape Mod settings each, levels
+    // included (0.1 and 0.2 dB left over in 25 recordings apiece; with one bend for both, the waves
+    // with Shape Mod near the top were 1 dB too quiet). The triangle's second harmonic is 27 to
+    // 29 dB down in six recordings, two days apart.
+    inline float chipStage (const ChipWave& w, float y) { return 1.0283f * (y + w.bend * y * y - w.limit * y * y * y); }
 
     // What each wave and its added pulse carry over a stretch of the ramp, from 0 to x: the area
     // under the wave, and under the pulse on top of it. The averages come from these.
     struct ChipAreas
     {
-        static constexpr int size = 640;
-        static constexpr float top = 1.25f;
+        static constexpr int size = 650;
+        static constexpr float top = 1.3f;
         float wave[4][size + 1] {}, pulse[4][size + 1] {};
         ChipAreas()
         {
@@ -267,9 +277,9 @@ namespace
                 double a = 0.0, b = 0.0;
                 for (int i = 0; i < size * sub; ++i)
                 {
-                    const float y = w.gain * chipShaper ((float) (i + 0.5) * dx * w.ratio) + w.base, plain = chipStage (y, chipBend (s));
+                    const float y = w.gain * chipShaper (w, ((float) i + 0.5f) * dx) + w.base, plain = chipStage (w, y);
                     a += plain * dx;
-                    b += (chipStage (y + w.height, chipBend (s)) - plain) * dx;
+                    b += (chipStage (w, y + w.height) - plain) * dx;
                     if ((i + 1) % sub == 0) { wave[s][(i + 1) / sub] = (float) a;  pulse[s][(i + 1) / sub] = (float) b; }
                 }
             }
@@ -280,18 +290,20 @@ namespace
             const int i = (int) pos;
             return t[i] + (t[i + 1] - t[i]) * (pos - (float) i);
         }
+        static float between (const float* t, float from, float to) { return read (t, to) - (from > 0.0f ? read (t, from) : 0.0f); }
     };
     const ChipAreas chipAreas;
 
-    // The wave's own average over a cycle (without the pulse), for a ramp of size `core`.
-    inline float waveMean (int shape, float core)
+    // The wave's own average over a cycle (without the pulse), for a ramp of size `core` that
+    // starts from `lift`.
+    inline float waveMean (int shape, float core, float lift)
     {
-        return shape >= 1 && shape <= 3 ? ChipAreas::read (chipAreas.wave[shape], core) / juce::jmax (0.002f, core) : 0.0f;
+        return shape >= 1 && shape <= 3 ? ChipAreas::between (chipAreas.wave[shape], lift, lift + core) / juce::jmax (0.002f, core) : 0.0f;
     }
     // The average the pulse adds: high for the first `width` of the cycle.
-    inline float pulseMean (int shape, float core, float width)
+    inline float pulseMean (int shape, float core, float lift, float width)
     {
-        return shape == 4 ? pulseHeight * width : ChipAreas::read (chipAreas.pulse[shape], core * width) / juce::jmax (0.002f, core);
+        return shape == 4 ? pulseHeight * width : ChipAreas::between (chipAreas.pulse[shape], lift, lift + core * width) / juce::jmax (0.002f, core);
     }
 
     // How much of the cycle the pulse is high for, from the Shape Mod knob (0 to 1, modulation
@@ -299,8 +311,8 @@ namespace
     // knob is not quite a straight line, and each wave has its own offset; the tables hold that
     // level every 5 knob steps (triangle and Saw + Tri: 15 settings, saw and pulse: 5). The dip
     // at 50 on the triangle and Saw + Tri is there in both runs, a day's use apart. On the saw
-    // the level sinks towards the low notes (at Shape Mod 50 and up: 0.038 at 65 Hz, 0.016 at
-    // 208, 0.008 at 523). The pulse alone also widens with pitch by a fixed time at the
+    // the level sinks towards the low notes (at Shape Mod 50: 0.048 at 33 Hz, 0.030 at 65, 0.019
+    // at 131 and 0.010 at 523), and on Saw + Tri by a third as much. The pulse alone also widens with pitch by a fixed time at the
     // low settings (8 us at 0, which keeps the thinnest pulse from closing), and at the top end
     // it leaves a gap of 1% and 15 us. On the other waves the pulse is off at Shape Mod 0 and never
     // closes above that either (Termina, a triangle at Shape Mod 1: its whole top end is that pulse).
@@ -309,15 +321,19 @@ namespace
         if (shape < 1 || shape > 4 || (shape != 4 && knob <= 0.004f))
             return 0.0f;
         static const float level[4][21] = {
-            { -0.0100f, 0.0391f, 0.0881f, 0.1372f, 0.1862f, 0.2353f, 0.2849f, 0.3346f, 0.3842f, 0.4339f, 0.4835f, 0.5365f, 0.5895f, 0.6425f, 0.6955f, 0.7485f, 0.8009f, 0.8533f, 0.9057f, 0.9581f, 1.0000f },
+            { -0.0084f, 0.0407f, 0.0897f, 0.1388f, 0.1878f, 0.2369f, 0.2848f, 0.3329f, 0.3808f, 0.4289f, 0.4768f, 0.5292f, 0.5817f, 0.6341f, 0.6866f, 0.7390f, 0.7920f, 0.8450f, 0.8980f, 0.9510f, 0.9934f },
             { -0.0220f, 0.0288f, 0.0800f, 0.1290f, 0.1768f, 0.2367f, 0.2954f, 0.3458f, 0.3962f, 0.4397f, 0.4831f, 0.5402f, 0.5973f, 0.6480f, 0.6987f, 0.7465f, 0.8012f, 0.8577f, 0.9141f, 0.9608f, 1.0043f },
             { -0.0100f, 0.0382f, 0.0886f, 0.1383f, 0.1891f, 0.2376f, 0.2921f, 0.3450f, 0.3978f, 0.4417f, 0.4856f, 0.5452f, 0.6048f, 0.6567f, 0.7085f, 0.7575f, 0.8133f, 0.8713f, 0.9292f, 0.9830f, 1.0060f },
             {  0.0040f, 0.0531f, 0.1023f, 0.1514f, 0.2006f, 0.2497f, 0.2995f, 0.3492f, 0.3990f, 0.4487f, 0.4985f, 0.5528f, 0.6071f, 0.6613f, 0.7156f, 0.7699f, 0.8180f, 0.8661f, 0.9143f, 0.9624f, 1.0006f } };
         const float pos = juce::jlimit (0.0f, 1.0f, knob) * 99.0f / 5.0f;
         const int i = juce::jmin (19, (int) pos);
         float at = level[shape - 1][i] + (level[shape - 1][i + 1] - level[shape - 1][i]) * (pos - (float) i) * (i == 19 ? 1.25f : 1.0f);   // the last step is 95 to 99
-        if (shape == 1)
-            at -= 0.0378f * std::pow (65.4f / juce::jmax (20.0f, hz), 0.738f) * juce::jlimit (0.12f, 1.0f, (knob * 99.0f - 20.0f) / 30.0f);
+        if (shape <= 2)
+        {
+            // Low notes narrow the pulse: the ramp stands taller there (see rampLift).
+            const float k = juce::jlimit (0.0f, 1.0f, knob), low = std::pow (65.4f / juce::jmax (32.7f, hz), shape == 1 ? 0.9f : 0.75f);
+            at -= shape == 1 ? (0.0067f + 0.0317f * k) * low : 0.0116f * juce::jmin (1.0f, 0.28f + 1.44f * k) * low;
+        }
         if (shape == 4)
         {
             // The falling edge comes late by this many microseconds at Shape Mod 0, 25, 50, 75 and 99.
@@ -344,7 +360,7 @@ namespace
     // `phase` is how far the timer has counted towards the reset, `ramp` the ramp's own height,
     // which is `core` times the phase unless the pitch has moved within the cycle, and `top` the
     // height the last reset fell from (see renderVoice).
-    inline float oscillator (int shape, float phase, float inc, float width, float core, float mean, float edge, float ramp, float top)
+    inline float oscillator (int shape, float phase, float inc, float width, float core, float lift, float mean, float edge, float ramp, float top)
     {
         static constexpr float hiss[] = { 0.0f, 0.85f, 0.2f, 0.17f, 0.15f };
         if (shape < 1 || shape > 4)
@@ -376,13 +392,13 @@ namespace
             return pulseHeight * (on - w) + hiss[4] * edge;
 
         const auto& c = chipWaves[shape];
-        float y = chipShaper (ramp * c.ratio);
+        float y = chipShaper (c, ramp + lift);
         if (resetBlep != 0.0f)                             // the reset, from wherever the wave had got to
-            y += (chipShaper (0.0f) - chipShaper (from * c.ratio)) * resetBlep;
+            y += (chipShaper (c, lift) - chipShaper (c, from + lift)) * resetBlep;
         y = c.gain * y + c.base;
-        float out = chipStage (y + c.height * on, chipBend (shape)) - mean + hiss[shape] * edge;
+        float out = chipStage (c, y + c.height * on) - mean + hiss[shape] * edge;
         if (w > 0.0f)
-            out -= pulseMean (shape, core, w);
+            out -= pulseMean (shape, core, lift, w);
         return out;
     }
 
@@ -398,12 +414,12 @@ namespace
     // patches that sweep the mix with an LFO at full depth each scored 14 points worse on the
     // play-through).
     constexpr float rampOnC = 1.012f;
-    inline float shapeOffset (int shape, float width, float core, float mean)
+    inline float shapeOffset (int shape, float width, float core, float lift, float mean)
     {
         if (shape == 4)               return pulseHeight * width;
         if (shape < 1 || shape > 3)   return 0.0f;
-        static const float onC[] = { 0.0f, waveMean (1, rampOnC), waveMean (2, rampOnC), waveMean (3, rampOnC) };
-        return mean - onC[shape] + (width > 0.0f ? pulseMean (shape, core, width) : 0.0f);
+        static const float onC[] = { 0.0f, waveMean (1, rampOnC, 0.0f), waveMean (2, rampOnC, 0.0f), waveMean (3, rampOnC, 0.0f) };
+        return mean - onC[shape] + (width > 0.0f ? pulseMean (shape, core, lift, width) : 0.0f);
     }
 
     // The ids the engine reads, resolved once to byte offsets.
@@ -1918,7 +1934,8 @@ void Rev2Engine::updateVoice (Voice& v)
         // the same pitches reached by the Frequency knob or the keys keep their triangle.
         const float size = coreSize (v.inc[o] * (float) osr);
         v.core[o] = size * (sum.osc[o] > 41.2f ? std::exp2 ((41.2f - sum.osc[o]) / 10.0f) : 1.0f);
-        v.oscMean[o] = waveMean (l.oscShape[o], v.core[o]);
+        v.lift[o] = rampLift (l.oscShape[o], v.inc[o] * (float) osr);
+        v.oscMean[o] = waveMean (l.oscShape[o], v.core[o], v.lift[o]);
         if (lastInc > 0.0f)
             v.phase[o] *= v.inc[o] / lastInc;              // the timer's count stands, its target moves (see renderVoice)
         else
@@ -1928,7 +1945,7 @@ void Rev2Engine::updateVoice (Voice& v)
         }
         // The ramp's size for the wave's own average (see shapeOffset): the shrinking above is
         // left out of that, because no recording shows what it does there.
-        v.rampMean[o] = size == v.core[o] ? v.oscMean[o] : waveMean (l.oscShape[o], size);
+        v.rampMean[o] = size == v.core[o] ? v.oscMean[o] : waveMean (l.oscShape[o], size, v.lift[o]);
         if (v.offsetCold)
         {
             // An idle voice's oscillators run on at the last note it played, under the
@@ -1936,7 +1953,8 @@ void Rev2Engine::updateVoice (Voice& v)
             const float idleSemis = semis - envOsc[o] - (l.oscKey[o] ? v.oscPitch[o] - (float) v.idleNote : 0.0f);
             v.idleHz[o] = semitonesToHz (juce::jlimit (0.0f, 120.0f, idleSemis));
             v.idleSize[o] = coreSize (v.idleHz[o]);
-            v.idleMean[o] = waveMean (l.oscShape[o], v.idleSize[o]);
+            v.idleLift[o] = rampLift (l.oscShape[o], v.idleHz[o]);
+            v.idleMean[o] = waveMean (l.oscShape[o], v.idleSize[o], v.idleLift[o]);
         }
         const float width = (float) l.oscShapeMod[o] / 99.0f + sum.pw[o];
         v.pw[o] = chipPulseWidth (l.oscShape[o], width, v.core[o], v.inc[o] * (float) osr);
@@ -1952,13 +1970,15 @@ void Rev2Engine::updateVoice (Voice& v)
     // apart so each oscillator's level reads on its own, at nine knob positions and two notes.
     // Both waves and both notes agree within 0.2 dB. The cross-fade is a straight line from
     // about 8 to 112 with rounded ends: each oscillator is full for the last tenth of the knob
-    // at its own end, and oscillator 2 never quite goes away (-45 dB at 0). Oscillator 2 is
-    // also about 0.8 dB the louder of the pair when each is alone.
+    // at its own end, and oscillator 2 never quite goes away (-45 dB at 0). Alone, oscillator 2
+    // is 0.2 dB the louder of the pair. (It was taken as 0.8 dB until the saw's shape at F sharp
+    // was right, see chipWaves; the first CALIBRATE run's pulse and the 300 patches agree: 0.4
+    // points better on their mean, most on patches with both oscillators up.)
     // (The centre had been raised to 0.66 for both on 21 Dec, to bring up oscillator 1 in
     // Sitcom Piano's layer B. This measurement says that was the wrong place to fix it.)
     {
         static const float gainA[] = { 1.0f, 0.917f, 0.772f, 0.620f, 0.462f, 0.307f, 0.156f, 0.027f, 0.0005f };
-        static const float gainB[] = { 0.0058f, 0.089f, 0.255f, 0.428f, 0.601f, 0.770f, 0.931f, 1.069f, 1.10f };
+        static const float gainB[] = { 0.0054f, 0.0828f, 0.2372f, 0.3980f, 0.5589f, 0.7161f, 0.8658f, 0.9942f, 1.0230f };
         const auto gains = [] (float m, float& ga, float& gb)
         {
             const float pos = m * 127.0f / 16.0f;
@@ -2007,12 +2027,12 @@ void Rev2Engine::updateVoice (Voice& v)
         // On the 300 patches the pitch part lifts 8 by a point or more and lowers none
         // (saw-only patches +0.3, triangle-only +0.2, short notes under 80 Hz 0.3 dB closer).
         {
-            const auto offset = [&] (const float* w, float ga, float gb, const float* core, const float* mean)
+            const auto offset = [&] (const float* w, float ga, float gb, const float* core, const float* lift, const float* mean)
             {
-                return ga * shapeOffset (l.oscShape[0], w[0], core[0], mean[0])
-                     + gb * shapeOffset (l.oscShape[1], w[1], core[1], mean[1]);
+                return ga * shapeOffset (l.oscShape[0], w[0], core[0], lift[0], mean[0])
+                     + gb * shapeOffset (l.oscShape[1], w[1], core[1], lift[1], mean[1]);
             };
-            const float now = offset (v.pw, v.mixA, v.mixB, v.core, v.rampMean);
+            const float now = offset (v.pw, v.mixA, v.mixB, v.core, v.lift, v.rampMean);
             if (v.offsetCold)
             {
                 // A voice that was idle has settled on what its waves carry with the envelopes
@@ -2021,7 +2041,7 @@ void Rev2Engine::updateVoice (Voice& v)
                 gains (juce::jlimit (0.0f, 1.0f, mix - envMix), ga, gb);
                 for (int o = 0; o < 2; ++o)
                     idle[o] = chipPulseWidth (l.oscShape[o], (float) l.oscShapeMod[o] / 99.0f + sum.pw[o] - envPw[o], v.idleSize[o], v.idleHz[o]);
-                v.offsetHeld = offset (idle, ga, gb, v.idleSize, v.idleMean);
+                v.offsetHeld = offset (idle, ga, gb, v.idleSize, v.idleLift, v.idleMean);
                 v.offsetCold = false;
             }
             else
@@ -2233,8 +2253,8 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
         for (int o = 0; o < 2; ++o)
             if (l.oscShape[o] != 0)
                 v.hissFast[o] += hissFastCoeff * (hissFastScale * (v.draw.nextFloat() * 2.0f - 1.0f) - v.hissFast[o]);
-        const float o1 = oscillator (l.oscShape[0], v.phase[0], inc0, v.pw[0], v.core[0], v.oscMean[0], v.hissFast[0], v.ramp[0], v.top[0]);
-        const float o2 = oscillator (l.oscShape[1], v.phase[1], inc1, v.pw[1], v.core[1], v.oscMean[1], v.hissFast[1], v.ramp[1], v.top[1]);
+        const float o1 = oscillator (l.oscShape[0], v.phase[0], inc0, v.pw[0], v.core[0], v.lift[0], v.oscMean[0], v.hissFast[0], v.ramp[0], v.top[0]);
+        const float o2 = oscillator (l.oscShape[1], v.phase[1], inc1, v.pw[1], v.core[1], v.lift[1], v.oscMean[1], v.hissFast[1], v.ramp[1], v.top[1]);
         const float sub = v.subLevel > 0.0f ? (v.subHigh ? 1.0f : -1.0f) * v.subLevel : 0.0f;
         // white noise at the raised rate: most of its power lands above the host's band, so it
         // is louder here to keep the audible level the same at every rate
@@ -2263,7 +2283,7 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
             // 1.6 kHz), which also took away the tones the modulation throws off at 1 to 2 kHz on
             // high notes and the top end of both layers on Tim's passages.
             const int wave = l.oscShape[0] == 4 ? 3 : l.oscShape[0];
-            const float src = oscillator (wave, v.phase[0], inc0, 0.0f, v.core[0], wave == l.oscShape[0] ? v.oscMean[0] : waveMean (wave, v.core[0]), v.hissFast[0], v.ramp[0], v.top[0]);
+            const float src = oscillator (wave, v.phase[0], inc0, 0.0f, v.core[0], wave == l.oscShape[0] ? v.lift[0] : 0.0f, wave == l.oscShape[0] ? v.oscMean[0] : waveMean (wave, v.core[0], 0.0f), v.hissFast[0], v.ramp[0], v.top[0]);
             // The lower limit is far under any cutoff the knobs can set. It used to be 30 Hz,
             // which froze the modulation whenever the filter was nearly shut: on short pad notes
             // the tones at osc 1 minus osc 2 came out 21 dB short.
