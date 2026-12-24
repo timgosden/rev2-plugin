@@ -943,6 +943,8 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
         {
             v.driftTarget[o] = (v.draw.nextFloat() * 2.0f - 1.0f) * 2.2f;
             v.driftMid[o] = v.drift[o] = (v.draw.nextFloat() * 2.0f - 1.0f) * 1.6f;
+            v.phase[o] = v.draw.nextFloat();
+            v.inc[o] = 0.0f;
         }
         v.driftStarted = true;
     }
@@ -970,10 +972,15 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
                 e->advance (e == &v.fenv ? l.fenv : l.env3, idle, false);
             else
                 e->level = 0.0f;
+        // The oscillators run on at their last pitch while the voice is silent, so stacked voices with
+        // Slop and Detune at 0 stand in the same phase to each other on every note. On the Rev2 such a
+        // patch is equally strong from note to note (Industries Bass, Elektrobass and Freestyle Bee
+        // hold their level to 0.1 to 0.3 dB over six notes; a fresh start for each note moved it by 2).
+        const double silent = (double) (sampleTime - v.silentSince) * osr / sr;
         for (int o = 0; o < 2; ++o)
         {
-            v.phase[o] = v.draw.nextFloat();
-            v.inc[o] = 0.0f;
+            const double turns = (double) v.phase[o] + (double) v.inc[o] * silent;
+            v.phase[o] = juce::jmin (0.9999f, (float) (turns - std::floor (turns)));
         }
     }
     const bool cold = ! v.warm;
@@ -1110,7 +1117,11 @@ void Rev2Engine::startMono (int layer, int note, float velocity)
     const int first = layerMode == 0 ? 0 : layer * (polyphony / 2);
     for (int i = 0; i < (layerMode == 0 ? polyphony : polyphony / 2); ++i)
         if (i >= n && voices[first + i].layer == layer && ! (l.drones && voices[first + i].aenv.stage == EnvState::off))
+        {
+            if (voices[first + i].active)
+                voices[first + i].silentSince = sampleTime;
             voices[first + i].active = false;
+        }
     // Measured: the voices sit in pairs either side of the note, at 1, 2, 3 ... times the
     // Detune knob in cents (4 voices at 16: -32, -16, +16, +32). An odd one out stays on the note.
     for (int i = 0; i < n; ++i)
