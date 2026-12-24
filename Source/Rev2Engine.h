@@ -139,7 +139,7 @@ private:
         float oscPitch[2] = { 60.0f, 60.0f }, oscFrom[2] = { 60.0f, 60.0f };   // each oscillator glides by itself
         // Each oscillator is a timer and a ramp (see renderVoice): how far the timer has counted
         // towards its reset (0 to 1), how high the ramp has climbed, and how high it was at the last reset.
-        float phase[2] = {}, ramp[2] = {}, top[2] = { 1.0f, 1.0f };  bool subHigh = false;
+        float phase[2] = {}, ramp[2] = {}, top[2] = { 1.0f, 1.0f };  bool subHigh = false;  float subOut = 0.0f, subFall = 0.0f, subHold = 0.0f, subWait = 0.0f;
         float fmMul[2] = { 1.0f, 1.0f }, fmCore[2] = { 1.0f, 1.0f }, cutMul = 1.0f;   // the audio-rate mod sources' pull on pitch, ramp current and cutoff
         float drift[2] = {}, driftMid[2] = {}, driftTarget[2] = {};
         bool driftStarted = false;

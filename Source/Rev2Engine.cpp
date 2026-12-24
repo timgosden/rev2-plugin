@@ -2248,17 +2248,20 @@ void Rev2Engine::updateVoice (Voice& v, bool silent, bool starting)
         const float lastInc = v.inc[o];
         v.inc[o] = juce::jlimit (0.000005f, 0.45f, semitonesToHz (juce::jlimit (0.0f, 120.0f, semis)) / (float) osr);
         // The ramp's size at this pitch, and with it the folded waves' average (see oscillator).
-        // The Rev2 only keeps the ramp up to size over the first 41 semitones or so a modulation pushes
-        // the pitch up: past that the ramp shrinks as the pitch rises, and once it is under half
-        // size the triangle never folds and comes out as a small sawtooth. Measured from C3
+        // The Rev2 only keeps the ramp up to size over the first 41 semitones a modulation pushes the pitch
+        // up, and up to MIDI note 89 (1.4 kHz) at any rate: past both the ramp shrinks as the pitch rises,
+        // and once it is under half size the triangle never folds and comes out as a small sawtooth. Measured from C3
         // (CALIBRATE, DC and envelope 3 to pitch): a normal triangle 32 semitones up at 830 Hz,
         // a sawtooth 2 dB down at 48 semitones (2.1 kHz) and 12 dB down at 63 (5.1 kHz), where
         // the same pitches reached by the Frequency knob or the keys keep their triangle.
-        // It counts from C1 for an oscillator set lower than that: Hard Tech's kick, pushed 64 semitones
-        // up from the bottom C by the sequencer and envelope 3, is at full strength on the Rev2.
+        // From low notes it is the pitch that counts: Blood Vain, 50 semitones up, keeps its triangle, and so
+        // does Hard Tech's kick, pushed 64 up from the bottom C by the sequencer and envelope 3. From high
+        // notes it is how far they were pushed: Stalactites, BoiteMusique and GatedPolyPluk go past note 89
+        // with a push of under 41 semitones and are at full strength (300-patch play-through, 2 to 3 points
+        // each).
         const float size = coreSize (v.inc[o] * (float) osr);
-        const float reach = 41.2f + juce::jmax (0.0f, 24.0f - (semis - sum.osc[o]));
-        v.core[o] = size * (sum.osc[o] > reach ? std::exp2 ((reach - sum.osc[o]) / 10.0f) : 1.0f);
+        const float over = juce::jmin (120.0f, semis) - juce::jmax (89.2f, semis - sum.osc[o] + 41.2f);
+        v.core[o] = size * (over > 0.0f ? std::exp2 (-over / 10.0f) : 1.0f);
         v.lift[o] = rampLift (l.oscShape[o], v.inc[o] * (float) osr);
         v.oscMean[o] = waveMean (l.oscShape[o], v.core[o], v.lift[o]);
         if (lastInc > 0.0f)
@@ -2386,6 +2389,16 @@ void Rev2Engine::updateVoice (Voice& v, bool silent, bool starting)
     {
         const float c = juce::jlimit (0.0f, 1.0f, (float) l.sub / 127.0f + sum.sub);
         v.subLevel = 0.25f * juce::jmax (0.0f, subGain (c) + subHang[&v - voices]);
+        // The sub is not a clean square. It jumps up at once, but it comes down in a straight slide, after a
+        // short wait: 110 microseconds at full level, less for a quieter sub (as its square root). Read off
+        // CALIBRATE's sub notes at 32, 64, 96 and 127, where a clean square was 1.5 dB strong at 2.5 kHz and
+        // 9 at 6 kHz, on the saw's own harmonics as well, because the slide starts with every other saw;
+        // this way both agree to half a dB. An octave under a very high oscillator 1 the slide never gets to
+        // the bottom, which makes that sub 5 dB weaker: found on VeloPluckster (300-patch play-through),
+        // whose velocity pushes oscillator 1 up to 8 kHz.
+        const float full = juce::jlimit (0.001f, 1.0f, 4.0f * v.subLevel);
+        v.subFall = 2.0f * v.subLevel / (110.0e-6f * std::sqrt (full) * (float) osr);
+        v.subHold = 10.0e-6f * full * (float) osr;
     }
     {
         const float n = juce::jlimit (0.0f, 1.0f, (float) l.noise / 127.0f + sum.noise) * 127.0f;
@@ -2451,7 +2464,12 @@ void Rev2Engine::updateVoice (Voice& v, bool silent, bool starting)
             v.voiceDc = v.voiceDcTarget;
         }
         v.leak = l.fourPole ? 0.0082f : 0.02f;
-        v.audioMod = juce::jlimit (0.0f, 1.0f, (float) l.audioMod / 127.0f + sum.audioMod);
+        // Like the sub and the resonance, the knob does nothing for its first eight steps, and is back on its
+        // straight line by 36. The test recordings hold 30 and up, which fit the line, so this is read off
+        // the 300-patch play-through: Mosquito (19), NaturalLeader (16), Shift Strings (24) and Plush Pluck
+        // (22) come closer, and none of the 16 others tried gets worse by more than 0.03 dB.
+        const float amKnob = 127.0f * juce::jlimit (0.0f, 1.0f, (float) l.audioMod / 127.0f + sum.audioMod);
+        v.audioMod = juce::jmax (0.0f, amKnob - 8.0f * juce::jlimit (0.0f, 1.0f, (36.0f - amKnob) / 28.0f)) / 127.0f;
         // Osc 1 moves the cutoff in proportion (the filter opens on its low half), and so
         // does the knob: 1.54 at full, the same in both modes, levelling off in renderVoice. Fitted
         // on 100 notes, triangle and saw through both modes at five amounts (rounds 2 and 3).
@@ -2633,7 +2651,12 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
         // through). Without Shape Mod, and with osc 2 on Pulse, there is no more than the mix's own. Osc 1
         // does not do it.
         const float past2 = 0.039f * comparator * juce::jmax (0.0f, 1.0f - v.mixB);
-        const float sub = v.subLevel > 0.0f ? (v.subHigh ? 1.0f : -1.0f) * v.subLevel : 0.0f;
+        v.subWait = v.subHigh ? v.subHold : v.subWait - 1.0f;
+        if (v.subHigh)
+            v.subOut = v.subLevel;
+        else if (v.subWait <= 0.0f)
+            v.subOut = juce::jmax (-v.subLevel, v.subOut - v.subFall);
+        const float sub = v.subOut;
         // white noise at the raised rate: most of its power lands above the host's band, so it
         // is louder here to keep the audible level the same at every rate
         // The chip's noise falls away above about 60 kHz (two poles). It is out of hearing, but it still

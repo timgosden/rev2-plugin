@@ -470,6 +470,13 @@ void Rev2Calibrator::buildExtraSteps()
         add ("audio-mod", "osc2-only", osc2, 48, 0.8f, 0.1f);
         add ("audio-mod", "osc1-mixed-out", withExtra (osc2, { { "osc1shape", 1 } }), 48, 0.8f, 0.1f);
     }
+    // Low on the Audio Mod knob, and oscillators pushed up by a mod slot from three different keys: both rules
+    // are read off the 300-patch play-through alone.
+    for (int am : { 6, 10, 14, 18, 24, 30 })
+        add ("audio-mod", "low-knob", { { "osc1shape", 3 }, { "cutoff", 70 }, { "reso", 60 }, { "audiomod", am } }, 48, 0.8f, 0.1f);
+    for (int note : { 48, 72, 96 })
+        for (int amt : { 157, 177 })
+            add ("leaps", "pushed", withExtra (tri, { { "mod1src", 21 }, { "mod1amt", amt }, { "mod1dest", 1 } }), note, 0.6f, 0.1f);
 
     // 7. LFOs: where a free LFO stands on each voice of a chord, synced rates against the clock
     //    divide, and an LFO as the source of a mod slot.
@@ -502,6 +509,12 @@ void Rev2Calibrator::buildExtraSteps()
         add ("envelope-times", "decay",  withExtra (tri, { { "aenvdecay", t.first }, { "aenvsustain", 0 } }), 60, t.second, 0.1f);
         if (t.first < 104)
             add ("envelope-times", "release", withExtra (tri, { { "aenvrelease", t.first } }), 60, 0.2f, t.second);
+    }
+    // The slow end, off the whistling filter: the first three seconds are enough to tell the time.
+    for (int time : { 114, 117, 120, 122, 124, 126 })
+    {
+        add ("envelope-times", "filter-attack", withExtra (ring, { { "cutoff", 48 }, { "fenvamt", 191 }, { "fenvattack", time } }), 60, 3.0f, 0.1f);
+        add ("envelope-times", "filter-decay",  withExtra (ring, { { "cutoff", 48 }, { "fenvamt", 191 }, { "fenvdecay", time }, { "fenvsustain", 0 } }), 60, 3.0f, 0.1f);
     }
     for (int mode : { 0, 2 })
         for (auto& t : std::vector<std::pair<int, float>> { { 16, 0.6f }, { 48, 1.2f }, { 80, 3.0f }, { 112, 8.0f } })
@@ -557,7 +570,7 @@ const juce::StringArray& Rev2Calibrator::extraPatchNames()
         "Atonal Bells", "Balalaika2017", "Bubble Pad", "Bonzai Arp", "Reeds & Tines", "AnabeIle", "GatedPolyPluk", "LoTech Jam", "Toy Mallet",
         "Drank", "Anaconga", "Gamelan EnsembIe", "Funky Bends", "Nu Smooth", "P5 Bass", "ShiftingSands", "Ice Bowl", "Quirky Air", "InstantHorrors",
         "KaliPluckArp", "BoiteMusique", "Twilight Ritual", "Duck Sauce", "Jupiter Poor", "Housings", "For Bernie W", "Delay lay lay lay",
-        "Elektrobass", "Pink Synthi", "Mosquito", "Funk Saw Brother" };
+        "Elektrobass", "Pink Synthi", "Mosquito", "Funk Saw Brother", "Leads United", "VeloPluckster" };
     return names;
 }
 
