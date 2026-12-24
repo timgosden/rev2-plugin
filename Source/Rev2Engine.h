@@ -1,4 +1,5 @@
 #pragma once
+#include <optional>
 #include "Rev2Params.h"
 #include "Rev2Effects.h"
 #include <juce_audio_basics/juce_audio_basics.h>
@@ -20,7 +21,7 @@ public:
     // many host samples.
     int getLatencySamples() const { return latency; }
     void setProgram (const juce::uint8* data, int size);   // audio thread
-    void setTempo (double bpm) { hostBpm = bpm; }
+    void setTempo (double bpm, std::optional<double> songBeats = {});   // songBeats: where the song is, while the host plays
     // The Rev2's sequencer is started with its Play button, which is not part of a program.
     void setSequencerPlaying (bool shouldPlay) { seqPlaying = shouldPlay; }
     void render (juce::AudioBuffer<float>& buffer, const juce::MidiBuffer& midi, int numSamples); // overwrites L/R
@@ -81,18 +82,27 @@ private:
     };
 
     // Turns held keys into notes when the arpeggiator or a sequencer is running. One per layer.
+    // The four gated sequencer tracks as they run: the next step of each, the value it is sliding to
+    // and where it has got to.
+    struct Tracks
+    {
+        double untilStep = 0.0;
+        int stepCount = 0;
+        int step[4] = {}; float target[4] = {}, value[4] = {}; bool rest = false;
+    };
+
     struct Player
     {
         enum Mode { direct, arp, gatedSeq, polySeq };
         Mode mode = direct;
         int keyNote[16] = {}; float keyVel[16] = {}; bool keyNew[16] = {}; int numKeys = 0;   // in the order pressed
         bool running = false;
-        double untilStep = 0.0, untilGateOff = 0.0;
-        int stepCount = 0;
+        double untilGateOff = 0.0;
+        double sinceTick = 0.0;                 // samples since the free-running clock last ticked (see untilPattern)
         int arpPos = 0, arpRepeat = 0;
         int sounding[16] = {}; int numSounding = 0; bool gateOpen = false;
         int polySounding[6] = { -1, -1, -1, -1, -1, -1 }; bool polyHold[6] = {};
-        int gatedStep[4] = {}; float seqTarget[4] = {}, seqValue[4] = {}; bool rest = false;
+        Tracks tracks;                          // the arpeggiator and the poly sequencer use only its step clock
         int polyStep = 0, transpose = 0;
     };
 
@@ -121,6 +131,7 @@ private:
         float velocity = 1.0f, detuneCents = 0.0f, pan = 0.0f;   // pan: dB, right over left, at full Pan Spread
         int slotInLayer = 0;                   // 0 to 3 in a stack or split, 0 to 7 in Normal
         float seq[4] = {};                     // gated sequencer values this voice took at its key press (Key Step)
+        Tracks tracks; bool ownTracks = false; // the sequence it goes on with while it rings out (see leaveTracksToRinging)
         juce::uint32 age = 0;
         juce::Random draw;                     // its own chance: phases, slop, noise. Kept apart per voice and note, so one voice ending early never changes another
         float pitch = 60.0f, glideFrom = 60.0f;        // in semitones
@@ -168,10 +179,14 @@ private:
     void voiceOff (int layer, int note);
     void advancePlayers (int samples);
     void fireStep (int layer);
-    void fireGatedValues (int layer);
-    void slewValues (int layer, int samples);
+    void stepTracks (int layer, Tracks&) const;
+    void slideTracks (int layer, Tracks&, int samples) const;
+    void leaveTracksToRinging (int layer);
     void releaseSounding (int layer, bool all);
     void stopPlayer (int layer);
+    double layerBpm (int layer) const;
+    double clockTick (int layer) const;
+    double untilPattern (int layer) const;
     double stepLength (int layer) const;
     double stepSamples (int layer, int stepIndex) const;
     void startVoice (Voice&, int layer, int note, float velocity, float detune, int index);
@@ -240,7 +255,7 @@ private:
     float monoWaitFrom[2] = { 60.0f, 60.0f };
     bool monoForget (int layer, int note);
     int monoWinner (int layer) const;
-    void monoMove (int layer, int note);
+    void monoMove (int layer, int note, bool ringing = false);
     int layerRobin[2] = { 0, 0 };
     juce::Random random;
     juce::int64 drawSeed = 0;                      // each note's own draws start from this and its number (see Voice::draw)

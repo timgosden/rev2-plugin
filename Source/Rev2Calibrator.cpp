@@ -420,6 +420,15 @@ void Rev2Calibrator::buildExtraSteps()
     for (int slew : { 0, 16, 32, 64, 96, 125 })
         add ("sequencer", "slew", withExtra (steps2, { { "osc1shape", 3 }, { "bpm", 60 }, { "clockdiv", 2 }, { "seq2dest", 53 }, { "seq2step1", slew }, { "seq2step2", slew },
                                                       { "seq2step3", slew }, { "seq2step4", slew }, { "seq2step5", 126 } }), 60, 2.2f, 0.1f);
+    // A second key while the first still sounds: does each voice run a sequence of its own from its key,
+    // or does the new key join the old one's. And the arpeggiator's order, gate and clock.
+    for (int mode : { 0, 1, 2 })
+    {
+        add ("sequencer", "second-key", withExtra (steps2, { { "seqmode", mode }, { "osc1shape", 3 }, { "bpm", 100 }, { "aenvrelease", 100 } }), 67, 1.2f, 0.1f);
+        steps.back().firstNote = 48;
+    }
+    for (int mode : { 0, 1, 2, 4 })
+        add ("sequencer", "arp", { { "osc1shape", 3 }, { "arp", 1 }, { "arpmode", mode }, { "arprange", 1 }, { "bpm", 100 }, { "clockdiv", 6 } }, 60, 1.7f, 0.2f, { 55, 67 });
 
     // 5. Resonance low on the knob, where the last fits lean on guesses, and the filter
     //    envelope's sustain level.

@@ -770,7 +770,8 @@ float Rev2Engine::EnvState::advance (const Env& e, float dt, bool repeat)
             // never quite arrives: the cutoff goes on gliding towards the knob
             const float target = sustainLevel (e.sustain);
             glide (target, envTime (modKnob (e.decay, knobAdd[1])));
-            if (repeat && level <= target + 0.003f)
+            // how close counts as there: MysteriousSpaces pulses every 350 ms on the Rev2
+            if (repeat && level <= target + 0.0009f)
                 stage = attack;
             break;
         }
@@ -908,6 +909,9 @@ void Rev2Engine::seedRandom (juce::int64 seed, bool scatterLfos)
                 v.lfoPhase[i] -= std::floor (v.lfoPhase[i]);
             }
         }
+    if (scatterLfos)
+        for (int layer = 0; layer < 2; ++layer)            // the sequencer's clock runs on by itself (see untilPattern)
+            players[layer].sinceTick = random.nextFloat() * clockTick (layer);
     if (scatterLfos)                                       // the oscillators too: a change to one patch's
         for (auto& v : voices)                             // pitch must not move the beating of all that follow
             for (int o = 0; o < 2; ++o)
@@ -934,9 +938,9 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
 {
     const auto& l = layers[layer];
     const bool wasActive = v.active;
-    v.active = true;  v.held = true;  v.sustained = false;  v.hush = false;  v.played = true;
+    v.active = true;  v.held = true;  v.sustained = false;  v.hush = false;  v.played = true;  v.ownTracks = false;
     for (int t = 0; t < 4; ++t)
-        v.seq[t] = players[layer].seqValue[t];
+        v.seq[t] = players[layer].tracks.value[t];
     if (! wasActive)
         v.idleNote = v.note;
     v.layer = layer;  holdNote (v, note);  v.velocity = velocity;  v.detuneCents = detune;  v.index = index;
@@ -1116,11 +1120,12 @@ int Rev2Engine::monoWinner (int layer) const
     return best;
 }
 
-// The sounding unison voices move to another key without their envelopes starting again.
-void Rev2Engine::monoMove (int layer, int note)
+// The sounding unison voices move to another key without their envelopes starting again
+// (ringing: also the ones whose gate has closed).
+void Rev2Engine::monoMove (int layer, int note, bool ringing)
 {
     for (auto& v : voices)
-        if (v.active && v.held && v.layer == layer)
+        if (v.active && (v.held || ringing) && v.layer == layer)
         {
             v.glideFrom = v.pitch;
             v.oscFrom[0] = v.oscPitch[0];  v.oscFrom[1] = v.oscPitch[1];
@@ -1313,15 +1318,46 @@ Rev2Engine::Player::Mode Rev2Engine::modeFor (int layer) const
     return Player::direct;
 }
 
+double Rev2Engine::layerBpm (int layer) const
+{
+    return hostBpm > 1.0 ? hostBpm : (double) juce::jlimit (30, 250, layers[layer].bpm);
+}
+
+double Rev2Engine::clockTick (int layer) const { return 60.0 / layerBpm (layer) / 48.0 * sr; }
+
+// Where a pattern that a key has just started begins: samples to its first step.
+// The Rev2's clock runs all the time, 48 ticks to the beat, and patterns step on its ticks. Measured on
+// the 300-patch play-through: in 15 patches with a gated sequence the steps of the chord and of all six
+// short notes lie on one such grid to within a millisecond or so, whatever moment the keys came. A key
+// waits for the next tick (Robert Rock, CR Box, Hard Tech, LoTech Jam: silent until then), unless a tick
+// has only just gone by; then it sounds at once, and its steps still count from that tick.
+double Rev2Engine::untilPattern (int layer) const
+{
+    const double since = players[layer].sinceTick;
+    return since <= 0.003 * sr ? -since : clockTick (layer) - since;
+}
+
+void Rev2Engine::setTempo (double bpm, std::optional<double> songBeats)
+{
+    hostBpm = bpm;
+    if (bpm <= 1.0 || ! songBeats)
+        return;
+    // While the host plays, its song position is the clock. The players move on once every control tick,
+    // so the count is as of the last one (or of the one before, when one is due right now).
+    const double length = clockTick (0), lag = tickPos == 0 ? tick : tickPos;
+    const double ticks = *songBeats * 48.0;
+    const double since = std::fmod ((ticks - std::floor (ticks)) * length - lag + length, length);
+    for (auto& p : players)
+        p.sinceTick = since;
+}
+
 // Length of one step. Divide: 0 half, 1 quarter, 2 eighth, 3 eighth half swing, 4 eighth full swing,
 // 5 eighth triplet, 6 sixteenth, 7 sixteenth half swing, 8 sixteenth full swing, 9 sixteenth triplet,
 // 10 thirty-second, 11 thirty-second triplet, 12 sixty-fourth triplet.
 double Rev2Engine::stepLength (int layer) const
 {
-    static const double beats[] = { 2.0, 1.0, 0.5, 0.5, 0.5, 1.0 / 3.0, 0.25, 0.25, 0.25, 1.0 / 6.0, 0.125, 1.0 / 12.0, 1.0 / 16.0 };   // the last is 64th notes (BPM x 16 in the guide)
-    const auto& l = layers[layer];
-    const double bpm = hostBpm > 1.0 ? hostBpm : (double) juce::jlimit (30, 250, l.bpm);
-    return 60.0 / bpm * beats[juce::jlimit (0, 12, l.clockDiv)] * sr;
+    static const double beats[] = { 2.0, 1.0, 0.5, 0.5, 0.5, 1.0 / 3.0, 0.25, 0.25, 0.25, 1.0 / 6.0, 0.125, 1.0 / 12.0, 1.0 / 24.0 };   // the last measured on 8-Bit's sequence, 24 steps to the beat (the guide's BPM x 16 is wrong)
+    return 60.0 / layerBpm (layer) * beats[juce::jlimit (0, 12, layers[layer].clockDiv)] * sr;
 }
 
 double Rev2Engine::stepSamples (int layer, int stepIndex) const
@@ -1334,8 +1370,13 @@ double Rev2Engine::stepSamples (int layer, int stepIndex) const
 void Rev2Engine::releaseSounding (int layer, bool all)
 {
     auto& p = players[layer];
-    for (int i = 0; i < p.numSounding; ++i)
-        voiceOff (layer, p.sounding[i]);
+    // A step's keys all go together. In unison the key that sounds goes last, or its voices would
+    // move on to the next key still down and ring out there: Hard Tech's chord on the Rev2 (Low
+    // Note, C G C E held) fades on the low C at every step.
+    for (const bool soundingKey : { false, true })
+        for (int i = 0; i < p.numSounding; ++i)
+            if ((layers[layer].unison && p.sounding[i] == monoNote[layer]) == soundingKey)
+                voiceOff (layer, p.sounding[i]);
     p.numSounding = 0;
     for (int t = 0; t < 6; ++t)                 // poly sequencer notes; a tied note carries on
         if (p.polySounding[t] >= 0 && (all || ! p.polyHold[t]))
@@ -1353,42 +1394,56 @@ void Rev2Engine::stopPlayer (int layer)
     p.running = false;
 }
 
-void Rev2Engine::fireGatedValues (int layer)
+// Moves a layer's four gated tracks on one step.
+void Rev2Engine::stepTracks (int layer, Tracks& tracks) const
 {
     const auto& l = layers[layer];
-    auto& p = players[layer];
     for (int t = 0; t < 4; ++t)
     {
-        int value = l.gated[t][p.gatedStep[t] & 15];
+        tracks.value[t] = tracks.target[t];     // a slide that is not over yet jumps to its end (see slideTracks)
+        int value = l.gated[t][tracks.step[t] & 15];
         if (value == 126)                       // reset: this track starts again from its first step
         {
-            p.gatedStep[t] = 0;
+            tracks.step[t] = 0;
             value = l.gated[t][0];
         }
         if (t == 0)
-            p.rest = value == 127;              // only track 1 can rest
+            tracks.rest = value == 127;         // only track 1 can rest
         if (value <= 125)
-            p.seqTarget[t] = (float) value;
-        p.gatedStep[t] = (p.gatedStep[t] + 1) & 15;
+            tracks.target[t] = (float) value;
+        tracks.step[t] = (tracks.step[t] + 1) & 15;
     }
-    slewValues (layer, 0);
+    slideTracks (layer, tracks, 0);
 }
 
-void Rev2Engine::slewValues (int layer, int samples)
+void Rev2Engine::slideTracks (int layer, Tracks& tracks, int samples) const
 {
     // Tracks 2 and 4 can be sent to Slew instead of a sound parameter: they then set how slowly the
-    // track before them slides from step to step. The time is a guess, 0.1 s at full, that no
-    // recording pins down: of the seven factory patches that use Slew one gains 2 points with it,
-    // the rest stay put, and three times as long is no better.
+    // track before them slides from step to step. Measured on Dirty Watergates (300-patch play-through),
+    // whose layers slide an octave at three settings: a straight line in pitch, 34 ms at 62, 64 ms at 93
+    // and 103 ms at 107, so its speed goes with the distance of the knob from the top. A slide of 5
+    // semitones is shorter to match. A new step slides from where the last one was going, even if it had
+    // not got there.
     const auto& l = layers[layer];
-    auto& p = players[layer];
-    p.seqValue[1] = p.seqTarget[1];
-    p.seqValue[3] = p.seqTarget[3];
-    for (int t = 0; t < 4; t += 2)
+    for (int t = 0; t < 4; ++t)
     {
-        const float tau = l.gatedDest[t + 1] == 53 ? 0.1f * juce::square (p.seqTarget[t + 1] / 127.0f) : 0.0f;
-        p.seqValue[t] = tau <= 0.0f ? p.seqTarget[t] : p.seqTarget[t] + (p.seqValue[t] - p.seqTarget[t]) * std::exp ((float) (-samples / sr) / tau);
+        const bool slides = t % 2 == 0 && l.gatedDest[t + 1] == 53;
+        const float most = slides ? 10.7f * (128.0f - tracks.target[t + 1]) * (float) (samples / sr) : 128.0f;
+        tracks.value[t] += juce::jlimit (-most, most, tracks.target[t] - tracks.value[t]);
     }
+}
+
+// The Rev2 runs a sequence in every voice. A new key starts its own from the first step, and a voice
+// still ringing goes on with the one it had: on Dirty Watergates (300-patch play-through) all six short
+// notes drop an octave 328 ms, one step, after their own key, whatever keys came in between.
+void Rev2Engine::leaveTracksToRinging (int layer)
+{
+    for (auto& v : voices)
+        if (v.active && ! v.held && v.layer == layer && ! v.ownTracks)
+        {
+            v.tracks = players[layer].tracks;
+            v.ownTracks = true;
+        }
 }
 
 void Rev2Engine::fireStep (int layer)
@@ -1435,8 +1490,8 @@ void Rev2Engine::fireStep (int layer)
     }
     else if (p.mode == Player::gatedSeq)
     {
-        fireGatedValues (layer);
-        if (! p.rest)
+        stepTracks (layer, p.tracks);
+        if (! p.tracks.rest)
             for (int i = 0; i < p.numKeys; ++i)
             {
                 // A key's first step takes the next voice in turn, like any note; the steps after it stay on
@@ -1502,6 +1557,7 @@ void Rev2Engine::advancePlayers (int samples)
     {
         auto& p = players[layer];
         const auto& l = layers[layer];
+        p.sinceTick = std::fmod (p.sinceTick + samples, clockTick (layer));
         const auto mode = modeFor (layer);
         if (mode != p.mode)
         {
@@ -1513,7 +1569,10 @@ void Rev2Engine::advancePlayers (int samples)
             p.mode = mode;
             p.numKeys = 0;
             for (int t = 0; t < 4; ++t)
-                p.seqValue[t] = p.seqTarget[t] = 0.0f;
+                p.tracks.value[t] = p.tracks.target[t] = 0.0f;
+            for (auto& v : voices)
+                if (v.layer == layer)
+                    v.ownTracks = false;
             continue;
         }
 
@@ -1527,30 +1586,43 @@ void Rev2Engine::advancePlayers (int samples)
             if (! freeRun)
                 continue;
             p.running = true;
-            p.untilStep = 0.0;
-            p.stepCount = 0;
+            p.tracks.untilStep = 0.0;
+            p.tracks.stepCount = 0;
         }
 
         if (mode == Player::gatedSeq)
-            slewValues (layer, samples);
+        {
+            slideTracks (layer, p.tracks, samples);
+            for (auto& v : voices)
+                if (v.active && v.ownTracks && v.layer == layer)
+                {
+                    slideTracks (layer, v.tracks, samples);
+                    v.tracks.untilStep -= samples;
+                    if (v.tracks.untilStep <= 0.0)
+                    {
+                        v.tracks.untilStep += stepSamples (layer, v.tracks.stepCount++);
+                        stepTracks (layer, v.tracks);
+                    }
+                }
+        }
         if (p.gateOpen && ! freeRun)
         {
             p.untilGateOff -= samples;
             if (p.untilGateOff <= 0.0)
                 releaseSounding (layer, false);
         }
-        p.untilStep -= samples;
-        if (p.untilStep <= 0.0)
+        p.tracks.untilStep -= samples;
+        if (p.tracks.untilStep <= 0.0)
         {
-            const double length = stepSamples (layer, p.stepCount++);
+            const double length = stepSamples (layer, p.tracks.stepCount++);
             // With the keys up the gated sequencer's tracks keep stepping; only the gating
             // stops. Measured on the 300-patch play-through (Stalactites, Blip N Time): the
             // release tail goes on changing in step time until the next key starts it again.
             if (freeRun || (mode == Player::gatedSeq && p.numKeys == 0))
-                fireGatedValues (layer);
+                stepTracks (layer, p.tracks);
             else
                 fireStep (layer);
-            p.untilStep += length;
+            p.tracks.untilStep += length;
             p.untilGateOff = length * 0.5;
         }
     }
@@ -1591,12 +1663,13 @@ void Rev2Engine::keyDown (int note, float velocity)
         if (p.mode == Player::direct || (gated && l.seqMode >= 2))
         {
             if (gated && l.seqMode == 4)                 // key step: every key moves the sequence on one step
-                fireGatedValues (layer);
+                stepTracks (layer, p.tracks);
             else if (gated && l.seqMode == 2 && first)   // no gate: the first key starts the sequence again
             {
-                for (auto& step : p.gatedStep) step = 0;
-                p.untilStep = 0.0;
-                p.stepCount = 0;
+                leaveTracksToRinging (layer);
+                for (auto& step : p.tracks.step) step = 0;
+                p.tracks.untilStep = untilPattern (layer);
+                p.tracks.stepCount = 0;
             }
             voiceOn (layer, note, velocity);
             continue;
@@ -1606,15 +1679,17 @@ void Rev2Engine::keyDown (int note, float velocity)
         if (first)
         {
             // The first key starts the pattern; later keys join it in time.
+            if (gated)
+                leaveTracksToRinging (layer);
             const bool keepPlace = gated && l.seqMode == 1;   // no reset
             if (! keepPlace)
             {
                 p.arpPos = 0;  p.arpRepeat = 0;  p.polyStep = 0;
-                for (auto& step : p.gatedStep) step = 0;
+                for (auto& step : p.tracks.step) step = 0;
             }
             p.running = true;
-            p.untilStep = 0.0;
-            p.stepCount = 0;
+            p.tracks.untilStep = untilPattern (layer);
+            p.tracks.stepCount = 0;
         }
     }
 }
@@ -1643,8 +1718,20 @@ void Rev2Engine::keyUp (int note)
             releaseSounding (layer, true);               // the tracks step on: see advancePlayers
         else if (p.numKeys == 0)
             stopPlayer (layer);
-        else if (gated)
+        else if (gated && p.gateOpen)
             voiceOff (layer, note);                      // this key's step note ends with the key
+        else if (gated && layers[layer].unison)
+        {
+            // Between two gates the unison voices are ringing out, and still follow the keys that
+            // are down. Measured on the 300-patch play-through (Chariots, Low Note): a chord let go
+            // there, its keys leaving from the bottom up, rings out on its top note.
+            int winner = p.keyNote[p.numKeys - 1];
+            for (int i = 0; i < p.numKeys; ++i)
+                if (layers[layer].keyMode % 3 == 0)      winner = juce::jmin (winner, p.keyNote[i]);
+                else if (layers[layer].keyMode % 3 == 1) winner = juce::jmax (winner, p.keyNote[i]);
+            if (winner != (int) lastPitch[layer])
+                monoMove (layer, winner, true);
+        }
     }
 }
 
@@ -1875,7 +1962,7 @@ void Rev2Engine::updateVoice (Voice& v)
         applyEnvelope (dest, x - idle);
     };
     const bool seqRuns = players[v.layer].mode == Player::gatedSeq;
-    const float* seqValues = l.seqMode == 4 ? v.seq : players[v.layer].seqValue;
+    const float* seqValues = l.seqMode == 4 ? v.seq : v.ownTracks ? v.tracks.value : players[v.layer].tracks.value;
     const bool cold = v.offsetCold;
     const auto idleSource = [&] (int s, float now)
     {

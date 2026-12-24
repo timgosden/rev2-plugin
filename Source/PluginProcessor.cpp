@@ -142,7 +142,10 @@ void Rev2LinkProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         engine.setProgram (engineProgram, Rev2Params::dataSize);
         if (auto* ph = getPlayHead())
             if (const auto pos = ph->getPosition())
-                engine.setTempo (pos->getBpm().orFallback (0.0));
+            {
+                const auto beats = pos->getPpqPosition();
+                engine.setTempo (pos->getBpm().orFallback (0.0), pos->getIsPlaying() && beats ? std::optional<double> (*beats) : std::nullopt);
+            }
         engine.setSequencerPlaying (seqPlay.load());
         engine.setNoiseFloor (noiseParam->get() <= -39.9f ? 0.0f : juce::Decibels::decibelsToGain (noiseParam->get()));
         engine.render (buffer, midi, n);
