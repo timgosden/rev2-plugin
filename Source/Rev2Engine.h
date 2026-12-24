@@ -130,7 +130,7 @@ private:
         bool driftStarted = false;
         float inc[2] = {}, pw[2] = { 0.5f, 0.5f };
         float core[2] = { 1.0f, 1.0f }, oscMean[2] = {};   // each oscillator's ramp size at its pitch, and its folded wave's average
-        float mixA = 0.5f, mixB = 0.5f, subLevel = 0.0f, noiseLevel = 0.0f;
+        float mixA = 0.5f, mixB = 0.5f, subLevel = 0.0f, noiseLevel = 0.0f, noiseTop[2] = {};
         // What the waves' pulses carry into the filter beyond what the coupling capacitor has
         // taken up (see updateVoice): the capacitor's charge, and the kick now and at the next tick.
         float offsetHeld = 0.0f, offset = 0.0f, offsetTarget = 0.0f;
@@ -189,7 +189,7 @@ private:
     float lowestHz[2] = { 261.63f, 261.63f };
     void updateEffects();
     int latency = 0, osFactor = 2;
-    float noiseScale = 1.0f;
+    float noiseScale = 1.0f, noiseCoeff = 1.0f;
     int hissPeriod = 96;
     float hissFastCoeff = 0.013f, hissFastScale = 0.02f;
     float gainFastCoeff = 0.023f, gainFastScale = 0.054f;

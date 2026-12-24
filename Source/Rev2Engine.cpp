@@ -495,6 +495,7 @@ void Rev2Engine::prepare (double sampleRate)
     effects[bus].prepare (sampleRate, osFactor);
     }
     noiseScale = std::sqrt ((float) osFactor);         // same in-band noise level as at the host rate
+    noiseCoeff = 1.0f - std::exp (-6.2832f * 60000.0f / (float) osr);
     hissPeriod = juce::jmax (1, juce::roundToInt ((float) osr / 2000.0f));
     hissFastCoeff = 1.0f - std::exp (-6.2832f * 400.0f / (float) osr);
     hissFastScale = std::sqrt (2.22e-9f * (float) osr);
@@ -2291,7 +2292,16 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
         const float sub = v.subLevel > 0.0f ? (v.subHigh ? 1.0f : -1.0f) * v.subLevel : 0.0f;
         // white noise at the raised rate: most of its power lands above the host's band, so it
         // is louder here to keep the audible level the same at every rate
-        const float noise = v.noiseLevel > 0.0f ? (v.draw.nextFloat() * 2.0f - 1.0f) * v.noiseLevel * noiseScale : 0.0f;
+        // The chip's noise falls away above about 60 kHz (two poles). It is out of hearing, but it still
+        // loads the resonance loop: with noise all the way up to half the oversampled rate the loop gave
+        // way too early, and with resonance up the noise came out 1 dB loud under the cutoff and 1 dB weak
+        // on it (CALIBRATE's noise through the filter, 1.63 dB out on average before, 1.44 after).
+        float noise = 0.0f;
+        if (v.noiseLevel > 0.0f)
+        {
+            v.noiseTop[0] += noiseCoeff * ((v.draw.nextFloat() * 2.0f - 1.0f) * v.noiseLevel * noiseScale - v.noiseTop[0]);
+            noise = v.noiseTop[1] += noiseCoeff * (v.noiseTop[0] - v.noiseTop[1]);
+        }
         v.offset += offsetStep;
         const float in = (o1 * v.mixA + o2 * v.mixB + v.offset + sub + noise) * 0.35f;
 
