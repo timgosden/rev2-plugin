@@ -1913,10 +1913,12 @@ void Rev2Engine::updateVoice (Voice& v)
             const int src = m.source == 20 ? 0 : 1;
             // Fitted to EXTRA TESTS (21 Dec 2026, Audio Out and Noise into osc 1, osc 2 and cutoff
             // at 7 amounts). Full amount: Noise bends the pitch up to 7.8 semitones either way, a
-            // plain full-level oscillator on Audio Out 6.7.
+            // plain full-level oscillator on Audio Out 6.4. Into the cutoff, Audio Out was 0.15 until
+            // v0.6.43: all six amounts fit best at 0.26 to 0.3, and Anaconga gains 2 points. Noise into the
+            // cutoff goes less deep at small amounts than at large (0.53 at 8 to 32, 0.68 at 64, 1.1 at 127).
             const float x = amount * (m.source == 22 ? 0.25f : 1.0f);
-            const float ps = src == 0 ? 0.123f : 0.42f;
-            const float cs = src == 0 ? 0.7f : 0.15f;
+            const float ps = src == 0 ? 0.123f : 0.4f;
+            const float cs = src == 0 ? 0.52f + 0.5f * amount * amount : 0.27f;
             if (m.dest == 1 || m.dest == 3) v.fmDepth[src * 3 + 0] += x * 63.5f * ps;
             if (m.dest == 2 || m.dest == 3) v.fmDepth[src * 3 + 1] += x * 63.5f * ps;
             if (m.dest == 10)               v.fmDepth[src * 3 + 2] += x * cutoffReach * cs;
