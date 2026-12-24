@@ -165,11 +165,12 @@ int main (int argc, char** argv)
                         // REV2_TAKE=n gives every step other random draws: a second take of the
                         // same notes, for measuring how far two takes of one thing differ.
                         static const juce::int64 take = std::getenv ("REV2_TAKE") != nullptr ? std::atoll (std::getenv ("REV2_TAKE")) : 0;
-                        // REV2_SCATTER=1 starts each patch's LFOs anywhere in their cycle, for judging
+                        // REV2_SCATTER=1 starts each bank patch's (2: every step's) LFOs anywhere in their cycle, for judging
                         // a change on more than the one set of phases a straight run gives.
                         static const bool scatter = std::getenv ("REV2_SCATTER") != nullptr;
+                        static const bool scatterAll = scatter && std::atoi (std::getenv ("REV2_SCATTER")) == 2;
                         if (e.bank || take != 0)
-                            engine.seedRandom (0x5265763211LL + e.at + take * 104729, e.bank && scatter);
+                            engine.seedRandom (0x5265763211LL + e.at + take * 104729, scatterAll || (e.bank && scatter));
                     }
                     else if (e.kind == 1) midi.addEvent (juce::MidiMessage::noteOn (1, e.note, (juce::uint8) e.vel), offset);
                     else                  midi.addEvent (juce::MidiMessage::noteOff (1, e.note), offset);

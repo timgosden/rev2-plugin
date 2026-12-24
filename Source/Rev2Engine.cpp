@@ -2167,11 +2167,10 @@ void Rev2Engine::updateVoice (Voice& v)
         v.gTarget = std::tan (juce::MathConstants<float>::pi * hz / (float) osr);
         v.leak = l.fourPole ? 0.007f : 0.03f;
         v.audioMod = juce::jlimit (0.0f, 1.0f, (float) l.audioMod / 127.0f + sum.audioMod);
-        // Osc 1 moves the cutoff in a straight line (the filter opens on its low half), and so
-        // does the knob: 1.43 at full, the same in both modes. Fitted on 100 notes, triangle and
-        // saw through both modes at five amounts (rounds 2 and 3). With the old resonance law it
-        // took a bent knob, a different depth in each mode, and a filter held open by the knob.
-        v.audioModDepth = 1.43f * v.audioMod;
+        // Osc 1 moves the cutoff in proportion (the filter opens on its low half), and so
+        // does the knob: 1.54 at full, the same in both modes, levelling off in renderVoice. Fitted
+        // on 100 notes, triangle and saw through both modes at five amounts (rounds 2 and 3).
+        v.audioModDepth = 1.54f * v.audioMod;
         const int modWave = l.oscShape[0] == 4 ? 3 : l.oscShape[0];      // see renderVoice
         v.audioModLean = v.audioMod > 0.0f && v.core[0] < 1.0f ? waveMean (modWave, v.core[0], 0.0f) - waveMean (modWave, 1.0f, 0.0f) : 0.0f;
     }
@@ -2389,7 +2388,11 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
             // The lower limit is far under any cutoff the knobs can set. It used to be 30 Hz,
             // which froze the modulation whenever the filter was nearly shut: on short pad notes
             // the tones at osc 1 minus osc 2 came out 21 dB short.
-            g = juce::jlimit (0.00001f, 3.0f, g * juce::jmax (0.02f, 1.0f - (src + v.audioModLean) * v.audioModDepth));
+            // The push levels off towards 1.4 times the knob's own cutoff either way (a tanh): with it in a
+            // straight line, Audio Mod at 127 opened the filter 2 dB too far on a saw and up to 6 on a
+            // triangle (rounds 2 and 3), and Housings, Bronto Bass and Trem Pad lost 1 to 4 points.
+            const float push = -(src + v.audioModLean) * v.audioModDepth * (1.0f / 1.4f), push2 = push * push;
+            g = juce::jlimit (0.00001f, 3.0f, g * juce::jmax (0.02f, 1.0f + 1.4f * juce::jlimit (-1.0f, 1.0f, push * (27.0f + push2) / (27.0f + 9.0f * push2))));
         }
         const float a = 1.0f / (1.0f + g), G = g * a;
         const float S = fourPole ? a * (G * G * G * v.s[0] + G * G * v.s[1] + G * v.s[2] + v.s[3])
