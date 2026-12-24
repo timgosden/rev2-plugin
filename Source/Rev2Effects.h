@@ -103,7 +103,7 @@ private:
 
     // Delays, chorus, flangers
     Delay line[2];
-    OnePole loopLp[2], loopLp2[2], loopHp[2], wetLp[2], crossLp[2];
+    OnePole loopLp[2], loopLp2[2], loopHp[2], wetLp[2], wetLow[2], crossLp[2];
     float topHist[2][8] = {};
     int topPos = 0;
     float lfoPhase = 0.0f, lfoHold = 0.0f;

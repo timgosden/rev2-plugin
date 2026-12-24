@@ -184,12 +184,13 @@ void Rev2Effects::prepare (double hostRate, int oversampling)
         preDelay[c].setSize ((int) (0.02 * sr));
         earlyLine[c].setSize ((int) (0.14 * sr) + 8);
         // Early echoes, about one every 4 ms from 17 to 105 ms, at uneven times and random signs, each a
-        // little weaker than the last because the tail comes in under them.
+        // little weaker than the last because the tail comes in under them. Measured: the right side's
+        // first echo is 12 ms behind the left's.
         juce::Random draw (0x72766231 + c);
         for (int t = 0; t < numEarly; ++t)
         {
-            earlyTap[c][t] = (int) (sr * 0.001 * (17.0 + 88.0 * (t + 0.15 + 0.7 * draw.nextDouble()) / numEarly));
-            earlyGain[c][t] = (draw.nextBool() ? 0.11f : -0.11f) * (1.35f - 0.8f * (float) t / (float) numEarly);
+            earlyTap[c][t] = (int) (sr * 0.001 * (17.0 + 12.0 * c + (88.0 - 12.0 * c) * (t + 0.15 + 0.7 * draw.nextDouble()) / numEarly));
+            earlyGain[c][t] = (draw.nextBool() ? 1.0f : -1.0f) * (c == 0 ? 0.114f : 0.097f) * (1.35f - 0.8f * (float) t / (float) numEarly);
         }
     }
     reset();
@@ -203,7 +204,7 @@ void Rev2Effects::clearState()
     sweepHz = -1.0f;
     for (int c = 0; c < 2; ++c)
     {
-        loopLp[c].z = loopLp2[c].z = loopHp[c].z = wetLp[c].z = crossLp[c].z = 0.0f;
+        loopLp[c].z = loopLp2[c].z = loopHp[c].z = wetLp[c].z = wetLow[c].z = crossLp[c].z = 0.0f;
         phaserOut[c] = backLow[c] = 0.0f;
         for (auto& s : ap[c]) s = 0.0f;
         for (auto& d : diffuser[c]) d.clear();
@@ -535,6 +536,11 @@ void Rev2Effects::reverbBlock (float* l, float* r, int n)
     const float toneCoef = atRate (reverbTopCoef (b)), lowCutCoef = atRate (reverbLowCutCoef (b));
     const float lowCutGain = (1.0f - 0.5f * lowCutCoef) / (1.0f - lowCutCoef);   // measured: the top keeps its level however far the low cut opens
     const float dcCoef = lowPassCoef (4.0f, sr);
+    // Measured: the Rev2's reverb has 3 to 4 dB less under 200 Hz than this network makes, except with the
+    // colour right down or over 64 (where the low cut takes over). These delay lengths also come out 1 dB
+    // louder on the right than the Rev2's, against the left.
+    const float lowShelfCoef = lowPassCoef (220.0f, sr), lowShelf = 0.42f * juce::jlimit (0.0f, 1.0f, juce::jmin (b / 32.0f, 3.0f - b / 32.0f));
+    const float tailGain[2] = { 0.92f, 0.82f };
     const int topStep = juce::jlimit (1, 7, juce::roundToInt (sr / 48000.0));
     const int tailDelay = (int) (0.05f * (float) sr);
     const float pre = 0.008f * (float) sr, early = 0.023f * (float) sr, wobble = 5.0f * (float) (sr / 48000.0);
@@ -587,6 +593,8 @@ void Rev2Effects::reverbBlock (float* l, float* r, int n)
         float wetL = 0.40f * (heard[0] - heard[2] + heard[4] - heard[6]), wetR = 0.40f * (heard[1] - heard[3] + heard[5] - heard[7]);
         // Measured (noise bursts at every Time setting): the echoes come up over 40 ms and then stay level
         // until 150 ms after the note whatever the Time, and only then does the tail start to die away.
+        wetL *= tailGain[0];
+        wetR *= tailGain[1];
         for (int t = 0; t < numEarly; ++t)
         {
             wetL += earlyGain[0][t] * earlyLine[0].at (earlyTap[0][t]);
@@ -605,8 +613,10 @@ void Rev2Effects::reverbBlock (float* l, float* r, int n)
             wetL = lowCutGain * (wetL - loopHp[0].lp (wetL, lowCutCoef));
             wetR = lowCutGain * (wetR - loopHp[1].lp (wetR, lowCutCoef));
         }
-        l[s] = dryG * l[s] + wetG * (wetL);
-        r[s] = dryG * r[s] + wetG * (wetR);
+        wetL -= lowShelf * wetLow[0].lp (wetL, lowShelfCoef);
+        wetR -= lowShelf * wetLow[1].lp (wetR, lowShelfCoef);
+        l[s] = dryG * l[s] + wetG * wetL;
+        r[s] = dryG * r[s] + wetG * wetR;
     }
 }
 
