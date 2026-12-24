@@ -1353,7 +1353,7 @@ void Rev2Panel::paintSetup (juce::Graphics& g, juce::Rectangle<int>)
     beside (calibrateButton, 0, "Plays about " + juce::String (juce::roundToInt (Rev2Calibrator::estimateMinutes()))
                                     + " minutes of test sounds on the Rev2 and records them, to tune the soft synth.");
     beside (extraButton, 1, "Plays about " + juce::String (juce::roundToInt (Rev2Calibrator::extraMinutes()))
-                                + " minute of velocity and filter tests. It loads its own patches (BoiteMusique from your presets), so just press it.");
+                                + " minutes of the tests still missing. It loads its own patches, some from your presets, so just press it and leave the Rev2 alone.");
     g.setColour (dimLegend.brighter (0.2f));
     g.drawFittedText ("Plays one note on the Rev2 and sets the soft synth to the same level, and evens out the Rev2's left and right. Now: soft synth "
                           + juce::String (processor.getSoftTrimDb(), 1) + " dB, balance " + juce::String (processor.getBalanceDb(), 1) + " dB.",

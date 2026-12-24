@@ -531,14 +531,15 @@ void Rev2LinkProcessor::toggleCalibration (bool extra, bool bank)
     }
     else if (extra)
     {
-        // EXTRA TESTS plays one patch from the preset list by name, when it is there.
+        // EXTRA TESTS plays some factory patches from the preset list by name, those that are there.
         ensurePresets();
-        for (auto& p : presets)
-            if (p.data.getSize() > 0 && p.name.trim().equalsIgnoreCase ("BoiteMusique"))
-            {
-                list.emplace_back (p.name.trim(), p.data);
-                break;
-            }
+        for (auto& name : Rev2Calibrator::extraPatchNames())
+            for (auto& p : presets)
+                if (p.data.getSize() > 0 && p.name.trim().equalsIgnoreCase (name))
+                {
+                    list.emplace_back (p.name.trim(), p.data);
+                    break;
+                }
     }
     link.followHardware = false; // the test patches shouldn't be grabbed back
     calibrating = true;

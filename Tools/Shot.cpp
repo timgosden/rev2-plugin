@@ -1011,6 +1011,28 @@ int main (int argc, char** argv)
         return 0;
     }
 
+    if (argc > 4 && juce::String (argv[2]) == "extraplan")
+    {
+        // Rev2Shot x extraplan <folder> <a bank run's manifest.json>: writes what EXTRA TESTS would
+        // play into the folder, with its patches taken from that run. calrender then plays it.
+        const juce::File from (argv[4]);
+        std::vector<std::pair<juce::String, juce::MemoryBlock>> patches;
+        const auto manifest = juce::JSON::parse (from);
+        if (auto* list = manifest["steps"].getArray())
+            for (auto& name : Rev2Calibrator::extraPatchNames())
+                for (auto& st : *list)
+                    if (st["patchName"].toString().trim().equalsIgnoreCase (name))
+                    {
+                        juce::MemoryBlock syx;
+                        from.getSiblingFile (st["patchFile"].toString()).loadFileAsData (syx);
+                        if (syx.getSize() > 5)
+                            patches.emplace_back (name, Rev2Patch::unpack (static_cast<const juce::uint8*> (syx.getData()) + 4, (int) syx.getSize() - 5));
+                        break;
+                    }
+        std::cout << patches.size() << " of " << Rev2Calibrator::extraPatchNames().size() << " patches found" << std::endl;
+        Rev2Calibrator::writeExtraPlan (juce::File (argv[3]), std::move (patches), 48000.0);
+        return 0;
+    }
     if (argc > 2 && juce::String (argv[2]) == "extrasteps")
     {
         std::cout << Rev2Calibrator::describeExtraSteps() << std::endl;
