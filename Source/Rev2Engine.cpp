@@ -1743,10 +1743,11 @@ void Rev2Engine::updateVoice (Voice& v)
     // points up on half the depth, 7 better and none worse).
     constexpr float shapeRange = 1.05f;
     // Pan depth, in dB between right and left. Measured on the 300-patch play-through (56 patches): a
-    // triangle LFO, which runs from -0.5 to 0.5 here, moves the sound 1.2 dB either way for every step
+    // triangle LFO, which runs from -0.5 to 0.5 here, moves the sound 1.2 to 1.35 dB either way for every step
     // of its amount (4 swings Piano and Skip Feet 4 dB, 18 swings 1 Finger Rave 21 dB); a mod slot
-    // turns it 0.3 dB a step (DC at -127 on Agitater Fader).
-    constexpr float slotPan = 0.3f * 127.0f, lfoPan = 2.4f * 127.0f;
+    // turns it 2.7 dB a step (PolyTine: Note Number at -15 and DC at 8 put notes 48, 55 and 60 at 6, 5
+    // and 3 dB; DC at -9 throws the voices of Delay lay lay lay hard to the sides).
+    constexpr float slotPan = 2.7f * 127.0f, lfoPan = 2.7f * 127.0f;
     auto apply = [&sum, &pitchRange] (int dest, float x)
     {
         switch (dest)
@@ -1871,8 +1872,9 @@ void Rev2Engine::updateVoice (Voice& v)
                     // (so into pitch it goes as deep as the LFO's own destination does). On the 300-patch
                     // play-through, over two takes each, that lifts Melt-Fi, Moove Along Sir and Chastain
                     // Halls by 14 to 16 points, Engine Room by 10 and Horn Busker by 8, and full reach, half
-                    // and an eighth are all worse. Only the pan keeps its reach (VeloPluckster loses 7 at a quarter).
-                    const float x = source (m.source) * (m.source >= 5 && m.source <= 8 && m.dest != 14 ? 0.25f : 1.0f);
+                    // and an eighth are all worse. Into the pan it is a quarter too: MassmorphWheel and How To Fake
+                    // Delay swing 0.65 to 0.73 dB for every step, where a DC slot moves 2.7.
+                    const float x = source (m.source) * (m.source >= 5 && m.source <= 8 ? 0.25f : 1.0f);
                     applyJump (m.dest, x * amount, idleSource (m.source, x) * amount);
                 }
                 continue;
@@ -2210,13 +2212,15 @@ void Rev2Engine::updateVoice (Voice& v)
         }
         v.gainTarget = v.hush ? 0.0f : level * v.volumeGain;
 
-        // Pan Mod Mode, from the guide: Alternate sends pan modulation to the spread (each voice moves
-        // further from or nearer to the centre); Fixed pans the whole program.
-        // Measured: with an LFO each voice goes further out on its own side (Nova Pad, whose LFOs
-        // restart with the key, matches note for note); a mod slot turns it the other way round
-        // (Agitater Fader and GroovyGate, DC at -127 and -11).
-        const float side = v.pan > 0.0f ? 1.0f : -1.0f;
-        const float panDb = v.pan * (float) l.spread / 127.0f + (l.panFixed ? sum.lfoPan + sum.pan : side * (sum.lfoPan - sum.pan));
+        // Pan Mod Mode. The guide says that Alternate sends pan modulation to the spread and Fixed pans the
+        // whole program. Measured, both move each voice on its own side: an LFO further out (Nova Pad, whose
+        // LFOs restart with the key, matches note for note), a mod slot the other way round, so that a
+        // negative one goes outwards (GroovyGate and Agitater Fader in Alternate; PolyTine, Delay lay lay lay
+        // and Hanna-Barbashop in Fixed). What Fixed changes is layer B: its first voice then turns the same
+        // way as layer A's, so a stack with DC at -127 on one layer and 127 on the other has them on
+        // opposite sides (BalineseOrgan loses 12 points when both land on one).
+        const float side = (v.pan > 0.0f) != (l.panFixed && layerMode != 0 && v.layer == 1) ? 1.0f : -1.0f;
+        const float panDb = v.pan * (float) l.spread / 127.0f + side * (sum.lfoPan - sum.pan);
         const float pan = std::tanh (panDb * 0.05756f);   // ln 10 / 40
         // The chip's pan is a pair of transistors that share one current: the difference between the sides
         // follows the control voltage in dB, and what one side gains the other loses. Measured
