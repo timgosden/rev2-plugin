@@ -2131,10 +2131,12 @@ void Rev2Engine::updateVoice (Voice& v)
         const float n = juce::jlimit (0.0f, 1.0f, (float) l.noise / 127.0f + sum.noise) * 127.0f;
         // The Noise knob, measured at 32, 64, 96 and 127 on the plain test patch and at 24
         // against 127 on Sitcom Piano (dB under full: 42, 26.7, 3.9, 0.5): the level climbs as
-        // a power of the knob from about 13 and flattens out slowly above 64.
+        // a power of the knob from about 13 and flattens out slowly above 64. Under 24 it is 3 dB more
+        // than that (five play-through patches with the knob at 12 to 18 and nothing else up top).
         const auto law = [] (float x)
         {
-            const float u = juce::jmax (1.9e-4f * juce::jmin (1.0f, x / 19.0f), 0.8152f * std::pow (juce::jmax (0.0f, x - 12.82f) / 46.0f, 3.288f));
+            const float low = 1.0f + 0.4f * juce::jlimit (0.0f, 1.0f, (24.0f - x) / 6.0f);
+            const float u = low * juce::jmax (1.9e-4f * juce::jmin (1.0f, x / 19.0f), 0.8152f * std::pow (juce::jmax (0.0f, x - 12.82f) / 46.0f, 3.288f));
             return 0.9554f * u / std::pow (1.0f + std::pow (u, 1.2826f), 1.0f / 1.2826f);
         };
         v.noiseLevel = n <= 0.0f ? 0.0f : 1.17f * law (n);
