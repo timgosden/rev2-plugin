@@ -858,6 +858,13 @@ void Rev2Engine::seedRandom (juce::int64 seed, bool scatterLfos)
             for (auto& v : voices)
                 v.lfoPhase[i] = where;
         }
+    if (scatterLfos)                                       // the oscillators too: a change to one patch's
+        for (auto& v : voices)                             // pitch must not move the beating of all that follow
+            for (int o = 0; o < 2; ++o)
+            {
+                v.phase[o] = random.nextFloat();
+                v.drift[o] = v.driftMid[o] = v.driftTarget[o] = random.nextFloat() * 2.0f - 1.0f;
+            }
 }
 
 void Rev2Engine::restartEffectLfos (float holdSeconds)
@@ -1222,21 +1229,14 @@ Rev2Engine::Player::Mode Rev2Engine::modeFor (int layer) const
     const auto& l = layers[layer];
     // From the user's guide: the arpeggiator and the sequencer exclude each other. The poly
     // sequencer runs while Play is on. The gated sequencer has no Play button: with the type set
-    // to Gated it runs whenever a note is held. Here it also needs a track with a destination,
-    // so a program that never set the gated sequencer up plays normally.
+    // to Gated it runs whenever a note is held, even with no destination on any track: Amato's Elektro's
+    // layer B is such a program, and on the Rev2 it plays again on every eighth.
     if (seqPlaying && l.seqType == 1)
         return Player::polySeq;
     if (l.arpOn)
         return Player::arp;
     if (l.seqType == 0)
-    {
-        if ((l.gatedDest[0] | l.gatedDest[1] | l.gatedDest[2] | l.gatedDest[3]) != 0)
-            return Player::gatedSeq;
-        // A track with no destination still counts when the mod matrix uses it as a source.
-        for (const auto& m : l.mod)
-            if (m.source >= 1 && m.source <= 4 && m.dest != 0 && m.amount != 0)
-                return Player::gatedSeq;
-    }
+        return Player::gatedSeq;
     return Player::direct;
 }
 
@@ -1974,8 +1974,11 @@ void Rev2Engine::updateVoice (Voice& v)
         // (CALIBRATE, DC and envelope 3 to pitch): a normal triangle 32 semitones up at 830 Hz,
         // a sawtooth 2 dB down at 48 semitones (2.1 kHz) and 12 dB down at 63 (5.1 kHz), where
         // the same pitches reached by the Frequency knob or the keys keep their triangle.
+        // It counts from C1 for an oscillator set lower than that: Hard Tech's kick, pushed 64 semitones
+        // up from the bottom C by the sequencer and envelope 3, is at full strength on the Rev2.
         const float size = coreSize (v.inc[o] * (float) osr);
-        v.core[o] = size * (sum.osc[o] > 41.2f ? std::exp2 ((41.2f - sum.osc[o]) / 10.0f) : 1.0f);
+        const float reach = 41.2f + juce::jmax (0.0f, 24.0f - (semis - sum.osc[o]));
+        v.core[o] = size * (sum.osc[o] > reach ? std::exp2 ((reach - sum.osc[o]) / 10.0f) : 1.0f);
         v.lift[o] = rampLift (l.oscShape[o], v.inc[o] * (float) osr);
         v.oscMean[o] = waveMean (l.oscShape[o], v.core[o], v.lift[o]);
         if (lastInc > 0.0f)
