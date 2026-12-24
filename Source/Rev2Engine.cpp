@@ -88,15 +88,16 @@ namespace
         return envDelay[i] + (envDelay[i + 1] - envDelay[i]) * (juce::jmax (0.0f, knob) - 16.0f * (float) i) / 16.0f;
     }
     // LFO rate below 90 (Hz), measured as tremolo; from 90 up it steps in semitones.
-    inline float lfoHz (int rate)
+    inline float lfoHz (float rate)
     {
+        rate = juce::jlimit (0.0f, 150.0f, rate);
         static const float hz[] = { 0.033f, 0.130f, 0.403f, 0.903f, 1.501f, 2.419f, 3.383f, 4.449f, 5.818f, 8.128f };
         // Measured up to 130: 8.1, 14.5, 25.8, 45.9, 81.1 Hz at 90 to 130, a tenth of an octave
         // less than a semitone a step (the semitone law ran 60% fast by 130).
-        if (rate >= 90)
-            return 8.128f * std::pow (2.0f, (float) (rate - 90) * 0.08297f);
-        const int i = juce::jlimit (0, 8, rate / 10);
-        return hz[i] * std::pow (hz[i + 1] / hz[i], (float) (rate - i * 10) / 10.0f);
+        if (rate >= 90.0f)
+            return 8.128f * std::pow (2.0f, (rate - 90.0f) * 0.08297f);
+        const int i = juce::jlimit (0, 8, (int) (rate / 10.0f));
+        return hz[i] * std::pow (hz[i + 1] / hz[i], (rate - (float) i * 10.0f) / 10.0f);
     }
     // Slop: each oscillator wanders slowly and a long way. How far it sits from its pitch (the
     // spread, in cents) and how fast it moves are two different things on the Rev2 (CALIBRATE,
@@ -1625,12 +1626,16 @@ void Rev2Engine::runLfos (Voice& v, float dt)
     for (int i = 0; i < 4; ++i)
     {
         const auto& lfo = l.lfo[i];
-        float hz = lfo.sync ? (float) (sr / stepLength (v.layer)) / steps[juce::jlimit (0, 15, lfo.rate / 9)]
+        // Modulation turns the knob, a step for every step of its amount, synced or not. Until v0.6.38 it
+        // moved the speed itself by up to four octaves, but the knob covers two octaves in its first ten
+        // steps and half of one between 60 and 70: on the play-through this way Stretch scores 12 points
+        // more, XfadePluck 8 and Engine Room 4, and the pulses of Engine Room and Stretch fall in time.
+        const float rate = (float) lfo.rate + v.lfoRateAdd[i];
+        const float hz = lfo.sync ? (float) (sr / stepLength (v.layer)) / steps[juce::jlimit (0, 15, (int) (rate / 9.0f))]
                             // DSI's manuals for this engine family: 0 is one cycle in 30 s, rising to
                             // 8 Hz at 89; from 90 it steps in semitones, 8.18 Hz up to 261.6 Hz at 150.
                             // Measured on Tim's Rev2 (see lfoHz).
-                            : lfoHz (lfo.rate);
-        hz *= v.lfoFreqMul[i];
+                            : lfoHz (rate);
         v.lfoPhase[i] += hz * dt;
         if (v.lfoPhase[i] >= 1.0f)
         {
@@ -1745,8 +1750,9 @@ void Rev2Engine::updateVoice (Voice& v)
             // Envelope times, in knob steps. 29-32 attack, 33-36 decay, 37-40 release; each group is
             // filter, amp, env 3, all. A positive amount makes the stage faster: all 35 factory
             // programs that send velocity to an attack use a positive amount (plucks, claviers,
-            // brass), and all 16 that send it to a decay use a negative one. The depth is an
-            // estimate until it is measured on the synth.
+            // brass), and all 16 that send it to a decay use a negative one. A knob step for every
+            // step of the amount: on the play-through 0.8 and 1.2 of that both score 1.2 to 1.5
+            // points less on the ten patches that show it.
             case 29: case 30: case 31: case 33: case 34: case 35: case 37: case 38: case 39:
                 sum.envTime[(dest - 29) % 4][(dest - 29) / 4] -= x * 127.0f; break;
             case 32: case 36: case 40:
@@ -1906,7 +1912,7 @@ void Rev2Engine::updateVoice (Voice& v)
     std::copy (std::begin (sum.slotAmt), std::end (sum.slotAmt), v.slotAmtAdd);   // heard from the next tick on
     for (int i = 0; i < 4; ++i)
     {
-        v.lfoFreqMul[i] = std::pow (2.0f, sum.lfoFreq[i] * 4.0f);
+        v.lfoRateAdd[i] = sum.lfoFreq[i] * 127.0f;
         v.lfoAmtAdd[i] = sum.lfoAmt[i];
     }
     // The effect belongs to the layer, not to a voice: it follows the newest voice's modulation.

@@ -149,7 +149,7 @@ private:
         float volumeGain = 1.0f; int volumeSeen = -1;
         EnvState fenv, aenv, env3;
         float lfoPhase[4] = {}, lfoValue[4] = {}, lfoHold[4] = {};
-        float lfoFreqMul[4] = { 1, 1, 1, 1 }, lfoAmtAdd[4] = {}, slotAmtAdd[8] = {};
+        float lfoRateAdd[4] = {}, lfoAmtAdd[4] = {}, slotAmtAdd[8] = {};
         float fmDepth[6] = {};                 // noise then audio out, to osc 1, osc 2, cutoff
         float lastOut = 0.0f;
     };
