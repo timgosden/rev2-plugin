@@ -179,31 +179,31 @@ namespace
         return size[i] + (size[i + 1] - size[i]) * juce::jmin (1.0f, pos - (float) i);
     }
 
-    // The filter's own steady offset, which moves with the cutoff, so every quick move of the cutoff
-    // thumps: the Rev2 dips under 60 Hz as an envelope opens the filter to the middle of its range,
-    // and jumps up when it goes to the top. Read off the low end of the 300-patch play-through (198
-    // patches whose resonance stands still, fitted together as one curve over the cutoff): the same
-    // curve comes out of either half of the patches, and of saws, triangles and pulses alone, and it
-    // shrinks with resonance as the filter's own gain does, 1 / (1 + k). The first CALIBRATE run agrees
-    // (no oscillators, full resonance, a square LFO on the cutoff): nothing for jumps from 84 to
-    // anywhere up to 125, and 0.0027 when it goes past the top, where this gives 0.004.
-    // Resonance has an offset too, in step with k: 0.013 for each unit, whatever the cutoff (the 34
-    // patches that move the resonance: 0.015, 0.009 and 0.013 for cutoffs under 40, to 80 and over). It
-    // is most of the thump of Duck Sauce, whose resonance falls from full at the start of every note.
+    // The voice's own steady offsets. The coupling ahead of the VCA takes a steady one off, but every
+    // quick move of the cutoff, the resonance or Osc Mix moves the offset too, and thumps. Read off
+    // the low end (under 60 Hz) of the 300-patch play-through, all patches fitted together: the thumps
+    // worked out from each voice's cutoff, resonance, level and mix, against what the Rev2 has there and
+    // the soft synth had not. Sizes fitted on one half of the patches predict the other half as well as
+    // its own fit does, and come out the same for every voice, and for saws, triangles and pulses.
+    // The filter: nothing for a cutoff under 40, a dip that is deepest at 105 to 118, and a strong lift
+    // at the very top. It shrinks with resonance as the filter's own gain does, 1 / (1 + k). The first
+    // CALIBRATE run agrees (no oscillators, full resonance, a square LFO on the cutoff): next to nothing
+    // for jumps from 84 to anywhere up to 125, and 0.0027 when it goes past the top, here 0.007.
+    // Resonance adds an offset in step with k, whatever the cutoff: most of the thump of Duck Sauce,
+    // whose resonance falls from full at the start of every note.
     inline float filterOffset (float semis, float k)
     {
-        constexpr int points = 9;
-        static constexpr float cutoff[points] = { 55.0f, 70.0f, 95.0f, 115.0f, 130.0f, 142.0f, 154.0f, 166.0f, 185.0f };
-        static constexpr float offset[points] = { 0.0f, -0.0050f, -0.0117f, -0.0129f, -0.0110f, -0.0072f, -0.0007f, 0.0215f, 0.0315f };
-        const float resonant = 0.013f * k;
-        if (semis <= cutoff[0])
-            return resonant;
+        constexpr int points = 12;
+        static constexpr float cutoff[points] = { 40.0f, 55.0f, 70.0f, 85.0f, 105.0f, 118.0f, 130.0f, 142.0f, 150.0f, 158.0f, 166.0f, 175.0f };
+        static constexpr float offset[points] = { 0.0f, -0.0042f, -0.0062f, -0.0098f, -0.0125f, -0.0124f, -0.0112f, -0.0063f, -0.0022f, 0.0044f, 0.0225f, 0.0350f };
         int i = 1;
         while (i < points - 1 && semis > cutoff[i])
             ++i;
-        const float f = juce::jmin (1.0f, (semis - cutoff[i - 1]) / (cutoff[i] - cutoff[i - 1]));
-        return resonant + (offset[i - 1] + (offset[i] - offset[i - 1]) * f) / (1.0f + k);
+        const float f = juce::jlimit (0.0f, 1.0f, (semis - cutoff[i - 1]) / (cutoff[i] - cutoff[i - 1]));
+        return 0.0135f * k + (offset[i - 1] + (offset[i] - offset[i - 1]) * f) / (1.0f + k);
     }
+    constexpr float mixOffset = -0.0295f;    // oscillator 1's side of Osc Mix, fully up (oscillator 2's: too small to read)
+    constexpr float ampOffset = -0.0023f;    // the VCA's own, which goes up and down with its gain
 
     // The filter's laws (refit 23 December, all recordings at once: saws, noise and the ringing
     // filter from CALIBRATE, saws and triangles with and without Audio Mod from rounds 2 and 3).
@@ -1786,6 +1786,7 @@ void Rev2Engine::updateVoice (Voice& v)
     // What the envelopes add to each Shape Mod and to the mix: an idle voice is without it
     // (see the coupling capacitor below).
     float envPw[2] = {}, envOsc[2] = {}, envMix = 0.0f;
+    float restA = 0.0f, restB = 0.0f;                 // Osc Mix with the envelopes at rest
 
     // Pitch depth, measured on a real Rev2 (presetpatch.com): an LFO amount of 8 is one
     // semitone, a mod matrix amount of 2 is one semitone. x arrives as amount / 127.
@@ -2121,6 +2122,7 @@ void Rev2Engine::updateVoice (Voice& v)
             gb = gainB[i] + (gainB[i + 1] - gainB[i]) * f;
         };
         gains (mix, v.mixA, v.mixB);
+        gains (juce::jlimit (0.0f, 1.0f, mix - envMix), restA, restB);
 
         // The coupling capacitor between the chip's mixer and its filter. The pulse that Shape
         // Mod cuts (the pulse wave itself, and the one it adds to the saw and the triangle) is
@@ -2170,11 +2172,10 @@ void Rev2Engine::updateVoice (Voice& v)
             {
                 // A voice that was idle has settled on what its waves carry with the envelopes
                 // at rest, at the pitch of the last note it played.
-                float ga, gb, idle[2];
-                gains (juce::jlimit (0.0f, 1.0f, mix - envMix), ga, gb);
+                float idle[2];
                 for (int o = 0; o < 2; ++o)
                     idle[o] = chipPulseWidth (l.oscShape[o], (float) l.oscShapeMod[o] / 99.0f + sum.pw[o] - envPw[o], v.idleSize[o], v.idleHz[o]);
-                v.offsetHeld = offset (idle, ga, gb, v.idleSize, v.idleLift, v.idleMean);
+                v.offsetHeld = offset (idle, restA, restB, v.idleSize, v.idleLift, v.idleMean);
                 v.offsetCold = false;
             }
             else
@@ -2227,7 +2228,19 @@ void Rev2Engine::updateVoice (Voice& v)
         semis += cutoffTuning (semis, v.k, l.fourPole);
         const float hz = juce::jlimit (4.0f, (float) osr * 0.45f, semitonesToHz (semis - 24.0f));
         v.gTarget = std::tan (juce::MathConstants<float>::pi * hz / (float) osr);
-        v.filterDcTarget = filterOffset (semis, v.k);
+        const bool oscOneOn = l.oscShape[0] != 0;
+        v.voiceDcTarget = filterOffset (semis, v.k) + (oscOneOn ? mixOffset * v.mixA : 0.0f);
+        if (cold)
+        {
+            // While a voice rests, the coupling settles on what it carries with the envelopes shut.
+            float restSemis = (float) l.cutoff + v.pitch * (float) l.keyAmt / 64.0f;
+            const float restK = resoGain ((float) l.reso, l.fourPole);
+            restSemis += cutoffTuning (restSemis, restK, l.fourPole);
+            const float rest = filterOffset (restSemis, restK) + (oscOneOn ? mixOffset * restA : 0.0f);
+            const float gap = (float) ((double) (sampleTime - v.silentSince) / sr);
+            v.voiceDcHeld = rest + (v.voiceDcHeld - rest) * std::exp (-gap / 0.05f);
+            v.voiceDc = v.voiceDcTarget;
+        }
         v.leak = l.fourPole ? 0.0082f : 0.02f;
         v.audioMod = juce::jlimit (0.0f, 1.0f, (float) l.audioMod / 127.0f + sum.audioMod);
         // Osc 1 moves the cutoff in proportion (the filter opens on its low half), and so
@@ -2297,7 +2310,7 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
     // Cutoff and level glide to their targets by the next control tick, the same ramp however
     // the tick is cut up by MIDI events or host blocks.
     const float gStep = (v.gTarget - v.g) / (float) untilTick;
-    const float filterDcStep = (v.filterDcTarget - v.filterDc) / (float) untilTick;
+    const float voiceDcStep = (v.voiceDcTarget - v.voiceDc) / (float) untilTick;
     const float gainStep = (v.gainTarget - v.gain) / (float) untilTick;
     const float offsetStep = (v.offsetTarget - v.offset) / (float) untilTick;
     const bool fourPole = l.fourPole;
@@ -2540,20 +2553,21 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
         // osc 1, and so does osc sync, which cuts the wave short and leaves it off centre. Let through,
         // it thumps with every note, at up to the note's own level: after a fast release the Rev2 is
         // 20 to 25 dB quieter under 60 Hz than the soft synth was on such patches (For Bernie W,
-        // DigLeads, PerkyVeloOrgan). The kicks of updateVoice are measured as they come out, so they pass,
-        // and of the filter's own offset (see filterOffset) only its moves get through.
-        v.filterDc += filterDcStep;
-        x += v.filterDc;
+        // DigLeads, PerkyVeloOrgan). The kicks of updateVoice are measured as they come out, so they pass.
         const float kick = 0.35f * v.offset * (1.0f + v.k * (fourPole ? inputShare4 : inputShare2)) / (1.0f + v.k);
         v.dcHeld += voiceDcCoeff * (x - kick - v.dcHeld);
         x -= v.dcHeld;
+        // Of the voice's own offsets (see filterOffset) only their moves get through.
+        v.voiceDc += voiceDcStep;
+        v.voiceDcHeld += voiceDcCoeff * (v.voiceDc - v.voiceDcHeld);
+        x += v.voiceDc - v.voiceDcHeld;
         v.lastOut = x * (1.0f / 0.35f);
         if (i < 2048) auAcc[v.layer][i] += v.lastOut * (v.gain + gainStep);
 
         v.gain += gainStep;
         // 1.17: the soft synth came out 1.4 dB below the Rev2 in the CALIBRATE recordings
         // (Tim's unit and interface gain, December 2026).
-        const float out = x * v.gain * 1.17f * (1.0f + v.gainSlow + v.gainFast[1]);
+        const float out = (x + ampOffset) * v.gain * 1.17f * (1.0f + v.gainSlow + v.gainFast[1]);
         left[i] += out * v.panL;
         right[i] += out * v.panR;
     }

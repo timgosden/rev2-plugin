@@ -139,7 +139,7 @@ private:
         float offsetHeld = 0.0f, offset = 0.0f, offsetTarget = 0.0f;
         float rampMean[2] = {}, idleSize[2] = { 1.0f, 1.0f }, idleHz[2] = { 261.6f, 261.6f }, idleMean[2] = {}, lift[2] = {}, idleLift[2] = {};   // for the waves' averages: now, and where the idle voice was left
         bool offsetCold = true;
-        float filterDc = 0.0f, filterDcTarget = 0.0f;     // the filter's own steady offset (see filterOffset)
+        float voiceDc = 0.0f, voiceDcTarget = 0.0f, voiceDcHeld = 0.0f;     // the voice's own steady offset (see filterOffset), and what its coupling has taken up
         float dcHeld = 0.0f;                              // the steady offset kept from its VCA (see renderVoice)
         float lastSeq[4] = {}, lastVelocity = 0.0f;       // the sequencer and velocity it was left on
         int idleNote = 60;                                // the last note this voice played
