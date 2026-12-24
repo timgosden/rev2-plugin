@@ -1388,7 +1388,13 @@ void Rev2Engine::fireStep (int layer)
         fireGatedValues (layer);
         if (! p.rest)
             for (int i = 0; i < p.numKeys; ++i)
-                play (p.keyNote[i], p.keyVel[i], true);
+            {
+                // A key's first step takes the next voice in turn, like any note; the steps after it stay on
+                // that voice. Measured on the 300-patch play-through: Stalactites' short notes come out of
+                // voices 1, 2, 3, 4, 1, 2 (by their sides), also where the chord before had held the same key.
+                play (p.keyNote[i], p.keyVel[i], ! p.keyNew[i]);
+                p.keyNew[i] = false;
+            }
     }
     else if (p.mode == Player::polySeq)
     {
@@ -1517,16 +1523,17 @@ void Rev2Engine::keyDown (int note, float velocity)
         for (int i = 0; i < p.numKeys; ++i)
             if (p.keyNote[i] == note)
             {
-                for (int j = i; j < p.numKeys - 1; ++j) { p.keyNote[j] = p.keyNote[j + 1]; p.keyVel[j] = p.keyVel[j + 1]; }
+                for (int j = i; j < p.numKeys - 1; ++j) { p.keyNote[j] = p.keyNote[j + 1]; p.keyVel[j] = p.keyVel[j + 1]; p.keyNew[j] = p.keyNew[j + 1]; }
                 --p.numKeys;
                 break;
             }
         if (p.numKeys == 16)
         {
-            for (int j = 0; j < 15; ++j) { p.keyNote[j] = p.keyNote[j + 1]; p.keyVel[j] = p.keyVel[j + 1]; }
+            for (int j = 0; j < 15; ++j) { p.keyNote[j] = p.keyNote[j + 1]; p.keyVel[j] = p.keyVel[j + 1]; p.keyNew[j] = p.keyNew[j + 1]; }
             --p.numKeys;
         }
         p.keyNote[p.numKeys] = note;
+        p.keyNew[p.numKeys] = true;
         p.keyVel[p.numKeys] = velocity;
         const bool first = p.numKeys++ == 0;
 
@@ -1571,7 +1578,7 @@ void Rev2Engine::keyUp (int note)
         for (int i = 0; i < p.numKeys; ++i)
             if (p.keyNote[i] == note)
             {
-                for (int j = i; j < p.numKeys - 1; ++j) { p.keyNote[j] = p.keyNote[j + 1]; p.keyVel[j] = p.keyVel[j + 1]; }
+                for (int j = i; j < p.numKeys - 1; ++j) { p.keyNote[j] = p.keyNote[j + 1]; p.keyVel[j] = p.keyVel[j + 1]; p.keyNew[j] = p.keyNew[j + 1]; }
                 --p.numKeys;
                 found = true;
                 break;

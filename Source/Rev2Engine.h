@@ -85,7 +85,7 @@ private:
     {
         enum Mode { direct, arp, gatedSeq, polySeq };
         Mode mode = direct;
-        int keyNote[16] = {}; float keyVel[16] = {}; int numKeys = 0;   // in the order pressed
+        int keyNote[16] = {}; float keyVel[16] = {}; bool keyNew[16] = {}; int numKeys = 0;   // in the order pressed
         bool running = false;
         double untilStep = 0.0, untilGateOff = 0.0;
         int stepCount = 0;
