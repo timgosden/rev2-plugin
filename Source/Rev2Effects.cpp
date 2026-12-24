@@ -190,7 +190,7 @@ void Rev2Effects::prepare (double hostRate, int oversampling)
         for (int t = 0; t < numEarly; ++t)
         {
             earlyTap[c][t] = (int) (sr * 0.001 * (17.0 + 12.0 * c + (88.0 - 12.0 * c) * (t + 0.15 + 0.7 * draw.nextDouble()) / numEarly));
-            earlyGain[c][t] = (draw.nextBool() ? 1.0f : -1.0f) * (c == 0 ? 0.114f : 0.097f) * (1.35f - 0.8f * (float) t / (float) numEarly);
+            earlyGain[c][t] = (draw.nextBool() ? 1.0f : -1.0f) * (c == 0 ? 0.102f : 0.087f) * (1.35f - 0.8f * (float) t / (float) numEarly);
         }
     }
     reset();
@@ -554,7 +554,7 @@ void Rev2Effects::reverbBlock (float* l, float* r, int n)
     // colour right down or over 64 (where the low cut takes over). These delay lengths also come out 1 dB
     // louder on the right than the Rev2's, against the left.
     const float lowShelfCoef = lowPassCoef (220.0f, sr), lowShelf = 0.42f * juce::jlimit (0.0f, 1.0f, juce::jmin (b / 32.0f, 3.0f - b / 32.0f));
-    const float tailGain[2] = { 0.92f, 0.82f };
+    const float tailGain[2] = { 0.84f, 0.75f };
     const int topStep = juce::jlimit (1, 7, juce::roundToInt (sr / 48000.0));
     const int tailDelay = (int) (0.05f * (float) sr);
     const float pre = 0.008f * (float) sr, early = 0.023f * (float) sr, wobble = 5.0f * (float) (sr / 48000.0);
@@ -733,7 +733,7 @@ void Rev2Effects::highPassBlock (float* l, float* r, int n)
         b += paramCoef * (targetB - b);
         mix += mixCoefOs * (mixTarget - mix);
         wet += mixCoefOs * (wetTarget - wet);
-        const float wetG = mixWet (wet), dryG = mixDry (mix);
+        const float wetG = 0.89f * mixWet (wet), dryG = mixDry (mix);      // measured: 1 dB down at every setting
         if ((i & 15) == 0 || svfG == 0.0f)
         {
             svfG = std::tan (pi * juce::jmin (a, 0.45f * (float) osr) / (float) osr);

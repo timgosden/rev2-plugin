@@ -132,15 +132,7 @@ namespace
     //==========================================================================
     void nullTests()
     {
-        // Between two samples, the way the effects' own delay lines read.
-        const auto dryAt = [] (const std::vector<float>& x, double pos)
-        {
-            const size_t i = (size_t) pos; const float f = (float) (pos - (double) i);
-            const float ym = x[i - 1], y0 = x[i], y1 = x[i + 1], y2 = x[i + 2];
-            const float c1 = 0.5f * (y1 - ym), c2 = ym - 2.5f * y0 + 2.0f * y1 - 0.5f * y2, c3 = 0.5f * (y2 - ym) + 1.5f * (y0 - y1);
-            return ((c3 * f + c2) * f + c1) * f + y0;
-        };
-        // Mix at zero must leave the signal exactly as it was, for every effect.
+        // Mix at zero must leave the signal exactly as it was, for every effect but the flangers.
         for (int type = 1; type <= 13; ++type)
         {
             Rig rig (48000.0, 4, type, 0.0f, 140.0f, 90.0f);
@@ -151,10 +143,12 @@ namespace
             rig.run (l, r);
             if (type == 8 || type == 9)
             {
-                // The flangers hold the dry sound back 68.5 samples at 48 kHz, to the middle of their sweep.
+                // The flangers hold the dry sound back 69 samples at 48 kHz, to the middle of their sweep,
+                // and take it down by 2.3 and 1.7 dB, as measured on the Rev2.
+                const float level = type == 8 ? 0.77f : 0.82f;
                 float worst = 0.0f;
                 for (size_t i = 24000; i < l.size(); ++i)
-                    worst = juce::jmax (worst, std::abs (l[i] - dryAt (dryL, (double) i - 68.5)), std::abs (r[i] - dryAt (dryR, (double) i - 68.5)));
+                    worst = juce::jmax (worst, std::abs (l[i] - level * dryL[i - 69]), std::abs (r[i] - level * dryR[i - 69]));
                 check (worst < 1.0e-3f, juce::String ("mix 0 is the dry sound, 1.43 ms late: ") + names[type], juce::String (toDb (worst), 0) + " dB off");
                 continue;
             }
@@ -436,11 +430,11 @@ namespace
             rig.run (l, r);
             return toDb (tone (l, l.size() / 2, l.size(), hz, up) / 0.5);
         };
-        // Two poles: at the corner frequency the level is the Q.
-        const double atCorner = gainAt (cutoff, 0.0f), expected = toDb (Rev2Effects::highPassQ (0.0f));
+        // Two poles: at the corner frequency the level is the Q. The whole effect is 1 dB down, as measured.
+        const double down = toDb (0.89), atCorner = gainAt (cutoff, 0.0f), expected = toDb (Rev2Effects::highPassQ (0.0f)) + down;
         check (std::abs (atCorner - expected) < 0.3, "HP Filter level at its corner", juce::String (atCorner, 2) + " dB at " + juce::String (cutoff, 0) + " Hz, expected " + juce::String (expected, 2));
         check (std::abs ((gainAt (cutoff / 8.0, 0.0f) - gainAt (cutoff / 4.0, 0.0f)) + 12.0) < 0.5, "HP Filter falls 12 dB per octave below it");
-        check (std::abs (gainAt (cutoff * 8.0, 0.0f)) < 0.2, "HP Filter is flat above it");
+        check (std::abs (gainAt (cutoff * 8.0, 0.0f) - down) < 0.2, "HP Filter is flat above it");
         check (gainAt (cutoff, 127.0f) > 10.0, "HP Filter resonance peaks at the cutoff", juce::String (gainAt (cutoff, 127.0f), 1) + " dB");
     }
 
