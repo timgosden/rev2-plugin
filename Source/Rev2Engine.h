@@ -102,6 +102,7 @@ private:
         Stage stage = off;
         float level = 0.0f, time = 0.0f;
         float knobAdd[3] = {};                 // modulation of attack, decay and release, in knob steps
+        float wait = 0.0f;                     // seconds until it starts to move (see startMono)
         void noteOn()  { stage = delay; time = 0.0f; }
         void noteOff() { if (stage != off) stage = release; }
         float advance (const Env&, float dt, bool repeat);

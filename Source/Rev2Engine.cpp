@@ -710,6 +710,14 @@ static float sustainLevel (int knob) { return (float) knob / 128.0f; }
 
 float Rev2Engine::EnvState::advance (const Env& e, float dt, bool repeat)
 {
+    if (wait > 0.0f)
+    {
+        const float held = juce::jmin (wait, dt);
+        wait -= held;
+        dt -= held;
+        if (dt <= 0.0f)
+            return level;
+    }
     auto glide = [&] (float target, float tau) { level += (target - level) * (1.0f - std::exp (-dt / tau)); };
     switch (stage)
     {
@@ -1140,6 +1148,12 @@ void Rev2Engine::startMono (int layer, int note, float velocity)
         // 127, 300-patch play-through); two and more take their usual places.
         if (n == 1)
             v.pan = 0.0f;
+        // The Rev2 works its eight voices out one after another, about 2,300 times a second, so the envelopes of
+        // stacked voices start a hair apart, 54 microseconds from each to the next. It shows where an envelope
+        // sweeps the pitch: the voices reach the end of the sweep in different phases, the same ones on every
+        // take of a note (Kick 1 Time and Kick 2 U, 300-patch play-through, which gain 8 and 6 points: started
+        // exactly together the voices add up to an edge 10 dB too bright over 2 kHz).
+        v.fenv.wait = v.aenv.wait = v.env3.wait = (float) i / (8.0f * 2300.0f);
     }
     lastPitch[layer] = (float) note;
 }
