@@ -218,7 +218,9 @@ namespace
     // Tuning, in semitones over what the knob says (84 = middle C). Set so that the ringing filter
     // lands on the Rev2's pitch, measured every 6 steps of the knob from 24 to 150: it runs 2%
     // sharp of the scale all the way up, and bends up further near the top. The ring itself sits
-    // about a semitone under the stages' own corner.
+    // about a semitone under the stages' own corner. (Noise through the 2-pole filter asks for a peak a
+    // semitone higher at resonance 32, 64 and 127, but not at 96, and saws through it at 90, which match to
+    // 0.1 dB as it stands, go 0.4 dB out: not built.)
     inline float cutoffTuning (float semis, float k, bool fourPole)
     {
         static const float full = resoGain (127.0f, true);
@@ -2197,7 +2199,7 @@ void Rev2Engine::updateVoice (Voice& v)
         semis += cutoffTuning (semis, v.k, l.fourPole);
         const float hz = juce::jlimit (4.0f, (float) osr * 0.45f, semitonesToHz (semis - 24.0f));
         v.gTarget = std::tan (juce::MathConstants<float>::pi * hz / (float) osr);
-        v.leak = l.fourPole ? 0.007f : 0.03f;
+        v.leak = l.fourPole ? 0.0082f : 0.02f;
         v.audioMod = juce::jlimit (0.0f, 1.0f, (float) l.audioMod / 127.0f + sum.audioMod);
         // Osc 1 moves the cutoff in proportion (the filter opens on its low half), and so
         // does the knob: 1.54 at full, the same in both modes, levelling off in renderVoice. Fitted
@@ -2447,20 +2449,37 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
             x = in + v.k * resoLimit * (resoClip ((share - y) / resoLimit + resoOffset) - resoClipRest);
         }
         const int stages = fourPole ? 4 : 2;
-        float stage1 = 0.0f;
+        float tap[5] = { x };
         for (int st = 0; st < stages; ++st)
         {
             const float vv = stageClip ((x - v.s[st]) * stageDrive) * (G / stageDrive);
             x = vv + v.s[st];
             v.s[st] = x + vv;
-            if (st == 0) stage1 = x;
+            tap[st + 1] = x;
         }
+        // Worked out in steps, each stage goes silent at half the oversampled rate, where the chip's own
+        // has only fallen to the cutoff over that frequency, so slopes came out 0.3 dB a stage too deep at 10 kHz
+        // and 0.9 at 16 kHz. The output is read as if each stage let that much of its input past (eps),
+        // which puts it right at any cutoff. In 2-pole mode the same amount is taken away instead: the size
+        // is the same, and the part that lands on the leak below adds to it rather than eating it.
+        // It fades out with the cutoff above 12 kHz: with the filter open the plain stages are bright enough.
+        // The resonance loop keeps the plain stages, whose tuning is measured. Noise through the 4-pole
+        // filter was 1 to 3 dB short over 10 kHz and is now within 0.5.
+        const float angle = g < 1.0f ? g / (1.0f + 0.28f * g * g) : 1.5707963f - g / (g * g + 0.28f);     // arc tangent
+        const float ratio = 0.63661977f * angle;
+        const float eps = (fourPole ? 1.0f : -1.0f) * juce::jlimit (0.0f, 1.0f, 1.5f - 2.0f * ratio) * ratio / std::sqrt (1.0f + ratio * ratio), keep = 1.0f - eps;
+        const float stage1 = keep * tap[1] + eps * tap[0];
+        x = fourPole ? keep * keep * (keep * keep * tap[4] + 4.0f * keep * eps * tap[3] + 6.0f * eps * eps * tap[2]) + eps * eps * eps * (4.0f * keep * tap[1] + eps * tap[0])
+                     : keep * keep * tap[2] + eps * (2.0f * keep * tap[1] + eps * tap[0]);
         // The Rev2's filter never shuts completely: a little of its first stage reaches the output,
         // upside down. Past about 35 dB down the slope therefore eases from 24 (or 12) dB an octave
         // to 6, and the patch's noise and the oscillators' top end ride on every note, through the
         // amp envelope. Measured from CALIBRATE's noise-through-the-filter test at every cutoff
-        // (December 2026): 0.7% in 4-pole mode, 3% in 2-pole. With no leak the 4-pole response
-        // was 17 dB out on average over cutoffs 30 to 120, with it 2 dB; 2-pole 2.1 dB to 0.8 dB.
+        // (December 2026): 0.8% in 4-pole mode, 2% in 2-pole. With no leak the 4-pole response
+        // was 17 dB out on average over cutoffs 30 to 120; the other way up it has a notch the Rev2 does not.
+        // It was 3% in 2-pole mode until v0.6.42, 2 to 3 dB too loud from 35 dB down at cutoffs under 80;
+        // the right way up fits the noise as well, but costs 17 of the factory patches 1 to 3 points. Both
+        // modes now stay within 1 dB down to 45 dB under the top at cutoffs 42 to 126.
         x -= v.leak * stage1;
         // Both oscillators' ramps also reach the amplifier directly, round the mixer and the
         // filter: faint (65 dB under a full-level saw), but with the filter nearly shut it is all
