@@ -64,7 +64,7 @@ private:
         int slop, mix, noise, sub;
         int cutoff, reso, keyAmt, audioMod; bool fourPole;
         Env fenv, aenv, env3; int env3Dest; bool env3Repeat;
-        int spread, volume, vcaLevel; bool panFixed;
+        int spread, volume, vcaLevel;
         bool unison; int unisonDetune, unisonVoices, keyMode;
         int chordNotes, chord[4];              // Unison Mode "Chord": semitones above the key, one voice each
         int bendRange, bpm;
@@ -118,6 +118,7 @@ private:
         int layer = 0, note = 60, index = 0, chordOffset = 0;
         float oscNote[2] = { 60.0f, 60.0f };   // the note each oscillator plays (see holdNote)
         float velocity = 1.0f, detuneCents = 0.0f, pan = 0.0f;   // pan: dB, right over left, at full Pan Spread
+        int slotInLayer = 0;                   // 0 to 3 in a stack or split, 0 to 7 in Normal
         float seq[4] = {};                     // gated sequencer values this voice took at its key press (Key Step)
         juce::uint32 age = 0;
         juce::Random draw;                     // its own chance: phases, slop, noise. Kept apart per voice and note, so one voice ending early never changes another

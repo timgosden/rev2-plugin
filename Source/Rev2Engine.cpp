@@ -575,7 +575,7 @@ void Rev2Engine::decodeLayer (Layer& l, const juce::uint8* data, int base) const
     l.aenv = { get (aenvamt), get (aenvvel), get (aenvdelay), get (aenvattack), get (aenvdecay), get (aenvsustain), get (aenvrelease) };
     l.env3 = { get (env3amt) - 127, get (env3vel), get (env3delay), get (env3attack), get (env3decay), get (env3sustain), get (env3release) };
     l.env3Dest = get (env3dest);  l.env3Repeat = get (env3repeat) != 0;
-    l.spread = get (spreadId);    l.volume = get (volumeId);  l.vcaLevel = get (vcalevel);  l.panFixed = get (panmode) != 0;
+    l.spread = get (spreadId);    l.volume = get (volumeId);  l.vcaLevel = get (vcalevel);
     l.unison = get (unisonId) != 0;  l.unisonDetune = get (unisondetune);
     l.unisonVoices = get (unisonmode) >= 16 ? 1 : get (unisonmode) + 1;
     l.keyMode = juce::jlimit (0, 5, get (keymodeId));
@@ -866,8 +866,11 @@ void Rev2Engine::seedRandom (juce::int64 seed, bool scatterLfos)
         for (int i = 0; i < 4; ++i)
         {
             const float where = random.nextFloat();
-            for (auto& v : voices)
-                v.lfoPhase[i] = where;
+            for (auto& v : voices)                         // all voices alike: how far they stand apart comes from the
+            {                                              // keys that restarted them earlier, on the Rev2 as here
+                v.lfoPhase[i] += where;
+                v.lfoPhase[i] -= std::floor (v.lfoPhase[i]);
+            }
         }
     if (scatterLfos)                                       // the oscillators too: a change to one patch's
         for (auto& v : voices)                             // pitch must not move the beating of all that follow
@@ -930,6 +933,7 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
         // 2 left 8, 3 right 16, 4 left 16, and 5 to 8 taken to repeat them (the
         // recordings never reach those voices, see findVoice).
         const int inLayer = slot - (layerMode == 0 ? 0 : layer * (polyphony / 2));
+        v.slotInLayer = inLayer;
         v.pan = (inLayer % 2 == 0 ? 1.0f : -1.0f) * ((inLayer / 2) % 2 == 0 ? 8.0f : 16.0f);
         // Measured (round 2): layer B's first voice sits to the left where layer A's sits right.
         if (layerMode != 0 && layer == 1)
@@ -1132,6 +1136,10 @@ void Rev2Engine::startMono (int layer, int note, float velocity)
         v.chordOffset = l.chordNotes > 0 ? l.chord[i] : 0;
         startVoice (v, layer, juce::jlimit (0, 127, note + v.chordOffset), velocity,
                     l.chordNotes > 0 ? 0.0f : side * (float) pair * (float) l.unisonDetune, i);
+        // Unison on one voice stays in the middle whatever the Pan Spread (Arpbass and Robert Rock at 125 and
+        // 127, 300-patch play-through); two and more take their usual places.
+        if (n == 1)
+            v.pan = 0.0f;
     }
     lastPitch[layer] = (float) note;
 }
@@ -1726,7 +1734,7 @@ void Rev2Engine::updateVoice (Voice& v)
     // Mod matrix
     struct Sum
     {
-        float osc[2] = {}, mix = 0, noise = 0, sub = 0, pw[2] = {}, cutoff = 0, reso = 0, audioMod = 0, vca = 0, pan = 0, lfoPan = 0;
+        float osc[2] = {}, mix = 0, noise = 0, sub = 0, pw[2] = {}, cutoff = 0, reso = 0, audioMod = 0, vca = 0, pan = 0;
         float slotAmt[8] = {};                 // Mod 1 to 8 Amt
         float slop = 0, lfoFreq[4] = {}, lfoAmt[4] = {}, fenvAmt = 0, aenvAmt = 0, env3Amt = 0;
         float envTime[3][3] = {};              // [filter, amp, env 3][attack, decay, release]
@@ -1749,12 +1757,12 @@ void Rev2Engine::updateVoice (Voice& v)
     // against half, double and (for the first two) four times it (Envelope 3: 13 patches, 2.3
     // points up on half the depth, 7 better and none worse).
     constexpr float shapeRange = 1.05f;
-    // Pan depth, in dB between right and left. Measured on the 300-patch play-through (56 patches): a
-    // triangle LFO, which runs from -0.5 to 0.5 here, moves the sound 1.2 to 1.35 dB either way for every step
-    // of its amount (4 swings Piano and Skip Feet 4 dB, 18 swings 1 Finger Rave 21 dB); a mod slot
-    // turns it 2.7 dB a step (PolyTine: Note Number at -15 and DC at 8 put notes 48, 55 and 60 at 6, 5
-    // and 3 dB; DC at -9 throws the voices of Delay lay lay lay hard to the sides).
-    constexpr float slotPan = 2.7f * 127.0f, lfoPan = 2.7f * 127.0f;
+    // Pan depth: a source at full scale turns a voice 2.7 dB (right against left) for every step of the
+    // amount, from a slot or from an LFO's own destination alike. Measured on the 300-patch play-through:
+    // PolyTine (Note Number at -15 with DC at 8) puts notes 48, 55 and 60 at 6, 5 and 3 dB; a triangle
+    // LFO, which runs from -0.5 to 0.5 here, moves the sound 1.2 to 1.35 dB either way a step (4 swings
+    // Piano and Skip Feet 4 dB, 18 swings 1 Finger Rave 21 dB).
+    constexpr float panRange = 2.7f * 127.0f;
     auto apply = [&sum, &pitchRange] (int dest, float x)
     {
         switch (dest)
@@ -1772,7 +1780,7 @@ void Rev2Engine::updateVoice (Voice& v)
             case 11: sum.reso += x; break;
             case 12: sum.audioMod += x; break;
             case 13: sum.vca += x; break;
-            case 14: sum.pan += x * slotPan; break;
+            case 14: sum.pan += x * panRange; break;
             case 15: case 16: case 17: case 18: sum.lfoFreq[dest - 15] += x; break;
             case 19: for (auto& f : sum.lfoFreq) f += x; break;
             case 20: case 21: case 22: case 23: sum.lfoAmt[dest - 20] += x; break;
@@ -1909,8 +1917,7 @@ void Rev2Engine::updateVoice (Voice& v)
         {
             pitchRange = 127.0f / 8.0f;
             const float x = v.lfoValue[i] * juce::jlimit (0.0f, 1.0f, (float) l.lfo[i].amount / 127.0f + v.lfoAmtAdd[i]);
-            if (l.lfo[i].dest == 14) sum.lfoPan += x * lfoPan;
-            else                     apply (l.lfo[i].dest, x);
+            apply (l.lfo[i].dest, x);
             pitchRange = 63.5f;
         }
     {
@@ -2219,15 +2226,16 @@ void Rev2Engine::updateVoice (Voice& v)
         }
         v.gainTarget = v.hush ? 0.0f : level * v.volumeGain;
 
-        // Pan Mod Mode. The guide says that Alternate sends pan modulation to the spread and Fixed pans the
-        // whole program. Measured, both move each voice on its own side: an LFO further out (Nova Pad, whose
-        // LFOs restart with the key, matches note for note), a mod slot the other way round, so that a
-        // negative one goes outwards (GroovyGate and Agitater Fader in Alternate; PolyTine, Delay lay lay lay
-        // and Hanna-Barbashop in Fixed). What Fixed changes is layer B: its first voice then turns the same
-        // way as layer A's, so a stack with DC at -127 on one layer and 127 on the other has them on
-        // opposite sides (BalineseOrgan loses 12 points when both land on one).
-        const float side = (v.pan > 0.0f) != (l.panFixed && layerMode != 0 && v.layer == 1) ? 1.0f : -1.0f;
-        const float panDb = v.pan * (float) l.spread / 127.0f + side * (sum.lfoPan - sum.pan);
+        // Pan modulation turns voices 1 and 3 of a layer one way and 2 and 4 the other, whatever Pan Mod Mode
+        // says and in both layers alike (layer B's own places in the spread are the other way round, its
+        // modulation is not). Measured on the 300-patch play-through, note by note: up is to the left for
+        // voice 1. DC at a negative amount so throws the voices outwards (GroovyGate and Agitater Fader in
+        // Alternate, PolyTine, Delay lay lay lay and Hanna-Barbashop in Fixed), an LFO that restarts with the
+        // key starts them outwards (Padded Cell, Nova Pad on both layers), and a stack with DC at -127 on one
+        // layer and 127 on the other has the two on opposite sides (Agitater Fader, BalineseOrgan). The guide
+        // has Fixed pan every voice the same way; no patch in the recording does.
+        const float turn = v.slotInLayer % 2 == 0 ? -1.0f : 1.0f;
+        const float panDb = v.pan * (float) l.spread / 127.0f + turn * sum.pan;
         const float pan = std::tanh (panDb * 0.05756f);   // ln 10 / 40
         // The chip's pan is a pair of transistors that share one current: the difference between the sides
         // follows the control voltage in dB, and what one side gains the other loses. Measured
