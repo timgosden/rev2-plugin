@@ -1697,7 +1697,7 @@ void Rev2Engine::updateVoice (Voice& v)
     {
         float osc[2] = {}, mix = 0, noise = 0, sub = 0, pw[2] = {}, cutoff = 0, reso = 0, audioMod = 0, vca = 0, pan = 0, lfoPan = 0;
         float slotAmt[8] = {};                 // Mod 1 to 8 Amt
-        float lfoFreq[4] = {}, lfoAmt[4] = {}, fenvAmt = 0, aenvAmt = 0, env3Amt = 0;
+        float slop = 0, lfoFreq[4] = {}, lfoAmt[4] = {}, fenvAmt = 0, aenvAmt = 0, env3Amt = 0;
         float envTime[3][3] = {};              // [filter, amp, env 3][attack, decay, release]
         float fx[3] = {};                      // FX mix, param 1, param 2
     } sum;
@@ -1764,6 +1764,7 @@ void Rev2Engine::updateVoice (Voice& v)
             // factory patches that do this, three takes each: none, a half and a full range give
             // 80.3, 80.4 and 79.9%, and Vibranova, Discovery Pad and Percutron X gain 2 to 3 points at a half.
             case 41: case 42: case 43: case 44: case 45: case 46: case 47: case 48: sum.slotAmt[dest - 41] += 0.5f * x; break;
+            case 49: sum.slop += x; break;
             case 50: case 51: case 52: sum.fx[dest - 50] += x; break;
             default: break;
         }
@@ -1820,7 +1821,7 @@ void Rev2Engine::updateVoice (Voice& v)
             // of the cutoff's full reach above the knob on notes 48, 55, 60 and 64, and note / 127
             // is 0.378, 0.433, 0.472 and 0.504. (It was taken to be centred on middle C before.)
             case 19: return (float) v.note / 127.0f;
-            case 20: return v.draw.nextFloat() * 2.0f - 1.0f;
+            case 20: return sharedNoise[0];
             case 21: return 1.0f;
             default: return 0.0f;
         }
@@ -1949,13 +1950,14 @@ void Rev2Engine::updateVoice (Voice& v)
         glideNow[v.layer] = v.pitch - (float) v.chordOffset;
     for (int o = 0; o < 2; ++o)
     {
+        const float slopKnob = juce::jlimit (0.0f, 127.0f, (float) l.slop + sum.slop * 127.0f);
         // Slow wander, smoothed twice so it turns round gently; in units of the spread.
-        const float dw = dt * knobTable (slopSpeed, (float) l.slop);
+        const float dw = dt * knobTable (slopSpeed, slopKnob);
         if (v.draw.nextFloat() < dw / 20.0f)
             v.driftTarget[o] = (v.draw.nextFloat() * 2.0f - 1.0f) * 2.2f;
         v.driftMid[o] += (v.driftTarget[o] - v.driftMid[o]) * dw / 3.5f;
         v.drift[o] += (v.driftMid[o] - v.drift[o]) * dw / 3.5f;
-        const float driftCents = v.drift[o] * knobTable (slopCents, (float) l.slop);
+        const float driftCents = v.drift[o] * knobTable (slopCents, slopKnob);
 
         // With Key Follow off an oscillator plays as if the lowest C (MIDI 12) were held: measured off
         // Kick 1 Time in the bank run, whose hard-synced oscillator 1 gives the pitch away by its level.
@@ -2229,7 +2231,7 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
             v.auDc += auDcCoeff * (heard - v.auDc);
             if ((v.nzCount -= 2300.0f / (float) osr) <= 0.0f)
             {
-                v.nzHeld = v.draw.nextFloat() * 2.0f - 1.0f;
+                v.nzHeld = sharedNoise[(size_t) i];         // the voices' one noise: two pads that use it score 1 to 1.5 more than with a noise each
                 v.auHeld = juce::jlimit (-1.5f, 1.5f, v.auDc - heard);
                 v.nzCount += 1.0f;
                 const float* d = v.fmDepth;
