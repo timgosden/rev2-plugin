@@ -27,6 +27,7 @@ public:
     // The Rev2's own idle noise under the sound: 1 = as measured on Tim's unit, 0 = none.
     void setNoiseFloor (float gain) { noiseFloorGain = juce::jmax (0.0f, gain); }
     int soundingNote (int layer) const;                              // tests: the key a layer's first held voice is on, or -1
+    std::vector<int> heldNotes (int layer) const;                    // tests: the keys a layer's voices are holding, lowest first
     // Tests: the same draws for a patch whatever was played before it, and with scatterLfos the same
     // places in the LFOs' cycles too.
     void seedRandom (juce::int64 seed, bool scatterLfos = false);

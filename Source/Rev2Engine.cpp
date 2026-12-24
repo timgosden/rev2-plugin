@@ -1072,6 +1072,16 @@ int Rev2Engine::soundingNote (int layer) const
     return -1;
 }
 
+std::vector<int> Rev2Engine::heldNotes (int layer) const
+{
+    std::vector<int> notes;
+    for (auto& v : voices)
+        if (v.active && v.held && v.layer == layer)
+            notes.push_back (v.note);
+    std::sort (notes.begin(), notes.end());
+    return notes;
+}
+
 void Rev2Engine::startMono (int layer, int note, float velocity)
 {
     const auto& l = layers[layer];

@@ -335,6 +335,35 @@ int main (int argc, char** argv)
                   << " programDumpBytes " << programDumpBytes << std::endl;
         return same && sevenBit && recognised && programDumpBytes == 2346 ? 0 : 1;
     }
+    if (argc > 1 && juce::String (argv[1]) == "voicetest")
+    {
+        // How the 8 voices are shared out: all 8 to a Normal patch, 4 a layer when stacked or split.
+        int failures = 0;
+        auto check = [&failures] (const char* name, int layerMode, std::vector<int> wantA, std::vector<int> wantB)
+        {
+            juce::MemoryBlock program ((size_t) Rev2Params::dataSize, true);
+            program[231] = (char) layerMode;  program[232] = (char) 60;      // Layers and Split, see Rev2Params
+            Rev2Engine e;
+            e.prepare (48000.0);
+            e.setProgram (static_cast<const juce::uint8*> (program.getData()), (int) program.getSize());
+            juce::AudioBuffer<float> buffer (2, 256);
+            for (int k = 0; k < 10; ++k)      // ten keys, one after the other: 54 to 58 and 64 to 68
+            {
+                juce::MidiBuffer midi;
+                midi.addEvent (juce::MidiMessage::noteOn (1, k < 5 ? 54 + k : 59 + k, (juce::uint8) 100), 0);
+                e.render (buffer, midi, 256);
+            }
+            const auto a = e.heldNotes (0), b = e.heldNotes (1);
+            const bool ok = a == wantA && b == wantB;
+            std::cout << (ok ? "ok   " : "FAIL ") << name << ": layer A holds " << a.size() << ", layer B " << b.size() << std::endl;
+            failures += ok ? 0 : 1;
+        };
+        check ("normal", 0, { 56, 57, 58, 64, 65, 66, 67, 68 }, {});
+        check ("stack", 1, { 65, 66, 67, 68 }, { 65, 66, 67, 68 });
+        check ("split", 2, { 55, 56, 57, 58 }, { 65, 66, 67, 68 });
+        std::cout << (failures == 0 ? "ALL PASS voices" : "FAILED voices") << std::endl;
+        return failures == 0 ? 0 : 1;
+    }
     if (argc > 1 && juce::String (argv[1]) == "seqtest")
     {
         // Arpeggiator and sequencer checks on the engine alone: which notes start, and when.
