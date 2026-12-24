@@ -27,17 +27,19 @@ namespace
     // every attack, decay and release from 48 up falls on one curve of level against envelope, to
     // 0.05 dB: that curve is the VCA's (see vcaGain). (Until v0.6.36 the VCA's bend at the bottom was
     // taken for a 2% undershoot in the amp envelope and shorter times.) Time constants in seconds:
-    constexpr float envTau[] = { 0.00045f, 0.00775f, 0.031f, 0.0586f, 0.1345f, 0.2163f, 0.4215f, 1.427f, 5.355f };
+    constexpr float envTau[] = { 0.00045f, 0.00675f, 0.031f, 0.0586f, 0.1345f, 0.2163f, 0.4215f, 1.427f, 5.355f };
     constexpr float releaseTauScale = 2.0f, attackDone = 0.99f;
     // Envelope times between the measured settings. A curve in equal ratios is not quite it: from 16 to
     // 32 the Rev2 is slower (10.1 ms at 20 where the curve gives 8.2, 20.3 ms at 28 for 18.1, read off the
     // dry notes of CALIBRATE's delay and reverb tests), from 48 to 64 too (111 to 114 ms at 59, off the
     // ringing filter; the curve gives 104), and from 64 to 112 a little faster (all envelopes of the
-    // 300-patch play-through fitted together, chance taken out: 4% at 88, 2 to 3% at 104).
+    // 300-patch play-through fitted together, chance taken out: 4% at 88, 2 to 3% at 104). The time at 16 and
+    // the bend under it come from that recording's quick releases, 14 patches from 8 to 26: with 7.75 ms at 16
+    // those from 12 to 20 fell a tenth too slowly.
     inline float envTime (float v)
     {
         static constexpr float straighter[] = { 0.0f, 0.65f, 0.0f, 0.65f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-        static constexpr float faster[]     = { 0.0f, 0.0f, 0.012f, 0.0f, 0.015f, 0.04f, 0.025f, 0.0f, 0.0f };
+        static constexpr float faster[]     = { -0.07f, 0.0f, 0.012f, 0.0f, 0.015f, 0.04f, 0.025f, 0.0f, 0.0f };
         const float curve = knobTable (envTau, v);
         const int i = juce::jlimit (0, 7, (int) (v / 16.0f));
         const float t = (v - 16.0f * (float) i) / 16.0f;
@@ -2021,33 +2023,39 @@ void Rev2Engine::updateVoice (Voice& v)
     const bool seqRuns = players[v.layer].mode == Player::gatedSeq;
     const float* seqValues = l.seqMode == 4 ? v.seq : v.ownTracks ? v.tracks.value : players[v.layer].tracks.value;
     const bool cold = v.offsetCold;
+    // What counts from 0 to 127 as a source counts in 128ths, so it never quite reaches full. Velocity 100
+    // at an amount of 157 puts VeloPluckster's osc 1 at 61.24 semitones, not 61.73; with velocity to pitch
+    // NaturalLeader and Psyncopath fit best at 128 too, and so do Gamelan Ensemble's Note Number and 16 of
+    // the 31 patches whose sequencer moves anything but the pitch (4 the other way; all from the 300-patch
+    // play-through). Mod Wheel and Pressure are at 0 in that recording and are taken to be alike.
+    constexpr float per128 = 127.0f / 128.0f;
     const auto idleSource = [&] (int s, float now)
     {
         return ! cold ? now
-             : s >= 1 && s <= 4 ? (seqRuns ? v.lastSeq[s - 1] / 125.0f : 0.0f)
-             : s == 18 ? v.lastVelocity
-             : s == 19 ? (float) v.idleNote / 127.0f : now;
+             : s >= 1 && s <= 4 ? (seqRuns ? v.lastSeq[s - 1] / 128.0f : 0.0f)
+             : s == 18 ? v.lastVelocity * per128
+             : s == 19 ? (float) v.idleNote / 128.0f : now;
     };
 
     auto source = [&] (int s) -> float
     {
         switch (s)
         {
-            case 1: case 2: case 3: case 4: return seqRuns ? seqValues[s - 1] / 125.0f : 0.0f;
+            case 1: case 2: case 3: case 4: return seqRuns ? seqValues[s - 1] / 128.0f : 0.0f;
             case 5: case 6: case 7: case 8: return v.lfoValue[s - 5];
             case 9:  return fenv;
             case 10: return aenv;
             case 11: return env3;
             case 12: return bend;
-            case 13: return modWheel;
-            case 14: return pressure;
-            case 18: return v.velocity;
+            case 13: return modWheel * per128;
+            case 14: return pressure * per128;
+            case 18: return v.velocity * per128;
             // Note Number runs from 0 at the bottom of the MIDI range to 1 at the top. Measured
             // on the 300-patch play-through: a factory patch that sends it to the cutoff of a
             // ringing filter (Gamelan Ensemble, amount 64) rings at 0.373, 0.424, 0.470 and 0.510
-            // of the cutoff's full reach above the knob on notes 48, 55, 60 and 64, and note / 127
-            // is 0.378, 0.433, 0.472 and 0.504. (It was taken to be centred on middle C before.)
-            case 19: return (float) v.note / 127.0f;
+            // of the cutoff's full reach above the knob on notes 48, 55, 60 and 64, and note / 128
+            // is 0.375, 0.430, 0.469 and 0.500. (It was taken to be centred on middle C before.)
+            case 19: return (float) v.note / 128.0f;
             case 20: return sharedNoise[0];
             case 21: return 1.0f;
             default: return 0.0f;
@@ -2112,7 +2120,7 @@ void Rev2Engine::updateVoice (Voice& v)
     {
         // Velocity adds to the envelope amount (it does not scale it): 56 of the 62 factory
         // programs with a low amp envelope amount rely on velocity to be heard at all.
-        const float velAdd = (float) l.env3.velocity / 127.0f * v.velocity;
+        const float velAdd = (float) l.env3.velocity / 128.0f * v.velocity * per128;
         if (l.env3Dest != 0)
             applyEnvelope (l.env3Dest, env3 * juce::jlimit (-1.0f, 1.0f, (float) l.env3.amount / 127.0f + sum.env3Amt + velAdd));
     }
@@ -2125,12 +2133,12 @@ void Rev2Engine::updateVoice (Voice& v)
             const float value = seqValues[t];
             if (dest >= 1 && dest <= 3)
             {
-                const float moved = value - idleSource (t + 1, value / 125.0f) * 125.0f;
+                const float moved = value - idleSource (t + 1, value / 128.0f) * 128.0f;
                 if (dest != 2) { sum.osc[0] += value * 0.5f;  envOsc[0] += moved * 0.5f; }
                 if (dest != 1) { sum.osc[1] += value * 0.5f;  envOsc[1] += moved * 0.5f; }
             }
             else if (dest != 0)
-                applyJump (dest, value / 125.0f, idleSource (t + 1, value / 125.0f));            // checked on the 300-patch play-through: half or double this depth scores 4 points worse on the 31 patches that use it
+                applyJump (dest, value / 128.0f, idleSource (t + 1, value / 128.0f));            // checked on the 300-patch play-through: half or double this depth scores 4 points worse on the 31 patches that use it
         }
 
     for (int a = 0; a < 3; ++a)
@@ -2262,6 +2270,14 @@ void Rev2Engine::updateVoice (Voice& v)
             const float f = juce::jmin (1.0f, (pos - (float) i) * (i == 7 ? 16.0f / 15.0f : 1.0f));   // the last step is 112 to 127
             ga = gainA[i] + (gainA[i + 1] - gainA[i]) * f;
             gb = gainB[i] + (gainB[i + 1] - gainB[i]) * f;
+            if (i > 0) return;
+            // Between 0 and 16 oscillator 2 does not come up in a straight line: it stays down until about
+            // 8, where its slope from 16 up points to, and then rises (Dark Organ, mix at 10: its pulse
+            // is 7 dB below what a straight line gives, on every note).
+            static const float knee[] = { 0.0054f, 0.0054f, 0.0054f, 0.0054f, 0.006f, 0.018f, 0.040f, 0.0614f, 0.0828f };   // every 2 on the knob
+            const float at = juce::jmin (7.999f, pos * 8.0f);
+            const int j = (int) at;
+            gb = knee[j] + (knee[j + 1] - knee[j]) * (at - (float) j);
         };
         gains (mix, v.mixA, v.mixB);
         gains (juce::jlimit (0.0f, 1.0f, mix - envMix), restA, restB);
@@ -2352,13 +2368,12 @@ void Rev2Engine::updateVoice (Voice& v)
         // Amount 0): velocity 50 lifts the cutoff 2.2 to 2.7 semitones and 110 lifts it 3.3,
         // where the square law used until v0.6.17 gave 0.3 to 1.0 and 1.9 to 2.7. (The first
         // CALIBRATE reading that suggested a square law was beyond what that test could measure.)
-        // Its reach is 0.985 of the knob's: with the filter ringing (plain patch, 22 Dec round 6)
-        // that keeps within 0.4 semitones of the Rev2 at 13 velocities, Env Velocity 36 and 127.
-        const float velCurve = v.velocity * 0.985f;
+        // The knob and the velocity both count in 128ths: with the filter ringing (plain patch, 22 Dec
+        // round 6) that keeps within 0.4 semitones of the Rev2 at 13 velocities, Env Velocity 36 and 127.
         // Amount and velocity add up past full: of the 12 factory patches that go there, Bass, Simple Brass,
         // SynBass and Make Noise Perc gain 6 to 10 points without a stop at 1 (Surgical loses 3).
         const float envAmt = juce::jlimit (-2.0f, 2.0f, (float) l.fenv.amount / 127.0f + sum.fenvAmt
-                                                         + (float) l.fenv.velocity / 127.0f * velCurve);
+                                                         + (float) l.fenv.velocity / 128.0f * v.velocity * per128);
         // Measured on Tim's Rev2 from the self-oscillating filter (CALIBRATE, December 2026):
         // cutoff moves in semitones and 84 is middle C (262 Hz); a key amount of 64 tracks the
         // keyboard 1:1, counted from MIDI note 0; the envelope at full amount moves it 159.7
@@ -2398,7 +2413,7 @@ void Rev2Engine::updateVoice (Voice& v)
     // Amp and pan
     {
         const float envAmt = juce::jlimit (0.0f, 1.0f, (float) l.aenv.amount / 127.0f + sum.aenvAmt
-                                                        + (float) l.aenv.velocity / 127.0f * v.velocity);
+                                                        + (float) l.aenv.velocity / 128.0f * v.velocity * per128);
         // The VCA's control is a sum: the envelope, VCA Level and any modulation, with the
         // envelope at full amount, or VCA Level at full, opening it all the way (1), and nothing
         // opening it further. vcaGain turns that sum into the gain.
@@ -2601,7 +2616,7 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
             // triangle: on the 14 play-through patches with Audio Mod and a pulse, the triangle
             // scores 7 points over the pulse as the source and 2 over the saw (Trem Pad 29 to 68,
             // Housings 53 to 71). With the saw and Saw + Tri it is the wave without its pulse (11
-            // patches, 0.7 better, Knock Knock 4). Osc 1 off: nothing (one patch). First measured on Sitcom Piano's pad layer (rounds 3
+            // patches, 0.7 better, Knock Knock 4). First measured on Sitcom Piano's pad layer (rounds 3
             // and 4, 22 Dec), whose osc 1 is a triangle at Shape Mod 99: with the whole wave as
             // the source, held notes came out 14 to 23 dB too strong from harmonic 16 up at
             // amounts of 70 and 127; with the triangle alone they sit within 3 to 5 dB at every
@@ -2622,7 +2637,10 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
             // The push levels off towards 1.4 times the knob's own cutoff either way (a tanh): with it in a
             // straight line, Audio Mod at 127 opened the filter 2 dB too far on a saw and up to 6 on a
             // triangle (rounds 2 and 3), and Housings, Bronto Bass and Trem Pad lost 1 to 4 points.
-            const float push = -(src + v.audioModLean) * v.audioModDepth * (1.0f / 1.4f), push2 = push * push;
+            // Osc 1 off: the shaper rests at the bottom of its swing and so holds the filter open, by 8
+            // semitones with Audio Mod at 52 (Tangerillo Arp) and 11 at 127 (Robert Rock, 300-patch play-through).
+            const float source = l.oscShape[0] == 0 ? -0.9f : src + v.audioModLean;
+            const float push = -source * v.audioModDepth * (1.0f / 1.4f), push2 = push * push;
             g = juce::jlimit (0.00001f, 3.0f, g * juce::jmax (0.02f, 1.0f + 1.4f * juce::jlimit (-1.0f, 1.0f, push * (27.0f + push2) / (27.0f + 9.0f * push2))));
         }
         const float a = 1.0f / (1.0f + g), G = g * a;
