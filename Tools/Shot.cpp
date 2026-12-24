@@ -481,6 +481,44 @@ int main (int argc, char** argv)
         std::cout << (carries ? "ok   " : "FAIL ") << "filter still open after a patch change: " << juce::String (running - over, 1)
                   << " dB more at a note's start while the amp envelope runs than when it is over" << std::endl;
         failures += carries ? 0 : 1;
+        // Key Step: every key moves every voice on one step, from its own place, and a new patch leaves them there.
+        {
+            juce::MemoryBlock d ((size_t) Rev2Params::dataSize, true);
+            d[139] = 0;  d[138] = 4;  d[1024 + 139] = 1;                 // layer A gated in Key Step, B Poly
+            d[111] = 1;                                                  // track 1 to osc 1
+            for (int step = 0; step < 16; ++step)
+                d[(size_t) (140 + step)] = (char) (2 * step);
+            Rev2Engine e;
+            e.prepare (48000.0);
+            juce::AudioBuffer<float> buffer (2, 256);
+            const auto load = [&] (char name)
+            {
+                for (int i = 0; i < Rev2Params::nameLength; ++i)
+                    d[(size_t) (Rev2Params::nameOffset + i)] = name;
+                e.setProgram (static_cast<const juce::uint8*> (d.getData()), (int) d.getSize());
+            };
+            load ('a');
+            int from[8];
+            bool apart = false;
+            for (int slot = 0; slot < 8; ++slot)
+            {
+                from[slot] = e.stepPlace (slot, 0);
+                apart = apart || from[slot] != from[0];
+            }
+            for (int k = 0; k < 5; ++k)
+            {
+                if (k == 3)
+                    load ('b');
+                juce::MidiBuffer midi;
+                midi.addEvent (juce::MidiMessage::noteOn (1, 60 + k, (juce::uint8) 100), 0);
+                e.render (buffer, midi, 256);
+            }
+            bool ok = apart;
+            for (int slot = 0; slot < 8; ++slot)
+                ok = ok && e.stepPlace (slot, 0) == ((from[slot] + 5) & 15);
+            std::cout << (ok ? "ok   " : "FAIL ") << "Key Step: eight voices with places of their own, five keys on across a patch change" << std::endl;
+            failures += ok ? 0 : 1;
+        }
         std::cout << (failures == 0 ? "ALL PASS voices" : "FAILED voices") << std::endl;
         return failures == 0 ? 0 : 1;
     }

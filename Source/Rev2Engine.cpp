@@ -567,6 +567,15 @@ void Rev2Engine::prepare (double sampleRate)
     reset();
 }
 
+// Mixes a seed and a count into a seed that shares nothing with its neighbours (splitmix64).
+static juce::int64 mixSeed (juce::int64 seed, juce::int64 count)
+{
+    auto x = (juce::uint64) seed + 0x9e3779b97f4a7c15ULL * (juce::uint64) (count + 1);
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+    return (juce::int64) (x ^ (x >> 31));
+}
+
 void Rev2Engine::reset()
 {
     for (auto& v : voices)
@@ -587,6 +596,11 @@ void Rev2Engine::reset()
     tickPos = 0;
     // Same notes in, same audio out: bounces match real time and tests can null.
     seedRandom (0x5265763211LL);
+    // Where the voices stand in a Key Step sequence is left from everything they have played. In the 300-patch
+    // play-through they are a few steps apart, so they start out like that.
+    for (int i = 0; i < maxVoices; ++i)
+        for (auto& step : voices[i].tracks.step)
+            step = (int) (mixSeed (drawSeed, -40 - i) & 3);
     for (int bus = 0; bus < 2; ++bus)
     {
         if (oversampler[bus] != nullptr)
@@ -722,6 +736,8 @@ void Rev2Engine::setProgram (const juce::uint8* data, int size)
         for (auto& v : voices)
             if (! v.active)
             {
+                for (int t = 0; t < 4; ++t)
+                    v.tracks.value[t] = v.tracks.target[t] = 0.0f;
                 runSilentEnvelopes (v);
                 if (v.ampRan > 0.9999f)
                     v.fenv.level = v.env3.level = 0.0f;
@@ -932,15 +948,6 @@ void Rev2Engine::startDrones()
     }
 }
 
-// Mixes a seed and a count into a seed that shares nothing with its neighbours (splitmix64).
-static juce::int64 mixSeed (juce::int64 seed, juce::int64 count)
-{
-    auto x = (juce::uint64) seed + 0x9e3779b97f4a7c15ULL * (juce::uint64) (count + 1);
-    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
-    return (juce::int64) (x ^ (x >> 31));
-}
-
 void Rev2Engine::seedRandom (juce::int64 seed, bool scatterLfos)
 {
     random.setSeed (mixSeed (seed, -21));   // seeds close together would start with nearly the same numbers
@@ -966,6 +973,10 @@ void Rev2Engine::seedRandom (juce::int64 seed, bool scatterLfos)
                 v.phase[o] = random.nextFloat();
                 v.drift[o] = v.driftMid[o] = v.driftTarget[o] = random.nextFloat() * 2.0f - 1.0f;
             }
+    if (scatterLfos)
+        for (int i = 0; i < maxVoices; ++i)                // and each voice's place in a Key Step sequence
+            for (auto& step : voices[i].tracks.step)
+                step = (int) (mixSeed (seed, -40 - i) & 15);
     if (scatterLfos)
         for (int layer = 0; layer < 2; ++layer)            // the sequencer's clock runs on by itself (see untilPattern)
             players[layer].sinceTick = random.nextFloat() * clockTick (layer);
@@ -1020,8 +1031,7 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
     const auto& l = layers[layer];
     const bool wasActive = v.active;
     v.active = true;  v.held = true;  v.sustained = false;  v.played = true;  v.ownTracks = false;
-    for (int t = 0; t < 4; ++t)
-        v.seq[t] = players[layer].tracks.value[t];
+    std::copy (std::begin (v.tracks.value), std::end (v.tracks.value), std::begin (v.seq));      // see stepVoices
     if (! wasActive)
         v.idleNote = v.note;
     const bool sameNote = wasActive && v.layer == layer && v.note == note;
@@ -1529,6 +1539,21 @@ void Rev2Engine::stepTracks (int layer, Tracks& tracks) const
     slideTracks (layer, tracks, 0);
 }
 
+// Key Step: every key moves each of the layer's voices on one step, the silent ones too, and a voice keeps the
+// values it had when its own note started. But every voice has its own place in the tracks, and a new patch does
+// not put it back to the first step. Read off the 300-patch play-through: Bonzai Arp resets its oscillators on
+// every note, so the waveform itself shows which octaves its two unison voices are at. One set of places, a step on
+// for each key (four for its chord, though only the first of those keys sounds), gives all seven notes: the
+// voices stand at different steps every time, also in the empty steps behind the end of its pattern, where they
+// can only have come from an earlier patch. Big N Bouncy's four voices play about four different steps too. With one
+// place for all voices GatedCommunity and StruckHarpeggio fit no better than by luck.
+void Rev2Engine::stepVoices (int layer)
+{
+    for (int slot = 0; slot < polyphony; ++slot)
+        if (layerMode == 0 || (slot < polyphony / 2 ? 0 : 1) == layer)
+            stepTracks (layer, voices[slot].tracks);
+}
+
 void Rev2Engine::slideTracks (int layer, Tracks& tracks, int samples) const
 {
     // Tracks 2 and 4 can be sent to Slew instead of a sound parameter: they then set how slowly the
@@ -1738,6 +1763,10 @@ void Rev2Engine::advancePlayers (int samples)
                 stepTracks (layer, p.tracks);
             else
                 fireStep (layer);
+            if (mode == Player::gatedSeq)                // where a voice's own sequence stands when a Key Step patch comes
+                for (auto& v : voices)
+                    if (v.active && ! v.ownTracks && v.layer == layer)
+                        std::copy (std::begin (p.tracks.step), std::end (p.tracks.step), std::begin (v.tracks.step));
             p.tracks.untilStep += length;
             p.untilGateOff = length * 0.5;
         }
@@ -1778,8 +1807,8 @@ void Rev2Engine::keyDown (int note, float velocity)
         const bool gated = p.mode == Player::gatedSeq;
         if (p.mode == Player::direct || (gated && l.seqMode >= 2))
         {
-            if (gated && l.seqMode == 4)                 // key step: every key moves the sequence on one step
-                stepTracks (layer, p.tracks);
+            if (gated && l.seqMode == 4)
+                stepVoices (layer);
             else if (gated && l.seqMode == 2 && first)   // no gate: the first key starts the sequence again
             {
                 leaveTracksToRinging (layer);

@@ -427,6 +427,32 @@ void Rev2Calibrator::buildExtraSteps()
         add ("sequencer", "second-key", withExtra (steps2, { { "seqmode", mode }, { "osc1shape", 3 }, { "bpm", 100 }, { "aenvrelease", 100 } }), 67, 1.2f, 0.1f);
         steps.back().firstNote = 48;
     }
+    // Key Step, the engine's rule read off one play-through (stepVoices): each voice has its own place in the
+    // tracks, every key moves them all on, a patch load does not. A semitone a step on track 1 tells which step
+    // each voice plays; track 2 (on oscillator 2, two octaves up) starts again after five. Twice each: the second
+    // time shows whether the load put the places back. The chord shows whether its four keys count as one.
+    Set keyStep { { "osc1shape", 3 }, { "osc2shape", 3 }, { "osc2freq", 48 }, { "mix", 64 }, { "seqtype", 0 }, { "seqmode", 4 }, { "seq1dest", 1 }, { "seq2dest", 2 }, { "seq2step6", 126 } };
+    for (int step = 0; step < 16; ++step)
+    {
+        keyStep.push_back ({ "seq1step" + juce::String (step + 1), 2 * step });
+        if (step < 5)
+            keyStep.push_back ({ "seq2step" + juce::String (step + 1), 4 * step });
+    }
+    for (int voices : { 0, 2, 4 })                      // 0: poly
+        for (int take = 0; take < 2; ++take)
+        {
+            const auto set = withExtra (keyStep, { { "unison", voices > 0 ? 1 : 0 }, { "unisonmode", juce::jmax (0, voices - 1) } });
+            phrase ("sequencer", "key-step", set, { 48, 48, 48, 48, 48 }, 0.3f, 0.05f);
+            add ("sequencer", "key-step-chord", set, 48, 0.6f, 0.05f, { 55, 60, 64 });
+            steps.back().keep = true;
+            steps.back().gap = 0.03f;
+            for (int i = 0; i < 3; ++i)
+            {
+                add ("sequencer", "key-step", set, 48, 0.3f, 0.05f);
+                steps.back().keep = true;
+                steps.back().gap = 0.03f;
+            }
+        }
     // Only a key restarts a Key Sync LFO under the gated sequencer; and under the arpeggiator?
     for (int arp : { 0, 1 })
         add ("sequencer", arp ? "arp-key-sync" : "seq-key-sync", withExtra ({ { "osc1shape", 3 }, { "bpm", 100 }, { "clockdiv", 6 }, { "seqmode", 0 }, { "seqtype", arp ? 1 : 0 }, { "arp", arp } },

@@ -29,6 +29,7 @@ public:
     void setNoiseFloor (float gain) { noiseFloorGain = juce::jmax (0.0f, gain); }
     int soundingNote (int layer) const;                              // tests: the key a layer's first held voice is on, or -1
     std::vector<int> heldNotes (int layer) const;                    // tests: the keys a layer's voices are holding, lowest first
+    int stepPlace (int slot, int track) const { return voices[slot].tracks.step[track]; }   // tests: see stepVoices
     // Tests: the same draws for a patch whatever was played before it, and with scatterLfos the same
     // places in the LFOs' cycles too.
     void seedRandom (juce::int64 seed, bool scatterLfos = false);
@@ -182,6 +183,7 @@ private:
     void advancePlayers (int samples);
     void fireStep (int layer);
     void stepTracks (int layer, Tracks&) const;
+    void stepVoices (int layer);
     void slideTracks (int layer, Tracks&, int samples) const;
     void leaveTracksToRinging (int layer);
     void releaseSounding (int layer, bool all);
