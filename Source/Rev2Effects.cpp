@@ -491,12 +491,15 @@ void Rev2Effects::flangerBlock (float* l, float* r, int n)
 {
     // Measured: one swept delay a side, 0.08 to 2.8 ms at full depth round a middle of 1.43 ms, on a
     // sine, the right side a sixteenth of a cycle behind the left. The dry sound is held back to
-    // the middle, so at half mix the sweep passes through zero. Flanger 1 feeds 0.69 back, upside
-    // down on the left and right way up on the right; Flanger 2 feeds nothing back.
+    // the middle, so at half mix the sweep passes through zero. Flanger 1 feeds 0.71 back, upside
+    // down on the left and right way up on the right, Flanger 2 the same way but only 0.095. Both
+    // take the whole sound down, dry too: by 2.3 dB and 1.7 dB.
     REV2_FX_BEGIN (flangerHz (target.p1), juce::jlimit (0.0f, 127.0f, target.p2))
     const float paramCoef = coefFor (0.02, sr), step = (float) (sr / 48000.0);
-    const float feedback[2] = { type == 8 ? -0.69f : 0.0f, type == 8 ? 0.69f : 0.0f };
-    constexpr float middle = 68.5f, level = 0.9f;
+    const float back1 = type == 8 ? 0.71f : 0.095f, feedback[2] = { -back1, back1 };
+    const float level = type == 8 ? 0.79f : 0.845f, dryLevel = type == 8 ? 0.77f : 0.82f;
+    constexpr float middle = 68.5f;
+    const float dryBack = std::round (middle * step);          // a whole sample: the Rev2's dry sound keeps its top
     // Switching the flanger in or out slides the dry sound between on time and held back, once there is
     // something in the line to slide to: no click.
     const float lateTarget = type == target.type ? 1.0f : 0.0f;
@@ -516,11 +519,11 @@ void Rev2Effects::flangerBlock (float* l, float* r, int n)
         float* io[2] = { l + i, r + i };
         for (int c = 0; c < 2; ++c)
         {
-            const float back = middle + 0.512f * b * std::sin (2.0f * pi * at[c]), whole = std::floor (back), f = back - whole;
+            const float back = middle + 0.5f * juce::jmax (0.0f, 1.0f - b) + 0.512f * b * std::sin (2.0f * pi * at[c]), whole = std::floor (back), f = back - whole;
             const float x0 = line[c].read (whole * step), moving = x0 + f * (line[c].read ((whole + 1.0f) * step) - x0);
             const float x = inFade * *io[c];
             line[c].push (x + feedback[c] * moving);
-            const float dry = *io[c] + dryLate * (dryLine[c].read (middle * step) - *io[c]);
+            const float dry = *io[c] + dryLate * (dryLevel * dryLine[c].read (dryBack) - *io[c]);
             dryLine[c].push (*io[c]);
             *io[c] = dryG * dry + wetG * moving;
         }
