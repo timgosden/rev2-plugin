@@ -215,14 +215,18 @@ namespace
     // the data sheets of this chip family call a constant output against resonance, and it
     // explains by itself how far the bass drops, 5.5 to 8 dB at every resonance and in both
     // modes, which took five separate rules before. The amplifier's gain climbs straight up the
-    // knob, 0.059 a step, and starts to bend near the top. In 4-pole mode the filter rings by
+    // knob, 0.0595 a step, and starts to bend near the top. In 4-pole mode the filter rings by
     // itself over a gain of 4 (from about 76 on the knob), and as the gain is well past 4 at the
     // top, the clip holds the ring at a steady level even with noise going through it, as the
-    // Rev2 does. In 2-pole mode the gain is 0.87 of that.
+    // Rev2 does. In 2-pole mode the gain is 0.955 of that.
     // Before this the ring depended on a gain only just over 4, and noise made it waver.
     // Results against the recordings, before and after: the filter response test 80.3 to 83.4%,
     // the ring's pitch 40 cents out to 11, the filter nearly closed 86.1 to 91.8%.
-    constexpr float inputShare4 = 0.268f, inputShare2 = 0.28f, resoLimit = 0.222f, resoOffset = 0.075f;
+    // All nine constants fitted again together on 24 December, on the same recordings and only while their
+    // notes last (they stop at 0.53 s): saws through the 2-pole filter at resonance 64 come within 0.10 dB
+    // a harmonic (0.34 before), through the 4-pole at 110 within 1.2 (1.7), and the 98 factory patches
+    // that use resonance stay as they were.
+    constexpr float inputShare4 = 0.265f, inputShare2 = 0.284f, resoLimit = 0.230f, resoOffset = 0.075f;
     inline float resoClip (float u) { const float q = u * u; return u / std::sqrt (std::sqrt (1.0f + q * q)); }
     const float resoClipRest = resoClip (resoOffset);
     inline float resoGain (float knob, bool fourPole)
@@ -233,11 +237,11 @@ namespace
         // (45 patches gain a point or more, 10 lose, and the recordings from 32 up are matched as before).
         // Under 20 it is a little later still, about 1.7 steps at 10 (all patches and knobs fitted together).
         knob = juce::jmax (0.0f, knob - 5.0f * juce::jlimit (0.0f, 1.0f, (45.0f - knob) / 21.0f) - 1.7f * juce::jlimit (0.0f, 1.0f, (20.0f - knob) / 10.0f));
-        const float u = 0.059f * knob / 6.159f;
-        return (fourPole ? 1.0f : 0.867f) * 6.159f * u / std::cbrt (1.0f + u * u * u);
+        const float u = 0.0595f * knob / 6.08f;
+        return (fourPole ? 1.0f : 0.955f) * 6.08f * u / std::cbrt (1.0f + u * u * u);
     }
     // Each stage of the filter gives way a little when it has to move fast.
-    constexpr float stageDrive = 0.705f;
+    constexpr float stageDrive = 0.752f;
     inline float stageClip (float u) { u = juce::jlimit (-3.0f, 3.0f, u); return u * (27.0f + u * u) / (27.0f + 9.0f * u * u); }
     // How far a full amount of the envelope or of a modulation moves the cutoff, in semitones: read off the
     // ringing filter's pitch with DC at -31, -8, 8 and 32 and the envelope at 32 and 64 (163 until v0.6.36,
@@ -543,7 +547,7 @@ void Rev2Engine::prepare (double sampleRate)
     effects[bus].prepare (sampleRate, osFactor);
     }
     sharedNoise.assign ((size_t) juce::jmax (256, osFactor * osChunk), 0.0f);     // 256: a cold voice's run-in, see startVoice
-    noiseScale = std::sqrt ((float) osFactor);         // same in-band noise level as at the host rate
+    noiseScale = std::sqrt ((float) (osr / 48000.0));      // as loud per Hz at every rate (set at 48 kHz; from the factor alone it was 3 dB down at 96)
     noiseCoeff = 1.0f - std::exp (-6.2832f * 60000.0f / (float) osr);
     hissPeriod = juce::jmax (1, juce::roundToInt ((float) osr / 2000.0f));
     hissFastCoeff = 1.0f - std::exp (-6.2832f * 400.0f / (float) osr);

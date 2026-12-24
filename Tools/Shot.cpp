@@ -363,6 +363,53 @@ int main (int argc, char** argv)
         check ("normal", 0, { 56, 57, 58, 64, 65, 66, 67, 68 }, {});
         check ("stack", 1, { 65, 66, 67, 68 }, { 65, 66, 67, 68 });
         check ("split", 2, { 55, 56, 57, 58 }, { 65, 66, 67, 68 });
+        // As loud at every rate the host may run at: until v0.6.50 noise was 3 dB down at 88.2 and 96 kHz.
+        const auto levelAt = [] (double rate, std::vector<std::pair<const char*, int>> settings)
+        {
+            auto d = Rev2Calibrator::plainProgram (juce::MemoryBlock ((size_t) Rev2Params::dataSize, true));
+            for (auto& s : settings)
+                d[(size_t) Rev2Params::find (s.first)->offset] = (char) s.second;
+            Rev2Engine e;
+            e.prepare (rate);
+            e.setProgram (static_cast<const juce::uint8*> (d.getData()), (int) d.getSize());
+            juce::AudioBuffer<float> buffer (2, 256);
+            juce::MidiBuffer midi;
+            midi.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100), 0);
+            juce::IIRFilter high, low;             // 300 Hz to 6 kHz, the same band at every rate
+            high.setCoefficients (juce::IIRCoefficients::makeHighPass (rate, 300.0));
+            low.setCoefficients (juce::IIRCoefficients::makeLowPass (rate, 6000.0));
+            double sum = 0.0;
+            const auto total = (juce::int64) (3.0 * rate), from = (juce::int64) (0.3 * rate);
+            for (juce::int64 at = 0; at < total; at += 256, midi.clear())
+            {
+                e.render (buffer, midi, 256);
+                high.processSamples (buffer.getWritePointer (0), 256);
+                low.processSamples (buffer.getWritePointer (0), 256);
+                for (int i = 0; i < 256; ++i)
+                    if (at + i >= from)
+                        sum += juce::square ((double) buffer.getSample (0, i));
+            }
+            return 10.0 * std::log10 (sum / (double) (total - from) + 1.0e-20);
+        };
+        const std::vector<std::pair<juce::String, std::vector<std::pair<const char*, int>>>> sounds {
+            { "noise", { { "osc1shape", 0 }, { "noise", 127 } } },
+            { "noise through the filter", { { "osc1shape", 0 }, { "noise", 127 }, { "cutoff", 116 }, { "reso", 64 } } },
+            { "saw", {} },
+            { "ringing filter", { { "osc1shape", 0 }, { "cutoff", 84 }, { "reso", 127 } } } };
+        for (auto& sound : sounds)
+        {
+            const double want = levelAt (48000.0, sound.second);
+            juce::String line;
+            bool ok = want > -80.0;
+            for (double rate : { 44100.0, 88200.0, 96000.0, 176400.0, 192000.0 })
+            {
+                const double off = levelAt (rate, sound.second) - want;
+                ok = ok && std::abs (off) < 0.35;
+                line << "  " << juce::String (rate / 1000.0, 1) << ": " << juce::String (off, 2);
+            }
+            std::cout << (ok ? "ok   " : "FAIL ") << sound.first << " at every rate, dB from 48 kHz:" << line << std::endl;
+            failures += ok ? 0 : 1;
+        }
         std::cout << (failures == 0 ? "ALL PASS voices" : "FAILED voices") << std::endl;
         return failures == 0 ? 0 : 1;
     }
