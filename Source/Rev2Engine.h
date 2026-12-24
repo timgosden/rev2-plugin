@@ -144,7 +144,7 @@ private:
         float hissFast[2] = { 0.0f, 0.0f };                     // each oscillator's own hiss (see oscillator)
         float gainSlow = 0.0f, gainFast[2] = { 0.0f, 0.0f };    // the amp's flutter (see renderVoice)
         int hissCount = 0;
-        float g = 0.1f, gTarget = 0.1f, k = 0.0f, audioMod = 0.0f, audioModDepth = 0.0f, s[4] = {};
+        float g = 0.1f, gTarget = 0.1f, k = 0.0f, audioMod = 0.0f, audioModDepth = 0.0f, audioModLean = 0.0f, s[4] = {};
         float gain = 0.0f, gainTarget = 0.0f, panL = 0.7f, panR = 0.7f;
         float volumeGain = 1.0f; int volumeSeen = -1;
         EnvState fenv, aenv, env3;

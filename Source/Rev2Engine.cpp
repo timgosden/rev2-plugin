@@ -2135,6 +2135,8 @@ void Rev2Engine::updateVoice (Voice& v)
         // saw through both modes at five amounts (rounds 2 and 3). With the old resonance law it
         // took a bent knob, a different depth in each mode, and a filter held open by the knob.
         v.audioModDepth = 1.43f * v.audioMod;
+        const int modWave = l.oscShape[0] == 4 ? 3 : l.oscShape[0];      // see renderVoice
+        v.audioModLean = v.audioMod > 0.0f && v.core[0] < 1.0f ? waveMean (modWave, v.core[0], 0.0f) - waveMean (modWave, 1.0f, 0.0f) : 0.0f;
     }
 
     // Amp and pan
@@ -2337,10 +2339,16 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
             // high notes and the top end of both layers on Tim's passages.
             const int wave = l.oscShape[0] == 4 ? 3 : l.oscShape[0];
             const float src = oscillator (wave, v.phase[0], inc0, 0.0f, v.core[0], wave == l.oscShape[0] ? v.lift[0] : 0.0f, wave == l.oscShape[0] ? v.oscMean[0] : waveMean (wave, v.core[0], 0.0f), v.hissFast[0], v.ramp[0], v.top[0]);
+            // The shaper is wired straight to the cutoff, so its average counts too. The ramp shrinks as
+            // the pitch goes up (coreSize), which lowers the saw's average and opens the filter, and
+            // raises the triangle's and shuts it. With osc 1 three octaves up and Audio Mod at 127 the
+            // ringing filter came out up to 4 semitones low (Atonal Bells: 70 to 83 points), with a
+            // triangle four octaves up it came out 3 high (Metal Danse: 75 to 79). Where the ramp is a little
+            // tall, between the Cs, the Rev2's filter does not move (Gamelan Ensemble, AnabeIle).
             // The lower limit is far under any cutoff the knobs can set. It used to be 30 Hz,
             // which froze the modulation whenever the filter was nearly shut: on short pad notes
             // the tones at osc 1 minus osc 2 came out 21 dB short.
-            g = juce::jlimit (0.00001f, 3.0f, g * juce::jmax (0.02f, 1.0f - src * v.audioModDepth));
+            g = juce::jlimit (0.00001f, 3.0f, g * juce::jmax (0.02f, 1.0f - (src + v.audioModLean) * v.audioModDepth));
         }
         const float a = 1.0f / (1.0f + g), G = g * a;
         const float S = fourPole ? a * (G * G * G * v.s[0] + G * G * v.s[1] + G * v.s[2] + v.s[3])
