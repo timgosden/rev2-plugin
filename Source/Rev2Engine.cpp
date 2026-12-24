@@ -27,7 +27,7 @@ namespace
     // every attack, decay and release from 48 up falls on one curve of level against envelope, to
     // 0.05 dB: that curve is the VCA's (see vcaGain). (Until v0.6.36 the VCA's bend at the bottom was
     // taken for a 2% undershoot in the amp envelope and shorter times.) Time constants in seconds:
-    constexpr float envTau[] = { 0.00045f, 0.00775f, 0.031f, 0.0593f, 0.1351f, 0.219f, 0.425f, 1.434f, 5.386f };
+    constexpr float envTau[] = { 0.00045f, 0.00775f, 0.031f, 0.0586f, 0.1345f, 0.2163f, 0.4215f, 1.427f, 5.355f };
     constexpr float releaseTauScale = 2.0f, attackDone = 0.99f;
     // Envelope times between the measured settings. A curve in equal ratios is not quite it: from 16 to
     // 32 the Rev2 is slower (10.1 ms at 20 where the curve gives 8.2, 20.3 ms at 28 for 18.1, read off the
@@ -253,7 +253,7 @@ namespace
     struct ChipWave { float ratio, gain, base, height, corner, fall, bend, limit, out; };
     constexpr ChipWave chipWaves[] = { {}, { 0.5034f, 0.9889f, -0.8493f, 1.3192f, 0.0059f, 1.6434f, 0.0927f, 0.0381f, 1.0108f },     // saw
                                            { 0.7526f, 1.0328f, -1.2372f, 1.3960f, 0.0098f, 1.9225f, 0.0463f, 0.0335f, 1.0180f },     // saw + triangle
-                                           { 1.0f,    1.0f,    -1.0f,    1.3487f, 0.0098f, 1.9225f, 0.0574f, 0.0319f, 1.0283f } };   // triangle
+                                           { 1.0f,    1.0f,    -1.0f,    1.3487f, 0.0098f, 1.9225f, 0.0460f, 0.0319f, 1.0283f } };   // triangle
     constexpr float pulseHeight = 1.385f;                  // the pulse on its own
 
     // The shaper: the ramp's level in (the triangle's ramp runs from 0 to about 1), the wave out.
