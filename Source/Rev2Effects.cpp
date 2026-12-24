@@ -205,7 +205,8 @@ void Rev2Effects::clearState()
     for (int c = 0; c < 2; ++c)
     {
         loopLp[c].z = loopLp2[c].z = loopHp[c].z = wetLp[c].z = wetLow[c].z = crossLp[c].z = 0.0f;
-        phaserOut[c] = backLow[c] = 0.0f;
+        phaserPart[c] = topIn[c] = topOut[c] = 0.0f;
+        for (auto& s : phaserBack[c]) s = 0.0f;
         for (auto& s : ap[c]) s = 0.0f;
         for (auto& d : diffuser[c]) d.clear();
         for (auto& h : topHist[c]) h = 0.0f;
@@ -222,7 +223,7 @@ void Rev2Effects::clearState()
     }
     if (clipUp != nullptr)
         clipUp->reset();
-    lfoPhase = type == 4 ? 0.5f : 0.0f;
+    lfoPhase = type == 4 || type == 7 ? 0.5f : 0.0f;
     inFade = dryLate = 0.0f;
     dryFill = 0;
     reverbPhase = 0.0f;
@@ -234,10 +235,12 @@ void Rev2Effects::clearState()
 }
 
 // Measured: loading a patch starts the effects' own LFO again, the phasers' at the bottom of the
-// sweep, the flangers' half way up it, and the chorus's half a cycle in.
+// sweep, the flangers' half way up it, the chorus's half a cycle in. Phaser Mst starts from the
+// top; from one patch with it to the next the Rev2's only waits and then carries on, which the
+// test tool leaves out.
 void Rev2Effects::restartLfo (float holdSeconds)
 {
-    lfoPhase = type == 4 ? 0.5f : 0.0f;
+    lfoPhase = target.type == 4 || target.type == 7 ? 0.5f : 0.0f;
     lfoHold = holdSeconds;
 }
 
@@ -403,27 +406,29 @@ void Rev2Effects::chorusBlock (float* l, float* r, int n)
 
 void Rev2Effects::phaserBlock (float* l, float* r, int n)
 {
-    // Worked out from the noise recordings, slice by slice, with the all-pass corner left free:
-    // High   8 stages, their corners a little apart, 0.86 fed back with the lows (under 220 Hz) held
-    //        back, swept 150 Hz to 2.4 kHz in a straight-line triangle
-    // Low    6 stages, 0.43 fed back, 232 Hz to 3.9 kHz, the same triangle
-    // Mst    6 stages with their corners spread over a ratio of 9, 0.1 fed back; the triangle
-    //        is squared and then smoothed (94 ms), so a fast sweep is a small one, as an optical
-    //        phaser's is
-    // High and Low come out of the right side 11.6 ms behind the left. All three sit 94 samples
-    // behind the dry sound, which puts a fine comb over the notches.
+    // Worked out from the slow sweeps: size and turn of each harmonic of a held triangle, and the
+    // noise slice by slice (a tenth to half a decibel on the harmonics, a decibel on the noise).
+    // High and Low are one phaser: six equal stages, 222 Hz to 4 kHz in a straight-line triangle,
+    //        0.865 fed back on High and 0.44 on Low; the right side comes out 11.6 ms behind the left
+    // Mst    three stages together, the others at 2 and 13.5 times their corner and at 390 Hz plus
+    //        3.6 times it, nothing fed back; the sweep is curved and then smoothed (92 ms), so a
+    //        fast one is a small one, as an optical phaser's is
+    // The wet sound is 94 samples behind the dry one, which puts a fine comb over the notches, and on
+    // High and Low 4 dB brighter at the top. The feedback takes 1.12 samples to come round.
     REV2_FX_BEGIN (phaserHz (target.p1), juce::jlimit (0.0f, 127.0f, target.p2))
-    const float paramCoef = coefFor (0.02, sr), lagCoef = coefFor (0.0938, sr);
     const bool master = type == 7;
-    const int stages = type == 5 ? 8 : 6;
-    const float feedback = type == 5 ? 0.86f : type == 6 ? 0.43f : 0.1f;
-    const float level = type == 5 ? 0.80f : type == 6 ? 0.78f : 0.69f;
-    const float step = (float) (sr / 48000.0), lag[2] = { 94.1f * step, (master ? 94.1f : 650.25f) * step };
-    static const float spreads[3][8] = { { 0.4025f, 0.5220f, 0.6771f, 0.8781f, 1.1388f, 1.4770f, 1.9155f, 2.4843f },
-                                         { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f },
-                                         { 0.3329f, 0.5169f, 0.8025f, 1.2461f, 1.9348f, 3.0042f } };
-    const float* spread = spreads[type - 5];
-    const float backCoef = lowPassCoef (220.0f, sr);
+    const float paramCoef = coefFor (0.02, sr), lagCoef = coefFor (0.0922, sr / 8.0);
+    const float feedback = type == 5 ? 0.865f : type == 6 ? 0.44f : 0.0f;
+    const float step = (float) (sr / 48000.0), lag[2] = { 94.2f * step, (master ? 94.2f : 650.3f) * step };
+
+    const float round = juce::jmax (1.0f, 1.12f * step);
+    const int whole = juce::jlimit (1, 7, (int) (round - 0.01f));
+    const float part = round - (float) whole, partCoef = (1.0f - part) / (1.0f + part);
+
+    const float zeroTan = std::tan (pi * 3300.0f / (float) sr), poleTan = std::tan (pi * 5250.0f / (float) sr);
+    const float topB0 = master ? 0.72f : 0.58f * (poleTan / zeroTan) * (1.0f + zeroTan) / (1.0f + poleTan);
+    const float topB1 = master ? 0.0f : 0.58f * (poleTan / zeroTan) * (zeroTan - 1.0f) / (1.0f + poleTan);
+    const float topA1 = master ? 0.0f : (poleTan - 1.0f) / (1.0f + poleTan);
 
     for (int i = 0; i < n; ++i)
     {
@@ -431,46 +436,52 @@ void Rev2Effects::phaserBlock (float* l, float* r, int n)
         b += paramCoef * (targetB - b);
         mix += mixCoef * (mixTarget - mix);
         wet += mixCoef * (wetTarget - wet);
-        const float wetG = level * mixWet (wet), dryG = mixDry (mix);
+        const float wetG = mixWet (wet), dryG = mixDry (mix);
         const float up = 1.0f - std::abs (2.0f * lfoPhase - 1.0f);        // 0 at the start of a cycle, 1 half way
         moveLfo();
-        if (master)
-        {
-            const float to = 30.6f + b / 127.0f * (19.6f + 75.2f * up) * (19.6f + 75.2f * up);
-            sweepHz = sweepHz < 0.0f ? to : sweepHz + lagCoef * (to - sweepHz);
-        }
-        else
-            sweepHz = type == 5 ? 150.0f + 17.6f * b * up : 232.0f + 28.65f * b * up;
         if ((controlCount++ & 7) == 0)
-            for (int s = 0; s < stages; ++s)
+        {
+            float corner[6];
+            if (master)
             {
-                const float t = std::tan (pi * juce::jmin (0.45f * (float) sr, sweepHz * spread[s]) / (float) sr);
-                apCoef[s] = (t - 1.0f) / (t + 1.0f);
-                // What a stage holds goes in and comes out scaled. Shared out evenly, as on the High one,
-                // a fast sweep carries less of a held note down with it, as measured.
-                const float hold = 1.0f - apCoef[s] * apCoef[s];
-                apIn[s] = type == 5 ? std::sqrt (hold) : hold;
-                apOut[s] = type == 5 ? apIn[s] : 1.0f;
+                static const float curve[8] = { 5.580f, 5.878f, 6.492f, 7.029f, 7.484f, 7.909f, 8.253f, 8.495f };   // natural logs of Hz
+                const float to = b / 127.0f * std::exp (fromTable (curve, up));
+                sweepHz = sweepHz < 0.0f ? to : sweepHz + lagCoef * (to - sweepHz);
+                corner[0] = corner[1] = corner[2] = sweepHz;
+                corner[3] = 2.03f * sweepHz;
+                corner[4] = 13.55f * sweepHz;
+                corner[5] = 392.0f + 3.57f * sweepHz;
             }
+            else
+            {
+                sweepHz = 222.0f + (30.5f - 0.0075f * b) * b * up;
+                for (float& c : corner) c = sweepHz;
+            }
+            for (int s = 0; s < 6; ++s)
+            {
+                const float t = std::tan (pi * juce::jlimit (1.0f, 0.45f * (float) sr, corner[s]) / (float) sr);
+                apCoef[s] = (t - 1.0f) / (t + 1.0f);
+            }
+        }
         REV2_FX_FADE_IN
         float* io[2] = { l + i, r + i };
         for (int c = 0; c < 2; ++c)
         {
-            float back = phaserOut[c];
-            if (type == 5)
+            auto& ring = phaserBack[c];                                     // what came out, up to seven samples ago
+            const float last = ring[(controlCount - whole) & 7];
+            phaserPart[c] = partCoef * (last - phaserPart[c]) + ring[(controlCount - whole - 1) & 7];
+            float x = inFade * *io[c] + feedback * phaserPart[c];
+            for (int s = 0; s < 6; ++s)
             {
-                backLow[c] += backCoef * (back - backLow[c]);
-                back -= backLow[c];
-            }
-            float x = inFade * *io[c] + feedback * back;
-            for (int s = 0; s < stages; ++s)
-            {
-                const float y = apCoef[s] * x + apOut[s] * ap[c][s];
-                ap[c][s] = apIn[s] * x - apCoef[s] * ap[c][s];
+                const float y = apCoef[s] * x + ap[c][s];
+                ap[c][s] = x - apCoef[s] * y;
                 x = y;
             }
-            phaserOut[c] = x;
-            line[c].push (x);
+            ring[controlCount & 7] = x;
+            const float out = topB0 * x + topB1 * topIn[c] - topA1 * topOut[c];
+            topIn[c] = x;
+            topOut[c] = out;
+            line[c].push (out);
             *io[c] = dryG * *io[c] + wetG * line[c].read (lag[c] + 1.0f);
         }
     }

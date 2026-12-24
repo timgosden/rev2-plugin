@@ -118,7 +118,7 @@ private:
     float inFade = 0.0f, inFadeCoef = 0.002f;   // what goes into a freshly cleared delay line fades in
 
     // Phasers
-    float ap[2][8] = {}, apCoef[8] = {}, apIn[8] = {}, apOut[8] = {}, phaserOut[2] = {}, backLow[2] = {}, sweepHz = -1.0f;
+    float ap[2][6] = {}, apCoef[6] = {}, phaserBack[2][8] = {}, phaserPart[2] = {}, topIn[2] = {}, topOut[2] = {}, sweepHz = -1.0f;
     Delay dryLine[2];                           // flangers: the dry sound, held back to the middle of the sweep
     int controlCount = 0;
 
