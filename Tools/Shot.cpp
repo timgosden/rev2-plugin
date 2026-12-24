@@ -62,8 +62,6 @@ int main (int argc, char** argv)
             for (auto& st : *list)
             {
                 const auto file = st["file"].toString();
-                if (only.isNotEmpty() && ! file.contains (only))
-                    continue;
                 auto prog = (bool) st["ownPatch"] && own.getSize() > 0 ? own : base;
                 const bool keep = (bool) st["keep"];   // a phrase: the patch is not sent again
                 // What is sounding carries on through the patch send (see below). In the bank run
@@ -110,8 +108,29 @@ int main (int argc, char** argv)
             }
 
         for (auto& [file, events] : files)
-        {
             std::stable_sort (events.begin(), events.end(), [] (const Ev& x, const Ev& y) { return x.at < y.at; });
+        const std::vector<Ev>* before = nullptr;   // the file recorded just before this one
+        juce::int64 beforeLength = 0;
+        for (auto& [file, fileEvents] : files)
+        {
+            const auto* previous = std::exchange (before, &fileEvents);
+            const auto previousLength = std::exchange (beforeLength, lengths[file]);
+            if (only.isNotEmpty() && ! file.contains (only))
+                continue;
+            // The run went straight on from one file to the next, so where a patch send leaves
+            // the voices sounding, a file's first note starts on top of the last file's tails:
+            // the last 20 s of that file are played first, unrecorded. (Without this the first
+            // pad note of round 4's level test looked 10 dB off.)
+            std::vector<Ev> events;
+            if (previous != nullptr && ! fileEvents.empty() && fileEvents.front().carry)
+                for (auto& e : *previous)
+                    if (e.at >= previousLength - (juce::int64) (20.0 * rate) && (! events.empty() || e.kind == 0))
+                    {
+                        events.push_back (e);
+                        events.back().at -= previousLength;
+                    }
+            const juce::int64 leadIn = events.empty() ? 0 : (-events.front().at + 63) / 64 * 64;
+            events.insert (events.end(), fileEvents.begin(), fileEvents.end());
             Rev2Engine engine;
             engine.prepare (rate);
             if (const char* nz = std::getenv ("REV2_NOISE_DB")) engine.setNoiseFloor (juce::Decibels::decibelsToGain ((float) std::atof (nz)));
@@ -137,7 +156,7 @@ int main (int argc, char** argv)
             // renders with each other). Makes a run of a few patches out of a long file quick.
             const bool skip = std::getenv ("REV2_SKIP") != nullptr;
             int silentBlocks = 0;
-            for (juce::int64 pos = 0; pos + block <= total; pos += block)
+            for (juce::int64 pos = -leadIn; pos + block <= total; pos += block)
             {
                 if (skip && silentBlocks > 750 && next < events.size() && events[next].at > pos + 48000)
                     pos += (events[next].at - pos - 24000) / block * block;
@@ -178,7 +197,7 @@ int main (int argc, char** argv)
                 buffer.clear();
                 engine.render (buffer, midi, block);
                 silentBlocks = buffer.getMagnitude (0, block) < 1.0e-5f ? silentBlocks + 1 : 0;
-                for (int c = 0; c < 2; ++c)
+                for (int c = 0; c < 2 && pos >= 0; ++c)
                     out.copyFrom (c, (int) pos, buffer, c, 0, block);
             }
             const auto wav = outDir.getChildFile (file).withFileExtension ("wav");
@@ -186,7 +205,7 @@ int main (int argc, char** argv)
             if (auto stream = wav.createOutputStream())
                 if (auto w = std::unique_ptr<juce::AudioFormatWriter> (juce::WavAudioFormat().createWriterFor (stream.release(), rate, 2, 24, {}, 0)))
                     w->writeFromAudioSampleBuffer (out, 0, out.getNumSamples());
-            std::cout << file << " " << events.size() << " events" << std::endl;
+            std::cout << file << " " << fileEvents.size() << " events" << std::endl;
         }
         return 0;
     }
