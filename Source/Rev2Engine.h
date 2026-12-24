@@ -245,13 +245,13 @@ private:
     float bend = 0.0f, modWheel = 0.0f, pressure = 0.0f;
     bool sustainPedal = false;
     float lastPitch[2] = { 60.0f, 60.0f };
-    float glideNow[2] = { 60.0f, 60.0f };                              // where a layer's glide has got to
     // Unison: the keys held on each layer in the order they went down, and the one sounding.
     struct MonoKey { int note; float velocity; };
     MonoKey monoKeys[2][16] {};
     int monoCount[2] = { 0, 0 }, monoNote[2] = { -1, -1 };
     double monoWait[2] = { 0.0, 0.0 };       // samples until a retriggered unison note starts
     MonoKey monoWaitNote[2] {};
+    bool stepping = false, monoWaitStep[2] = {};   // the note being started is a later step of a gated sequence, not a key
     float monoWaitFrom[2] = { 60.0f, 60.0f };
     bool monoForget (int layer, int note);
     int monoWinner (int layer) const;

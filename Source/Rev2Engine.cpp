@@ -356,7 +356,11 @@ namespace
     // included), the ramp's size and the oscillator's pitch. The comparator's level against the
     // knob is not quite a straight line, and each wave has its own offset; the tables hold that
     // level every 5 knob steps (triangle and Saw + Tri: 15 settings, saw and pulse: 5). The dip
-    // at 50 on the triangle and Saw + Tri is there in both runs, a day's use apart. On the saw
+    // at 50 on the triangle and Saw + Tri is there in both runs, a day's use apart. The saw and the pulse
+    // have it too: their settings in between come from the 300-patch play-through, where pulses at 42 to
+    // 47 and 53 to 55 are 1 to 2% of the cycle wider than a straight line from 25 to 50 to 75 makes them
+    // (Mod Me, Ultra Split, Pixels, Stalactites, Psyncopath, Bwem Bass), and those at 10 to 27, 39, 50, 51
+    // and 62 are on it. On the saw
     // the level sinks towards the low notes (at Shape Mod 50: 0.048 at 33 Hz, 0.030 at 65, 0.019
     // at 131 and 0.010 at 523), and on Saw + Tri by a third as much. The pulse alone also widens
     // with pitch by a fixed time at the low settings (about 10 us). On the other waves the pulse is
@@ -367,10 +371,10 @@ namespace
         if (shape < 1 || shape > 4 || (shape != 4 && knob <= 0.004f))
             return 0.0f;
         static const float level[4][21] = {
-            { -0.0084f, 0.0407f, 0.0897f, 0.1388f, 0.1878f, 0.2369f, 0.2848f, 0.3329f, 0.3808f, 0.4289f, 0.4768f, 0.5292f, 0.5817f, 0.6341f, 0.6866f, 0.7390f, 0.7920f, 0.8450f, 0.8980f, 0.9510f, 0.9934f },
+            { -0.0084f, 0.0407f, 0.0897f, 0.1388f, 0.1878f, 0.2369f, 0.2868f, 0.3369f, 0.3873f, 0.4469f, 0.4768f, 0.5427f, 0.5882f, 0.6421f, 0.6916f, 0.7390f, 0.7920f, 0.8450f, 0.8980f, 0.9510f, 0.9934f },
             { -0.0220f, 0.0288f, 0.0800f, 0.1290f, 0.1768f, 0.2367f, 0.2954f, 0.3458f, 0.3962f, 0.4397f, 0.4831f, 0.5402f, 0.5973f, 0.6480f, 0.6987f, 0.7465f, 0.8012f, 0.8577f, 0.9141f, 0.9608f, 1.0043f },
             { -0.0100f, 0.0382f, 0.0886f, 0.1383f, 0.1891f, 0.2376f, 0.2921f, 0.3450f, 0.3978f, 0.4417f, 0.4828f, 0.5422f, 0.6015f, 0.6531f, 0.7046f, 0.7532f, 0.8093f, 0.8676f, 0.9258f, 0.9800f, 1.0040f },
-            {  0.0029f, 0.0531f, 0.1023f, 0.1514f, 0.2006f, 0.2497f, 0.2995f, 0.3492f, 0.3990f, 0.4487f, 0.4985f, 0.5528f, 0.6071f, 0.6613f, 0.7156f, 0.7699f, 0.8180f, 0.8661f, 0.9143f, 0.9624f, 1.0034f } };
+            {  0.0029f, 0.0531f, 0.1023f, 0.1514f, 0.2006f, 0.2497f, 0.3015f, 0.3532f, 0.4055f, 0.4667f, 0.4985f, 0.5663f, 0.6136f, 0.6693f, 0.7206f, 0.7699f, 0.8270f, 0.8741f, 0.9143f, 0.9624f, 1.0034f } };
         const float pos = juce::jlimit (0.0f, 1.0f, knob) * 99.0f / 5.0f;
         const int i = juce::jmin (19, (int) pos);
         float at = level[shape - 1][i] + (level[shape - 1][i + 1] - level[shape - 1][i]) * (pos - (float) i) * (i == 19 ? 1.25f : 1.0f);   // the last step is 95 to 99
@@ -417,8 +421,10 @@ namespace
     // CALIBRATE recording, whose notes flutter three times as much as in every run since.)
     // `phase` is how far the timer has counted towards the reset, `ramp` the ramp's own height,
     // which is `core` times the phase unless the pitch has moved within the cycle, and `top` the
-    // height the last reset fell from (see renderVoice).
-    inline float oscillator (int shape, float phase, float inc, float width, float core, float lift, float mean, float edge, float ramp, float top)
+    // height the last reset fell from (see renderVoice). `comparator` takes the bare pulse that Shape Mod
+    // adds, centred on zero.
+    inline float oscillator (int shape, float phase, float inc, float width, float core, float lift, float mean, float edge, float ramp, float top,
+                             float* comparator = nullptr)
     {
         static constexpr float hiss[] = { 0.0f, 0.85f, 0.2f, 0.17f, 0.15f };
         if (shape < 1 || shape > 4)
@@ -454,6 +460,8 @@ namespace
         if (resetBlep != 0.0f)                             // the reset, from wherever the wave had got to
             y += (chipShaper (c, lift) - chipShaper (c, from + lift)) * resetBlep;
         y = c.gain * y + c.base;
+        if (comparator != nullptr)
+            *comparator = on - w;
         float out = chipStage (c, y + c.height * on) - mean + hiss[shape] * edge;
         if (w > 0.0f)
             out -= pulseMean (shape, core, lift, w);
@@ -909,9 +917,6 @@ void Rev2Engine::seedRandom (juce::int64 seed, bool scatterLfos)
                 v.lfoPhase[i] -= std::floor (v.lfoPhase[i]);
             }
         }
-    if (scatterLfos)
-        for (int layer = 0; layer < 2; ++layer)            // the sequencer's clock runs on by itself (see untilPattern)
-            players[layer].sinceTick = random.nextFloat() * clockTick (layer);
     if (scatterLfos)                                       // the oscillators too: a change to one patch's
         for (auto& v : voices)                             // pitch must not move the beating of all that follow
             for (int o = 0; o < 2; ++o)
@@ -919,6 +924,9 @@ void Rev2Engine::seedRandom (juce::int64 seed, bool scatterLfos)
                 v.phase[o] = random.nextFloat();
                 v.drift[o] = v.driftMid[o] = v.driftTarget[o] = random.nextFloat() * 2.0f - 1.0f;
             }
+    if (scatterLfos)
+        for (int layer = 0; layer < 2; ++layer)            // the sequencer's clock runs on by itself (see untilPattern)
+            players[layer].sinceTick = random.nextFloat() * clockTick (layer);
 }
 
 void Rev2Engine::restartEffectLfos (float holdSeconds)
@@ -943,6 +951,7 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
         v.seq[t] = players[layer].tracks.value[t];
     if (! wasActive)
         v.idleNote = v.note;
+    const bool sameNote = wasActive && v.layer == layer && v.note == note;
     v.layer = layer;  holdNote (v, note);  v.velocity = velocity;  v.detuneCents = detune;  v.index = index;
     v.age = ++clock;
     v.draw.setSeed (mixSeed (drawSeed, (juce::int64) (clock - drawClock)));
@@ -954,11 +963,17 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
         for (auto& other : voices)
             legato = legato || (&other != &v && other.active && other.held && other.layer == layer);
     const bool glides = l.glideOn && ((l.glideMode & 1) == 0 || legato);
-    // In unison a slide that is cut short carries on from where it had got to: Swarmatron, on the
-    // slowest glide, never reaches its short notes on the Rev2.
-    v.glideFrom = ! glides ? (float) note : (l.unison ? glideNow[layer] : lastPitch[layer]) + (float) v.chordOffset;
-    v.pitch = v.glideFrom;
+    // A later step of a gated sequence gates the voice again but doesn't play the key again, so a slide
+    // just goes on (Dirty Watergates gains 3 points).
+    // In unison each voice slides from its own pitch. A slide that is cut short carries on from where it had
+    // got to: Swarmatron, on the slowest glide, never reaches its short notes on the Rev2. And after a patch
+    // that is not in unison each starts from the last note it played there itself: Clear The Room's two voices
+    // set out from a sixth apart, and Funkz Bass, whose voice had the chord's own top note before, does not
+    // slide into the chord at all (300-patch play-through; Over Lead, Boombox Bap and Brutality Bass agree).
+    if (! (stepping && sameNote))
     {
+        v.glideFrom = ! glides ? (float) note : l.unison ? v.pitch : lastPitch[layer] + (float) v.chordOffset;
+        v.pitch = v.glideFrom;
         for (int o = 0; o < 2; ++o)
         {
             if (! glides)             v.oscPitch[o] = oscNote (v, o);
@@ -990,6 +1005,8 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
             v.phase[o] = v.draw.nextFloat();
             v.inc[o] = 0.0f;
         }
+        for (auto& hold : v.lfoHold)                       // and its random LFOs have long had a value
+            hold = v.draw.nextFloat() * 2.0f - 1.0f;
         v.driftStarted = true;
     }
     if (! wasActive)
@@ -1030,9 +1047,14 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
     const bool cold = ! v.warm;
     v.warm = true;
     v.fenv.noteOn();  v.aenv.noteOn();  v.env3.noteOn();
-    for (int i = 0; i < 4; ++i)
-        if (l.lfo[i].keySync)
-            v.lfoPhase[i] = 0.0f;
+    // Key Sync follows the keys, not the steps of a gated sequence: those start the envelopes again but
+    // not the LFOs. On the 300-patch play-through Blip N Time's filter goes on opening through the five
+    // steps of its chord with a slow synced LFO, and Jupiter Poor's random one takes a new value every
+    // four steps, counted from the key.
+    if (! stepping)
+        for (int i = 0; i < 4; ++i)
+            if (l.lfo[i].keySync)
+                v.lfoPhase[i] = 0.0f;
     updateVoice (v);
     v.g = v.gTarget;
     // A key press nudges the filter, which is enough to start it self-oscillating when nothing is
@@ -1066,9 +1088,18 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
         v.gain = gain;  v.gainTarget = gainTarget;
         v.g = v.gTarget;
     }
-    for (int o = 0; o < 2; ++o)
-        if (l.oscReset[o])
-            v.phase[o] = v.ramp[o] = 0.0f;
+    // Note Reset. Oscillator 2's comes about a third of a millisecond after oscillator 1's: with the two at the
+    // same pitch or an octave apart, the harmonics of ten notes out of ten in Reeds & Tines and in Goldsmith Split,
+    // and of Clear The Room's short ones, put it at 0.32 to 0.4 ms whatever the pitch (300-patch play-through).
+    // Between voices, and between layers, there is no such gap.
+    if (l.oscReset[0])
+        v.phase[0] = v.ramp[0] = 0.0f;
+    if (l.oscReset[1])
+    {
+        const float late = 0.00035f * v.inc[1] * (float) osr;
+        v.phase[1] = late > 0.0f ? juce::jmax (0.0f, 1.0f - std::fmod (late, 1.0f)) : 0.0f;
+        v.ramp[1] = v.phase[1] * v.core[1];
+    }
 }
 
 bool Rev2Engine::layerPlays (int layer, int note) const
@@ -1160,12 +1191,19 @@ void Rev2Engine::startMono (int layer, int note, float velocity)
     // Measured (EXTRA TESTS, 8-voice Rev2): unison stops at 4 voices; 5 to 8 sound as 4.
     const int n = l.chordNotes > 0 ? l.chordNotes : juce::jmin (l.unisonVoices, polyphony / 2);
     const int first = layerMode == 0 ? 0 : layer * (polyphony / 2);
+    // Silent voices follow the pitch too (Swarmatron comes after a patch with one voice, and all four of its
+    // own set out from that one's last note).
+    for (int i = n; i < (layerMode == 0 ? polyphony : polyphony / 2); ++i)
+        if (! voices[first + i].active)
+            voices[first + i].pitch = (float) note;
+    // Voices the note does not use let go of any key they still have, and what is dying away on them rings
+    // on: after a patch with four voices, Canadian's one voice (300-patch play-through) plays over the last
+    // patch's tail, which goes on falling for the whole chord.
     for (int i = 0; i < (layerMode == 0 ? polyphony : polyphony / 2); ++i)
-        if (i >= n && voices[first + i].layer == layer && ! (l.drones && voices[first + i].aenv.stage == EnvState::off))
+        if (auto& v = voices[first + i]; i >= n && v.layer == layer && v.active && (v.held || v.sustained))
         {
-            if (voices[first + i].active)
-                voices[first + i].silentSince = sampleTime;
-            voices[first + i].active = false;
+            v.held = v.sustained = false;
+            v.fenv.noteOff();  v.aenv.noteOff();  v.env3.noteOff();
         }
     // Measured: the voices sit in pairs either side of the note, at 1, 2, 3 ... times the
     // Detune knob in cents (4 voices at 16: -32, -16, +16, +32). An odd one out stays on the note.
@@ -1225,6 +1263,7 @@ void Rev2Engine::voiceOn (int layer, int note, float velocity, bool sameVoice)
                     v.hush = true;
             monoWait[layer] += 0.0085 * sr;
             monoWaitNote[layer] = { note, velocity };
+            monoWaitStep[layer] = stepping;
             monoWaitFrom[layer] = lastPitch[layer];
             monoNote[layer] = note;
             lastPitch[layer] = (float) note;
@@ -1339,6 +1378,18 @@ double Rev2Engine::untilPattern (int layer) const
 
 void Rev2Engine::setTempo (double bpm, std::optional<double> songBeats)
 {
+    if (bpm > 1.0 && hostBpm > 1.0 && bpm != hostBpm)
+    {
+        // A song that changes speed in the middle of a step: the rest of it goes at the new speed.
+        const double stretch = hostBpm / bpm;
+        for (auto& p : players)
+        {
+            p.tracks.untilStep *= stretch;
+            p.untilGateOff *= stretch;
+        }
+        for (auto& v : voices)
+            v.tracks.untilStep *= stretch;
+    }
     hostBpm = bpm;
     if (bpm <= 1.0 || ! songBeats)
         return;
@@ -1458,7 +1509,9 @@ void Rev2Engine::fireStep (int layer)
     {
         if (p.numSounding >= 16)
             return;
+        stepping = sameVoice;
         voiceOn (layer, note, velocity, sameVoice);
+        stepping = false;
         p.sounding[p.numSounding++] = juce::jlimit (0, 127, note);
     };
 
@@ -1548,8 +1601,12 @@ void Rev2Engine::advancePlayers (int samples)
                 monoWait[layer] = 0.0;
                 // A slide starts from the key pressed before, not from where the last slide had got to:
                 // DoubleWideBass, on glide 115, is on its chord's top note within a tenth of a second.
-                glideNow[layer] = monoWaitFrom[layer];
+                for (auto& v : voices)
+                    if (v.layer == layer)
+                        v.pitch = monoWaitFrom[layer] + (float) v.chordOffset;
+                stepping = monoWaitStep[layer];
                 startMono (layer, monoWaitNote[layer].note, monoWaitNote[layer].velocity);
+                stepping = false;
             }
         }
 
@@ -2118,8 +2175,6 @@ void Rev2Engine::updateVoice (Voice& v)
             v.oscPitch[o] = oscNote (v, o);
     }
 
-    if (v.age == newestAge[v.layer])
-        glideNow[v.layer] = v.pitch - (float) v.chordOffset;
     for (int o = 0; o < 2; ++o)
     {
         const float slopKnob = juce::jlimit (0.0f, 127.0f, (float) l.slop + sum.slop * 127.0f);
@@ -2308,7 +2363,9 @@ void Rev2Engine::updateVoice (Voice& v)
         // cutoff moves in semitones and 84 is middle C (262 Hz); a key amount of 64 tracks the
         // keyboard 1:1, counted from MIDI note 0; the envelope at full amount moves it 159.7
         // semitones. How far it strays from that scale is cutoffTuning.
-        float semis = (float) l.cutoff + v.pitch * (float) l.keyAmt / 64.0f
+        // The key it follows is the new one from the start, however slowly the pitch glides there: ten
+        // factory patches with Glide and Key Amt come closer that way (Funkz Bass 0.4 dB), none worse.
+        float semis = (float) l.cutoff + (float) v.note * (float) l.keyAmt / 64.0f
                     + fenv * envAmt * cutoffReach + sum.cutoff;
         const float reso = juce::jlimit (0.0f, 1.0f, (float) l.reso / 127.0f + sum.reso);
         v.k = resoGain (reso * 127.0f, l.fourPole);
@@ -2320,7 +2377,7 @@ void Rev2Engine::updateVoice (Voice& v)
         if (cold)
         {
             // While a voice rests, the coupling settles on what it carries with the envelopes shut.
-            float restSemis = (float) l.cutoff + v.pitch * (float) l.keyAmt / 64.0f;
+            float restSemis = (float) l.cutoff + (float) v.note * (float) l.keyAmt / 64.0f;
             const float restK = resoGain ((float) l.reso, l.fourPole);
             restSemis += cutoffTuning (restSemis, restK, l.fourPole);
             const float rest = filterOffset (restSemis, restK) + (oscOneOn ? mixOffset * restA : 0.0f);
@@ -2502,8 +2559,15 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
         for (int o = 0; o < 2; ++o)
             if (l.oscShape[o] != 0)
                 v.hissFast[o] += hissFastCoeff * (hissFastScale * (v.draw.nextFloat() * 2.0f - 1.0f) - v.hissFast[o]);
+        float comparator = 0.0f;
         const float o1 = oscillator (l.oscShape[0], v.phase[0], inc0, v.pw[0], v.core[0], v.lift[0], v.oscMean[0], v.hissFast[0], v.ramp[0], v.top[0]);
-        const float o2 = oscillator (l.oscShape[1], v.phase[1], inc1, v.pw[1], v.core[1], v.lift[1], v.oscMean[1], v.hissFast[1], v.ramp[1], v.top[1]);
+        const float o2 = oscillator (l.oscShape[1], v.phase[1], inc1, v.pw[1], v.core[1], v.lift[1], v.oscMean[1], v.hissFast[1], v.ramp[1], v.top[1], &comparator);
+        // The pulse that Shape Mod adds to osc 2 gets past Osc Mix: with the mix hard on osc 1, a triangle at
+        // Shape Mod 46 to 50 is still there 31 dB under itself, with a pulse's harmonics (Canadian, E Harp,
+        // Pulse Train and Pink Synthi, 300-patch play-through; 13 dB more than what the mix alone lets
+        // through). Without Shape Mod, and with osc 2 on Pulse, there is no more than the mix's own. Osc 1
+        // does not do it.
+        const float past2 = 0.039f * comparator * juce::jmax (0.0f, 1.0f - v.mixB);
         const float sub = v.subLevel > 0.0f ? (v.subHigh ? 1.0f : -1.0f) * v.subLevel : 0.0f;
         // white noise at the raised rate: most of its power lands above the host's band, so it
         // is louder here to keep the audible level the same at every rate
@@ -2522,7 +2586,7 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
             noise = v.noiseTop[1] += noiseCoeff * (v.noiseTop[0] - v.noiseTop[1]);
         }
         v.offset += offsetStep;
-        const float in = (o1 * v.mixA + o2 * v.mixB + v.offset + sub + noise) * 0.35f;
+        const float in = (o1 * v.mixA + o2 * v.mixB + past2 + v.offset + sub + noise) * 0.35f;
 
         // Low-pass ladder (zero-delay feedback; see the filter's laws at the top of this file)
         v.g += gStep;
@@ -2632,10 +2696,12 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
         // to 3 to 13 Hz (round 5) the Rev2's floor is the same 1/k series, 6.5 dB lower at
         // every harmonic from the first to the fortieth. The other shapes are not measured
         // alone and keep the triangle's strength.
+        // A ramp that modulation has pushed up until it shrinks (see coreSize) bleeds that much less: with
+        // osc 1 eight octaves up VeloPluckster was 10 dB too bright over 4 kHz with its filter nearly shut.
         if (l.oscShape[1] != 0)
-            x += 0.35f * (l.oscShape[1] == 1 ? 4.6e-4f : 7.5e-4f) * (2.0f * v.phase[1] - 1.0f - polyBlep (v.phase[1], inc1));
+            x += 0.35f * (l.oscShape[1] == 1 ? 4.6e-4f : 7.5e-4f) * juce::jmin (1.0f, v.core[1] * v.fmCore[1]) * (2.0f * v.phase[1] - 1.0f - polyBlep (v.phase[1], inc1));
         if (l.oscShape[0] != 0)
-            x += 0.35f * (l.oscShape[0] == 1 ? 4.6e-4f : 9.7e-4f) * (2.0f * v.phase[0] - 1.0f - polyBlep (v.phase[0], inc0));
+            x += 0.35f * (l.oscShape[0] == 1 ? 4.6e-4f : 9.7e-4f) * juce::jmin (1.0f, v.core[0] * v.fmCore[0]) * (2.0f * v.phase[0] - 1.0f - polyBlep (v.phase[0], inc0));
         // No steady offset reaches the VCA on the Rev2. The filter makes one when Audio Mod rectifies
         // osc 1, and so does osc sync, which cuts the wave short and leaves it off centre. Let through,
         // it thumps with every note, at up to the note's own level: after a fast release the Rev2 is

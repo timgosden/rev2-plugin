@@ -427,6 +427,10 @@ void Rev2Calibrator::buildExtraSteps()
         add ("sequencer", "second-key", withExtra (steps2, { { "seqmode", mode }, { "osc1shape", 3 }, { "bpm", 100 }, { "aenvrelease", 100 } }), 67, 1.2f, 0.1f);
         steps.back().firstNote = 48;
     }
+    // Only a key restarts a Key Sync LFO under the gated sequencer; and under the arpeggiator?
+    for (int arp : { 0, 1 })
+        add ("sequencer", arp ? "arp-key-sync" : "seq-key-sync", withExtra ({ { "osc1shape", 3 }, { "bpm", 100 }, { "clockdiv", 6 }, { "seqmode", 0 }, { "seqtype", arp ? 1 : 0 }, { "arp", arp } },
+             { { "lfo1rate", 20 }, { "lfo1shape", 1 }, { "lfo1amt", 60 }, { "lfo1dest", 1 }, { "lfo1keysync", 1 } }), 60, 1.7f, 0.2f);
     for (int mode : { 0, 1, 2, 4 })
         add ("sequencer", "arp", { { "osc1shape", 3 }, { "arp", 1 }, { "arpmode", mode }, { "arprange", 1 }, { "bpm", 100 }, { "clockdiv", 6 } }, 60, 1.7f, 0.2f, { 55, 67 });
 
@@ -445,6 +449,19 @@ void Rev2Calibrator::buildExtraSteps()
         for (int sm : shape.second)
             for (int note : { 43, 67 })
                 add ("shape-mod", "shape", { { "osc1shape", shape.first }, { "osc1shapemod", sm } }, note, 0.8f, 0.1f);
+    // The pulse's width in small steps, where it leaves the straight line; what gets past Osc Mix at its two
+    // ends; and how far apart Note Reset starts the oscillators and the voices.
+    for (int sm : { 5, 20, 30, 35, 40, 42, 45, 47, 53, 55, 58, 60, 65, 67, 70, 80, 85 })
+        add ("shape-mod", "pulse-steps", { { "osc1shape", 4 }, { "osc1shapemod", sm } }, 48, 0.35f, 0.05f);
+    for (int sm : { 30, 35, 42, 45, 47, 55, 60, 67 })
+        add ("shape-mod", "saw-steps", { { "osc1shape", 1 }, { "osc1shapemod", sm } }, 48, 0.35f, 0.05f);
+    for (int sm : { 25, 50, 75 })
+        add ("shape-mod", "mix-ends", { { "osc1shape", 1 }, { "osc2shape", 3 }, { "osc2shapemod", sm }, { "osc2freq", 31 }, { "mix", 0 } }, 48, 0.6f, 0.05f);
+    add ("shape-mod", "mix-ends", { { "osc1shape", 1 }, { "osc2shape", 4 }, { "osc2shapemod", 50 }, { "osc2freq", 31 }, { "mix", 0 } }, 48, 0.6f, 0.05f);
+    add ("shape-mod", "mix-ends", { { "osc1shape", 3 }, { "osc1shapemod", 50 }, { "osc2shape", 1 }, { "osc2freq", 31 }, { "mix", 127 } }, 48, 0.6f, 0.05f);
+    for (int unison : { 0, 1 })
+        phrase ("note-reset", unison ? "unison" : "poly", { { "osc1shape", 1 }, { "osc2shape", 1 }, { "osc2freq", 24 }, { "mix", 64 }, { "osc1reset", 1 }, { "osc2reset", 1 },
+                                                            { "unison", unison }, { "unisonmode", 3 } }, { 48, 60, 67, 72, 64, 55, 79, 43 }, 0.3f, 0.05f);
     for (int shape : { 1, 3, 4 })
         phrase ("leaps", "leap", { { "osc1shape", shape }, { "osc1shapemod", shape == 4 ? 50 : 0 } }, { 41, 77, 46, 82, 39, 70, 34, 94 }, 0.3f, 0.05f);
     for (int am : { 0, 64, 127 })
@@ -462,6 +479,12 @@ void Rev2Calibrator::buildExtraSteps()
     for (int divide : { 1, 2, 6, 9 })
         for (int rate : { 4, 8, 12 })
             add ("lfo-sync", "divide", withExtra (tri, { { "lfo1rate", rate }, { "lfo1sync", 1 }, { "lfo1shape", 1 }, { "lfo1amt", 60 }, { "lfo1dest", 1 }, { "lfo1keysync", 1 }, { "clockdiv", divide } }), 60, 3.0f, 0.1f);
+    // The random LFO: a new value at every key, or only when its cycle comes round? One note, over and over,
+    // round the voices.
+    for (int sync : { 1, 0 })
+        for (int rate : { 0, 30 })
+            phrase ("lfo-random", sync ? "key-sync" : "free", withExtra (tri, { { "lfo1rate", rate }, { "lfo1shape", 4 }, { "lfo1amt", 24 }, { "lfo1dest", 1 }, { "lfo1keysync", sync } }),
+                    { 60, 60, 60, 60, 60, 60, 60, 60, 60, 60 }, 0.3f, 0.1f);
     const Set lfo { { "lfo1rate", 60 }, { "lfo1shape", 0 }, { "lfo1keysync", 1 }, { "mod1src", 5 } };
     for (int amt : { 137, 159, 191, 254 })
     {
@@ -486,6 +509,11 @@ void Rev2Calibrator::buildExtraSteps()
             add ("glide", "glide", withExtra (tri, { { "glide", 1 }, { "glidemode", mode }, { "osc1glide", t.first }, { "unison", 1 } }), 72, t.second, 0.1f);
             steps.back().firstNote = 48;
         }
+    // Where a slide starts: from the last key, or from the last note of the voice that plays. Four voices
+    // each on a note of their own, then four in unison, and back.
+    for (int unison : { 0, 1, 0, 3 })
+        phrase ("glide", unison ? "from-unison" : "from-poly", withExtra (tri, { { "glide", 1 }, { "glidemode", 0 }, { "osc1glide", 80 }, { "unison", unison > 0 ? 1 : 0 }, { "unisonmode", unison } }),
+                { 48, 72, 55, 79, 41, 60 }, 0.4f, 0.05f);
     for (int amt : { 63, 95, 111, 143, 159, 191 })
     {
         add ("time-mods", "dc-to-decay",  withExtra (tri, { { "aenvdecay", 64 }, { "aenvsustain", 0 }, { "mod1src", 21 }, { "mod1amt", amt }, { "mod1dest", 34 } }), 60, 2.5f, 0.1f);

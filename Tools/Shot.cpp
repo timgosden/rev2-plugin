@@ -492,6 +492,69 @@ int main (int argc, char** argv)
             std::cout << (ok ? "ok   " : "FAIL ") << "poly seq tie holds the note (" << (off - on) << " samples)" << std::endl;
             failures += ok ? 0 : 1;
         }
+        // In a playing song the song position is the sequencer's clock, 48 ticks to the beat. Keys a
+        // little before, on or after a beat; block sizes that don't divide the beat; a song that starts
+        // part way through; one that loops; one that speeds up.
+        {
+            auto inSong = [&] (double startBeat, double keyBeat, int block, double bpm, double bpmAfter, double loopEnd)
+            {
+                Rev2Engine e;
+                std::vector<double> beats;                          // of every step, counted without the loop
+                std::vector<std::pair<juce::int64, double>> at;     // block starts and their beats
+                e.noteLog = [&] (juce::int64 t, int, int, bool on)
+                {
+                    if (! on) return;
+                    size_t i = at.size() - 1;
+                    while (i > 0 && at[i].first > t) --i;
+                    beats.push_back (at[i].second + (double) (t - at[i].first) * bpm / 60.0 / 48000.0);
+                };
+                e.prepare (48000.0);
+                auto d = gated;
+                set (d, 142, 24);                                   // no rest: three steps, then round again
+                e.setProgram (static_cast<const juce::uint8*> (d.getData()), (int) d.getSize());
+                juce::AudioBuffer<float> buffer (2, block);
+                double beat = startBeat, song = startBeat;
+                bool sent = false;
+                const double wasBpm = bpm;
+                for (juce::int64 done = 0; beat < keyBeat + 3.0; done += block)
+                {
+                    bpm = beat < keyBeat + 1.1 ? wasBpm : bpmAfter;
+                    const double length = block * bpm / 60.0 / 48000.0;
+                    at.push_back ({ done, beat });
+                    e.setTempo (bpm, song);
+                    juce::MidiBuffer midi;
+                    if (! sent && beat + length > keyBeat)
+                    {
+                        midi.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100), juce::jlimit (0, block - 1, (int) std::lround ((keyBeat - beat) / length * block)));
+                        sent = true;
+                    }
+                    e.render (buffer, midi, block);
+                    beat += length;  song += length;
+                    if (song >= loopEnd) song -= 4.0;
+                }
+                return beats;
+            };
+            auto checkSong = [&] (const char* name, const std::vector<double>& got, double first, double grid)
+            {
+                // Within 1 ms of where they should be, at 120 beats a minute.
+                bool ok = got.size() >= 11 && std::abs (got[0] - first) < 0.002;
+                double worst = 0.0;
+                for (size_t i = 1; i < got.size(); ++i)
+                    worst = juce::jmax (worst, std::abs (got[i] - (grid + 0.25 * (double) i)));
+                ok = ok && worst < 0.002;
+                std::cout << (ok ? "ok   " : "FAIL ") << name << ": first step at beat " << juce::String (got.empty() ? -1.0 : got[0], 4) << ", the others within " << juce::String (worst * 500.0, 2) << " ms" << std::endl;
+                failures += ok ? 0 : 1;
+            };
+            for (int block : { 64, 441, 1024 })
+            {
+                checkSong ("song: key on the beat",          inSong (6.37, 8.0,    block, 120, 120, 1e9), 8.0,   8.0);
+                checkSong ("song: key 4 ms early",           inSong (6.37, 7.992,  block, 120, 120, 1e9), 8.0,   8.0);
+                checkSong ("song: key 2 ms late",            inSong (6.37, 8.004,  block, 120, 120, 1e9), 8.004, 8.0);
+                checkSong ("song: key 6 ms late, next tick", inSong (6.37, 8.012,  block, 120, 120, 1e9), 8.0 + 1.0 / 48.0, 8.0 + 1.0 / 48.0);
+                checkSong ("song: loops under the key",      inSong (6.37, 8.0,    block, 120, 120, 9.0), 8.0,   8.0);
+                checkSong ("song: speeds up",                inSong (6.37, 8.0,    block, 120, 150, 1e9), 8.0,   8.0);
+            }
+        }
         // Unison key priority (Key Mode): which key sounds as keys go down and come up.
         {
             auto sounding = [&] (int keyMode, std::vector<std::pair<int, bool>> keys)
