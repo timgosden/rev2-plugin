@@ -234,6 +234,7 @@ private:
     int monoCount[2] = { 0, 0 }, monoNote[2] = { -1, -1 };
     double monoWait[2] = { 0.0, 0.0 };       // samples until a retriggered unison note starts
     MonoKey monoWaitNote[2] {};
+    float monoWaitFrom[2] = { 60.0f, 60.0f };
     bool monoForget (int layer, int note);
     int monoWinner (int layer) const;
     void monoMove (int layer, int note);

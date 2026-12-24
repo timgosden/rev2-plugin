@@ -116,9 +116,18 @@ namespace
     // Glide, measured over two octaves cycle by cycle: a constant rate (Fixed Rate modes) or a fixed
     // time (Fixed Time modes). Seconds for 24 semitones, or seconds for any glide. At 32, 64 and 96
     // the time doubles with every 32 steps, and Fixed Time takes a third longer than Fixed Rate's two
-    // octaves at every setting; 0, 16, 48, 80 and 112 are filled in from that.
-    constexpr float glideRate24[] = { 0.001f, 0.0203f, 0.0338f, 0.048f, 0.0683f, 0.0959f, 0.1347f, 0.548f, 2.23f };
-    constexpr float glideTime[]   = { 0.0013f, 0.027f, 0.0451f, 0.064f, 0.0909f, 0.128f, 0.1796f, 0.731f, 2.975f };
+    // octaves at every setting; 0, 16, 48 and 80 are filled in from that. Above 96 the speed, not the time,
+    // runs straight down to its value at 127: Bock Box!, on 120, slides at 46 to 48 semitones a second
+    // on the play-through, and the straight line says 48.5 (the table's own curve said 21).
+    constexpr float glideRate24[] = { 0.001f, 0.0203f, 0.0338f, 0.048f, 0.0683f, 0.0959f, 0.1347f, 0.262f, 2.23f };
+    constexpr float glideTime[]   = { 0.0013f, 0.027f, 0.0451f, 0.064f, 0.0909f, 0.128f, 0.1796f, 0.349f, 2.975f };
+    inline float glideSeconds (const float* table, float knob)
+    {
+        if (knob <= 96.0f)
+            return knobTable (table, knob);
+        const float slow = 1.0f / table[8], fast = 1.0f / table[6];
+        return 1.0f / (fast + (slow - fast) * (juce::jmin (127.0f, knob) - 96.0f) / 31.0f);
+    }
     inline float semitonesToHz (float s)  { return 8.1758f * std::pow (2.0f, s / 12.0f); }
 
     inline float polyBlep (float t, float dt)
@@ -1150,6 +1159,7 @@ void Rev2Engine::voiceOn (int layer, int note, float velocity, bool sameVoice)
                     v.hush = true;
             monoWait[layer] += 0.0085 * sr;
             monoWaitNote[layer] = { note, velocity };
+            monoWaitFrom[layer] = lastPitch[layer];
             monoNote[layer] = note;
             lastPitch[layer] = (float) note;
             return;
@@ -1414,6 +1424,9 @@ void Rev2Engine::advancePlayers (int samples)
             if (monoWait[layer] <= 0.0)
             {
                 monoWait[layer] = 0.0;
+                // A slide starts from the key pressed before, not from where the last slide had got to:
+                // DoubleWideBass, on glide 115, is on its chord's top note within a tenth of a second.
+                glideNow[layer] = monoWaitFrom[layer];
                 startMono (layer, monoWaitNote[layer].note, monoWaitNote[layer].velocity);
             }
         }
@@ -1930,8 +1943,8 @@ void Rev2Engine::updateVoice (Voice& v)
         // of semitones a second; Fixed Time modes (2, 3) take the same time whatever the interval.
         const auto glide = [&] (float& pitch, float from, float to, float knob)
         {
-            const float rate = l.glideMode >= 2 ? std::abs (to - from) / knobTable (glideTime, knob)
-                                                : 24.0f / knobTable (glideRate24, knob);
+            const float rate = l.glideMode >= 2 ? std::abs (to - from) / glideSeconds (glideTime, knob)
+                                                : 24.0f / glideSeconds (glideRate24, knob);
             const float step = rate * dt, gap = to - pitch;
             pitch = std::abs (gap) <= step ? to : pitch + std::copysign (step, gap);
         };
