@@ -123,6 +123,7 @@ private:
         bool active = false, held = false, sustained = false;
         bool played = false;                   // has sounded since the last reset: it can drone (see startDrones)
         float auHeld = 0.0f, auDc = 0.0f, leak = 0.013f;
+        juce::int64 envFrom = 0;  float ampRan = 1.0f;  // while silent: up to when its envelopes have run on, and how much of its amp envelope's unheard end is over
         juce::int64 silentSince = 0, idleFrom = 0;      // since when it is silent, and up to when its oscillators have run on since
         int settle = 0;                                 // samples its filter still runs on in silence after a new patch (see setProgram)
         float cutoffMod = 0.0f;                         // modulation of the cutoff as it reaches the filter, semitones
@@ -191,6 +192,7 @@ private:
     double stepLength (int layer) const;
     double stepSamples (int layer, int stepIndex) const;
     void runSilentOscillators (Voice&);
+    void runSilentEnvelopes (Voice&);
     void startVoice (Voice&, int layer, int note, float velocity, float detune, int index);
     Voice* findVoice (int layer);
     void startDrones();

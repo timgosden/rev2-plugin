@@ -429,6 +429,58 @@ int main (int argc, char** argv)
             std::cout << (ok ? "ok   " : "FAIL ") << sound.first << " at every rate, dB from 48 kHz:" << line << std::endl;
             failures += ok ? 0 : 1;
         }
+        // A patch loaded half a second after a note with a long filter release starts with the filter still
+        // open, until the voice's amp envelope is over (Trancetta, v0.6.51). Gives the level in dB above
+        // 2 kHz of the first 5 ms of a new patch's note, whose own filter envelope is slow, after a chord on the
+        // patch before.
+        const auto firstMoment = [] (int ampRelease, double wait)
+        {
+            const auto patch = [] (std::vector<std::pair<const char*, int>> settings)
+            {
+                auto d = Rev2Calibrator::plainProgram (juce::MemoryBlock ((size_t) Rev2Params::dataSize, true));
+                for (auto& s : settings)
+                    d[(size_t) Rev2Params::find (s.first)->offset] = (char) s.second;
+                return d;
+            };
+            const auto before = patch ({ { "cutoff", 20 }, { "fenvamt", 254 }, { "fenvsustain", 127 }, { "fenvrelease", 122 }, { "aenvrelease", ampRelease } });
+            auto after = patch ({ { "osc1shape", 0 }, { "noise", 127 }, { "cutoff", 20 }, { "fenvamt", 254 }, { "fenvattack", 60 }, { "fenvsustain", 127 }, { "fenvrelease", 122 } });
+            for (int i = 0; i < Rev2Params::nameLength; ++i)      // a new name: a few bytes alone would count as turned knobs
+                after[(size_t) (Rev2Params::nameOffset + i)] = 'x';
+            Rev2Engine e;
+            e.prepare (48000.0);
+            juce::AudioBuffer<float> buffer (2, 240);
+            juce::IIRFilter high;
+            high.setCoefficients (juce::IIRCoefficients::makeHighPass (48000.0, 2000.0));
+            const auto run = [&] (double seconds, int key, bool on)
+            {
+                juce::MidiBuffer midi;
+                if (key > 0)
+                    midi.addEvent (on ? juce::MidiMessage::noteOn (1, key, (juce::uint8) 100) : juce::MidiMessage::noteOff (1, key), 0);
+                double sum = 0.0;
+                for (int n = juce::roundToInt (seconds * 200.0); --n >= 0; midi.clear())
+                {
+                    e.render (buffer, midi, 240);
+                    high.processSamples (buffer.getWritePointer (0), 240);
+                    for (int i = 0; i < 240; ++i)
+                        sum += juce::square ((double) buffer.getSample (0, i));
+                }
+                return sum;
+            };
+            e.setProgram (static_cast<const juce::uint8*> (before.getData()), (int) before.getSize());
+            for (int key = 48; key < 56; ++key)       // all eight voices
+                run (0.05, key, true);
+            for (int key = 48; key < 56; ++key)
+                run (0.005, key, false);
+            run (wait, 0, false);
+            e.setProgram (static_cast<const juce::uint8*> (after.getData()), (int) after.getSize());
+            run (0.25, 0, false);
+            return 10.0 * std::log10 (run (0.005, 60, true) + 1.0e-20);
+        };
+        const double running = firstMoment (37, 0.5), over = firstMoment (0, 0.5);
+        const bool carries = running > over + 15.0;
+        std::cout << (carries ? "ok   " : "FAIL ") << "filter still open after a patch change: " << juce::String (running - over, 1)
+                  << " dB more at a note's start while the amp envelope runs than when it is over" << std::endl;
+        failures += carries ? 0 : 1;
         std::cout << (failures == 0 ? "ALL PASS voices" : "FAILED voices") << std::endl;
         return failures == 0 ? 0 : 1;
     }

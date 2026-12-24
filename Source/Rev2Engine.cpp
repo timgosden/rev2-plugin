@@ -712,12 +712,19 @@ void Rev2Engine::setProgram (const juce::uint8* data, int size)
         std::copy (data, data + Rev2Params::dataSize, lastProgram.begin());
     if (changed > 12)
         restartEffectLfos();
-    // A new patch starts its silent voices' envelopes from zero; a voice still sounding carries on.
+    // A new patch starts its resting voices' envelopes from zero; a voice that hasn't rested yet carries on,
+    // also when it can't be heard any more. Rests means that the amp envelope is over, see runSilentEnvelopes:
+    // Trancetta comes half a second after a patch with a long filter release, and its filter is wide open from
+    // the first moment (from zero, 3 kHz up was 12 to 30 dB too weak for 10 ms). On the 300-patch play-through
+    // that touches 34 patches and Trancetta, Ensembull, Thx4TheMemory and Melt-Fi gain most. Keeping the
+    // envelopes of the resting voices too is wrong: Wave's chord is then 8 dB further off.
     if (changed > 12)
         for (auto& v : voices)
             if (! v.active)
             {
-                v.fenv.level = v.env3.level = 0.0f;
+                runSilentEnvelopes (v);
+                if (v.ampRan > 0.9999f)
+                    v.fenv.level = v.env3.level = 0.0f;
                 // Its filter runs on behind the closed VCA and settles into the new patch. Without this the
                 // next note started from what the last patch had left there: up to 17 dB too much click on
                 // Lost In Octavia's 65 Hz filter (300-patch play-through).
@@ -988,6 +995,26 @@ void Rev2Engine::runSilentOscillators (Voice& v)
     v.idleFrom = sampleTime;
 }
 
+// The filter envelope and Envelope 3 go on dying away after the VCA has closed, so a voice
+// that is used again picks them up where they have got to, not at zero (300-patch
+// play-through, 23 Dec: Rezo Concertina, Drank and Melt-Fi gain 6 points each, none lose).
+// They stop when the amp envelope itself has run out, and hold what they have: with its release
+// at 8 (Rezo Concertina) the filter of every new note starts as open as the last one left it, at
+// 12 (Rev2 Horns) nearly so, and at 29 (Melt-Fi) it goes on falling for a second or more. All
+// three fit an amp envelope that counts as over near a billionth of its height (30 bits).
+void Rev2Engine::runSilentEnvelopes (Voice& v)
+{
+    const auto& l = layers[v.layer];
+    const float whole = envTime (modKnob (l.aenv.release, v.aenv.knobAdd[2])) * releaseTauScale * 15.6f;      // from 0.006, where the voice falls silent here
+    const float ran = juce::jmin ((1.0f - v.ampRan) * whole, (float) ((double) (sampleTime - v.envFrom) / sr));
+    if (v.fenv.stage == EnvState::release)
+        v.fenv.advance (l.fenv, ran, false);
+    if (v.env3.stage == EnvState::release)
+        v.env3.advance (l.env3, ran, false);
+    v.ampRan += ran / whole;
+    v.envFrom = sampleTime;
+}
+
 void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, float detune, int index)
 {
     const auto& l = layers[layer];
@@ -1068,19 +1095,9 @@ void Rev2Engine::startVoice (Voice& v, int layer, int note, float velocity, floa
         v.offset = v.offsetTarget = 0.0f;
         v.offsetCold = true;
         v.aenv.level = 0.0f;
-        // The filter envelope and Envelope 3 go on dying away after the VCA has closed, so a voice
-        // that is used again picks them up where they have got to, not at zero (300-patch
-        // play-through, 23 Dec: Rezo Concertina, Drank and Melt-Fi gain 6 points each, none lose).
-        // They stop when the amp envelope itself has run out, and hold what they have: with its release
-        // at 8 (Rezo Concertina) the filter of every new note starts as open as the last one left it, at
-        // 12 (Rev2 Horns) nearly so, and at 29 (Melt-Fi) it goes on falling for a second or more. All
-        // three fit an amp envelope that counts as over near a billionth of its height (30 bits).
-        const float runsOn = envTime (modKnob (l.aenv.release, v.aenv.knobAdd[2])) * releaseTauScale * 15.6f;      // from 0.006, where the voice falls silent here
-        const float idle = juce::jmin (runsOn, (float) ((double) (sampleTime - v.silentSince) / sr));
+        runSilentEnvelopes (v);
         for (auto* e : { &v.fenv, &v.env3 })
-            if (e->stage == EnvState::release)
-                e->advance (e == &v.fenv ? l.fenv : l.env3, idle, false);
-            else
+            if (e->stage != EnvState::release)
                 e->level = 0.0f;
         // The oscillators run on at their last pitch while the voice is silent, so stacked voices with
         // Slop and Detune at 0 stand in the same phase to each other on every note. On the Rev2 such a
@@ -1959,7 +1976,8 @@ void Rev2Engine::updateVoice (Voice& v, bool silent, bool starting)
         if (v.gain < 0.0002f)
         {
             v.active = false;
-            v.silentSince = v.idleFrom = sampleTime;
+            v.silentSince = v.idleFrom = v.envFrom = sampleTime;
+            v.ampRan = 0.0f;
         }
         return;
     }
