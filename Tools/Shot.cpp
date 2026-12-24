@@ -342,6 +342,7 @@ int main (int argc, char** argv)
         auto check = [&failures] (const char* name, int layerMode, std::vector<int> wantA, std::vector<int> wantB)
         {
             juce::MemoryBlock program ((size_t) Rev2Params::dataSize, true);
+            program[139] = program[1024 + 139] = 1;                          // sequencer type Poly, not playing
             program[231] = (char) layerMode;  program[232] = (char) 60;      // Layers and Split, see Rev2Params
             Rev2Engine e;
             e.prepare (48000.0);
@@ -368,7 +369,7 @@ int main (int argc, char** argv)
     {
         // Arpeggiator and sequencer checks on the engine alone: which notes start, and when.
         struct Event { juce::int64 t; int note; bool on; };
-        auto base = [] { juce::MemoryBlock d ((size_t) Rev2Params::dataSize, true); return d; };
+        auto base = [] { juce::MemoryBlock d ((size_t) Rev2Params::dataSize, true); d[139] = d[1024 + 139] = 1; return d; };   // sequencer type Poly, not playing
         auto set = [] (juce::MemoryBlock& d, int offset, int value) { d[(size_t) offset] = (char) value; };
         auto run = [] (const juce::MemoryBlock& program, bool seqPlay, std::vector<int> keys, int block, double seconds)
         {
@@ -457,10 +458,15 @@ int main (int argc, char** argv)
             failures += ok ? 0 : 1;
         }
         {
-            auto plain = gated;
-            set (plain, 111, 0);     // no destination: the key just plays
-            const auto n = ons (run (plain, false, { 60 }, 256, 1.0));
-            const bool once = n.size() == 1;
+            // It gates the keys even with no destination on any track. Set to Poly and not playing,
+            // it leaves them alone.
+            auto bare = gated;
+            set (bare, 111, 0);
+            const bool gates = ons (run (bare, false, { 60 }, 256, 1.0)).size() >= 5;
+            std::cout << (gates ? "ok   " : "FAIL ") << "gated seq runs with no destination" << std::endl;
+            failures += gates ? 0 : 1;
+            set (bare, 139, 1);
+            const bool once = ons (run (bare, false, { 60 }, 256, 1.0)).size() == 1;
             std::cout << (once ? "ok   " : "FAIL ") << "key plays once when nothing is running" << std::endl;
             failures += once ? 0 : 1;
         }

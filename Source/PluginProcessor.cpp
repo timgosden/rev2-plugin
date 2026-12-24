@@ -1187,6 +1187,9 @@ juce::MemoryBlock Rev2LinkProcessor::initProgram()
             data[(size_t) (Rev2Params::nameOffset + layer * Rev2Params::layerBOffset + i)] = name[i];
         if (auto* d = Rev2Params::find ("seqmode"))
             data[(size_t) (d->offset + layer * Rev2Params::layerBOffset)] = (char) d->min;
+        // Poly, which waits for Play: a Gated sequencer gates every held note, set up or not.
+        if (auto* d = Rev2Params::find ("seqtype"))
+            data[(size_t) (d->offset + layer * Rev2Params::layerBOffset)] = 1;
     }
     return data;
 }
