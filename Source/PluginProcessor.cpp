@@ -103,6 +103,7 @@ void Rev2LinkProcessor::prepareToPlay (double sr, int)
     }
     sampleRate = sr;
     engine.prepare (sr);
+    engine.seedRandom (juce::Random::getSystemRandom().nextInt64());   // two instances must not hiss and drift in step
     engineDelay.setSize (2, (int) (sr * 0.25) + 1);
     engineDelay.clear();
     engineDelayPos = 0;

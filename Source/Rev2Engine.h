@@ -197,7 +197,8 @@ private:
     float dcCoeff = 0.0001f, voiceDcCoeff = 0.0002f, auDcCoeff = 0.001f, dcState[2][2][2] = {};   // bus, stage, side
     struct FloorNoise { float pink[7] = {}; float lp = 0.0f, brown = 0.0f; };
     FloorNoise floorNoise[3];                           // shared, left only, right only
-    juce::Random floorRandom;
+    juce::Random floorRandom, noiseRandom;
+    std::vector<float> sharedNoise;       // one noise for all the voices, a stretch at a time (see renderVoice)
     float sideLean = 1.0f;
     float noiseFloorGain = 0.0f, floorHpCoeff = 0.0f, floorBrownCoeff = 0.0f, floorWhiteScale = 1.0f;
     // Audio Out mod source: what the voices of each layer put out together (after their VCAs),

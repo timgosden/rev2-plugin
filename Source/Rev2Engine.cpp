@@ -495,6 +495,7 @@ void Rev2Engine::prepare (double sampleRate)
     hostChunk[bus].setSize (2, osChunk);
     effects[bus].prepare (sampleRate, osFactor);
     }
+    sharedNoise.assign ((size_t) juce::jmax (256, osFactor * osChunk), 0.0f);     // 256: a cold voice's run-in, see startVoice
     noiseScale = std::sqrt ((float) osFactor);         // same in-band noise level as at the host rate
     noiseCoeff = 1.0f - std::exp (-6.2832f * 60000.0f / (float) osr);
     hissPeriod = juce::jmax (1, juce::roundToInt ((float) osr / 2000.0f));
@@ -847,6 +848,7 @@ static juce::int64 mixSeed (juce::int64 seed, juce::int64 count)
 void Rev2Engine::seedRandom (juce::int64 seed, bool scatterLfos)
 {
     random.setSeed (seed);
+    noiseRandom.setSeed (mixSeed (seed, -20));
     drawSeed = seed;
     drawClock = clock;
     for (int i = 0; i < maxVoices; ++i)
@@ -2317,10 +2319,14 @@ void Rev2Engine::renderVoice (Voice& v, float* left, float* right, int n, int un
         // loads the resonance loop: with noise all the way up to half the oversampled rate the loop gave
         // way too early, and with resonance up the noise came out 1 dB loud under the cutoff and 1 dB weak
         // on it (CALIBRATE's noise through the filter, 1.63 dB out on average before, 1.44 after).
+        // All the voices are fed the same noise, so it adds up like one sound: twice the voices is 6 dB
+        // more noise, not 3. On the play-through Cats In Space (four voices in unison) was 5 to 6 dB short
+        // of hiss with a noise per voice, and gains 20 points this way; Jungleizer, CR Box and CloudyBass
+        // gain 6 to 7.
         float noise = 0.0f;
         if (v.noiseLevel > 0.0f)
         {
-            v.noiseTop[0] += noiseCoeff * ((v.draw.nextFloat() * 2.0f - 1.0f) * v.noiseLevel * noiseScale - v.noiseTop[0]);
+            v.noiseTop[0] += noiseCoeff * (sharedNoise[(size_t) i] * v.noiseLevel * noiseScale - v.noiseTop[0]);
             noise = v.noiseTop[1] += noiseCoeff * (v.noiseTop[0] - v.noiseTop[1]);
         }
         v.offset += offsetStep;
@@ -2513,6 +2519,9 @@ void Rev2Engine::render (juce::AudioBuffer<float>& buffer, const juce::MidiBuffe
             if (event != midi.cend())
                 n = juce::jmin (n, (*event).samplePosition - abs);
             n = juce::jmax (1, n);
+
+            for (int i = 0; i < osFactor * n; ++i)
+                sharedNoise[(size_t) i] = noiseRandom.nextFloat() * 2.0f - 1.0f;
 
             const bool control = tickPos == 0;
             if (control)
