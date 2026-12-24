@@ -50,6 +50,7 @@ int main (int argc, char** argv)
             if (syx.getSize() > 5)
                 own = Rev2Patch::unpack (static_cast<const juce::uint8*> (syx.getData()) + 4, (int) syx.getSize() - 5);
         }
+        set (base, "fxdiv", 3);    // what the Rev2 held in every run made before this value was known
         if (auto* b = manifest["base"].getDynamicObject())
             for (auto& kv : b->getProperties())
                 set (base, kv.name.toString(), (int) kv.value);
@@ -61,8 +62,6 @@ int main (int argc, char** argv)
             for (auto& st : *list)
             {
                 const auto file = st["file"].toString();
-                if (only.isNotEmpty() && ! file.contains (only))
-                    continue;
                 auto prog = (bool) st["ownPatch"] && own.getSize() > 0 ? own : base;
                 const bool keep = (bool) st["keep"];   // a phrase: the patch is not sent again
                 // What is sounding carries on through the patch send (see below). In the bank run
@@ -109,21 +108,60 @@ int main (int argc, char** argv)
             }
 
         for (auto& [file, events] : files)
-        {
             std::stable_sort (events.begin(), events.end(), [] (const Ev& x, const Ev& y) { return x.at < y.at; });
+        const std::vector<Ev>* before = nullptr;   // the file recorded just before this one
+        juce::int64 beforeLength = 0;
+        for (auto& [file, fileEvents] : files)
+        {
+            const auto* previous = std::exchange (before, &fileEvents);
+            const auto previousLength = std::exchange (beforeLength, lengths[file]);
+            if (only.isNotEmpty() && ! file.contains (only))
+                continue;
+            // The run went straight on from one file to the next, so where a patch send leaves
+            // the voices sounding, a file's first note starts on top of the last file's tails:
+            // the last 20 s of that file are played first, unrecorded. (Without this the first
+            // pad note of round 4's level test looked 10 dB off.)
+            std::vector<Ev> events;
+            if (previous != nullptr && ! fileEvents.empty() && fileEvents.front().carry)
+                for (auto& e : *previous)
+                    if (e.at >= previousLength - (juce::int64) (20.0 * rate) && (! events.empty() || e.kind == 0))
+                    {
+                        events.push_back (e);
+                        events.back().at -= previousLength;
+                    }
+            const juce::int64 leadIn = events.empty() ? 0 : (-events.front().at + 63) / 64 * 64;
+            events.insert (events.end(), fileEvents.begin(), fileEvents.end());
             Rev2Engine engine;
             engine.prepare (rate);
             if (const char* nz = std::getenv ("REV2_NOISE_DB")) engine.setNoiseFloor (juce::Decibels::decibelsToGain ((float) std::atof (nz)));
+            if (const char* lean = std::getenv ("REV2_LEAN")) engine.setSideLean ((float) std::atof (lean));
             // The Rev2 played layer A on every note of the split patches in the play-through
             // recording; a manifest copy with this set is rendered the same way.
             if ((bool) manifest["splitNotesPlayLayerA"]) engine.setSplitAtKey (false);
+            engine.setNormalVoices (4);   // as recorded, see Rev2Engine::findVoice
+            // With VCA Level up the Rev2's eight voices drone on their last notes. The test plays
+            // everything on the first voice, so the others hold whatever was played before the
+            // run. Read off the drone itself in the first CALIBRATE recording (pairs of voices on
+            // four notes, as a four-note chord played twice leaves them).
+            if (manifest["steps"].size() > 1000 && file.startsWith ("24-"))
+                engine.setIdleNotes ({ 60, 48, 67, 72, 60, 48, 67, 72 });
+            else if (manifest["steps"].size() > 1000 && (file.startsWith ("26-") || file.startsWith ("27-")))
+                engine.setIdleNotes ({ 60, 67, 69, 76, 60, 67, 69, 76 });
             const int block = 64;
             const auto total = lengths[file] + block;
             juce::AudioBuffer<float> out (2, (int) total), buffer (2, block);
             out.clear();
             size_t next = 0;
-            for (juce::int64 pos = 0; pos + block <= total; pos += block)
+            // REV2_SKIP: jump over long silences (free LFOs then stand still, so only compare such
+            // renders with each other). Makes a run of a few patches out of a long file quick.
+            const bool skip = std::getenv ("REV2_SKIP") != nullptr;
+            int silentBlocks = 0;
+            for (juce::int64 pos = -leadIn; pos + block <= total; pos += block)
             {
+                if (skip && silentBlocks > 750 && next < events.size() && events[next].at > pos + 48000)
+                    pos += (events[next].at - pos - 24000) / block * block;
+                if (skip && silentBlocks > 750 && next >= events.size())
+                    break;
                 juce::MidiBuffer midi;
                 while (next < events.size() && events[next].at < pos + block)
                 {
@@ -140,20 +178,26 @@ int main (int argc, char** argv)
                         else
                             engine.resetKeepingPitches();   // the Rev2's voice is still at the last step's pitch
                         engine.setProgram (static_cast<const juce::uint8*> (e.prog.getData()), (int) e.prog.getSize());
+                        engine.restartEffectLfos (0.137f);   // measured: 0.25 s from sending a patch to the note, but the effect LFO is only 0.113 s into its sweep
                         // Bank run: each patch gets its own random draws, so a change that touches
                         // some patches leaves the others' renders as they were.
                         // REV2_TAKE=n gives every step other random draws: a second take of the
                         // same notes, for measuring how far two takes of one thing differ.
                         static const juce::int64 take = std::getenv ("REV2_TAKE") != nullptr ? std::atoll (std::getenv ("REV2_TAKE")) : 0;
+                        // REV2_SCATTER=1 starts each bank patch's (2: every step's) LFOs anywhere in their cycle, for judging
+                        // a change on more than the one set of phases a straight run gives.
+                        static const bool scatter = std::getenv ("REV2_SCATTER") != nullptr;
+                        static const bool scatterAll = scatter && std::atoi (std::getenv ("REV2_SCATTER")) == 2;
                         if (e.bank || take != 0)
-                            engine.seedRandom (0x5265763211LL + e.at + take * 104729);
+                            engine.seedRandom (0x5265763211LL + e.at + take * 104729, scatterAll || (e.bank && scatter));
                     }
                     else if (e.kind == 1) midi.addEvent (juce::MidiMessage::noteOn (1, e.note, (juce::uint8) e.vel), offset);
                     else                  midi.addEvent (juce::MidiMessage::noteOff (1, e.note), offset);
                 }
                 buffer.clear();
                 engine.render (buffer, midi, block);
-                for (int c = 0; c < 2; ++c)
+                silentBlocks = buffer.getMagnitude (0, block) < 1.0e-5f ? silentBlocks + 1 : 0;
+                for (int c = 0; c < 2 && pos >= 0; ++c)
                     out.copyFrom (c, (int) pos, buffer, c, 0, block);
             }
             const auto wav = outDir.getChildFile (file).withFileExtension ("wav");
@@ -161,7 +205,7 @@ int main (int argc, char** argv)
             if (auto stream = wav.createOutputStream())
                 if (auto w = std::unique_ptr<juce::AudioFormatWriter> (juce::WavAudioFormat().createWriterFor (stream.release(), rate, 2, 24, {}, 0)))
                     w->writeFromAudioSampleBuffer (out, 0, out.getNumSamples());
-            std::cout << file << " " << events.size() << " events" << std::endl;
+            std::cout << file << " " << fileEvents.size() << " events" << std::endl;
         }
         return 0;
     }
@@ -178,6 +222,8 @@ int main (int argc, char** argv)
         bool ok = true;
         for (auto& d : Rev2Params::all())
         {
+            if (d.nrpn < 0)
+                continue;    // the Rev2 has no known message for it
             for (int layer = 0; layer < (d.global ? 1 : 2); ++layer)
             {
                 const int want = juce::jlimit (d.min, d.max, d.max > 0 ? (d.min + d.max) / 2 + 1 : 0);
@@ -309,11 +355,178 @@ int main (int argc, char** argv)
                   << " programDumpBytes " << programDumpBytes << std::endl;
         return same && sevenBit && recognised && programDumpBytes == 2346 ? 0 : 1;
     }
+    if (argc > 1 && juce::String (argv[1]) == "voicetest")
+    {
+        // How the 8 voices are shared out: all 8 to a Normal patch, 4 a layer when stacked or split.
+        int failures = 0;
+        auto check = [&failures] (const char* name, int layerMode, std::vector<int> wantA, std::vector<int> wantB)
+        {
+            juce::MemoryBlock program ((size_t) Rev2Params::dataSize, true);
+            program[139] = program[1024 + 139] = 1;                          // sequencer type Poly, not playing
+            program[231] = (char) layerMode;  program[232] = (char) 60;      // Layers and Split, see Rev2Params
+            Rev2Engine e;
+            e.prepare (48000.0);
+            e.setProgram (static_cast<const juce::uint8*> (program.getData()), (int) program.getSize());
+            juce::AudioBuffer<float> buffer (2, 256);
+            for (int k = 0; k < 10; ++k)      // ten keys, one after the other: 54 to 58 and 64 to 68
+            {
+                juce::MidiBuffer midi;
+                midi.addEvent (juce::MidiMessage::noteOn (1, k < 5 ? 54 + k : 59 + k, (juce::uint8) 100), 0);
+                e.render (buffer, midi, 256);
+            }
+            const auto a = e.heldNotes (0), b = e.heldNotes (1);
+            const bool ok = a == wantA && b == wantB;
+            std::cout << (ok ? "ok   " : "FAIL ") << name << ": layer A holds " << a.size() << ", layer B " << b.size() << std::endl;
+            failures += ok ? 0 : 1;
+        };
+        check ("normal", 0, { 56, 57, 58, 64, 65, 66, 67, 68 }, {});
+        check ("stack", 1, { 65, 66, 67, 68 }, { 65, 66, 67, 68 });
+        check ("split", 2, { 55, 56, 57, 58 }, { 65, 66, 67, 68 });
+        // As loud at every rate the host may run at: until v0.6.50 noise was 3 dB down at 88.2 and 96 kHz.
+        const auto levelAt = [] (double rate, std::vector<std::pair<const char*, int>> settings)
+        {
+            auto d = Rev2Calibrator::plainProgram (juce::MemoryBlock ((size_t) Rev2Params::dataSize, true));
+            for (auto& s : settings)
+                d[(size_t) Rev2Params::find (s.first)->offset] = (char) s.second;
+            Rev2Engine e;
+            e.prepare (rate);
+            e.setProgram (static_cast<const juce::uint8*> (d.getData()), (int) d.getSize());
+            juce::AudioBuffer<float> buffer (2, 256);
+            juce::MidiBuffer midi;
+            midi.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100), 0);
+            juce::IIRFilter high, low;             // 300 Hz to 6 kHz, the same band at every rate
+            high.setCoefficients (juce::IIRCoefficients::makeHighPass (rate, 300.0));
+            low.setCoefficients (juce::IIRCoefficients::makeLowPass (rate, 6000.0));
+            double sum = 0.0;
+            const auto total = (juce::int64) (3.0 * rate), from = (juce::int64) (0.3 * rate);
+            for (juce::int64 at = 0; at < total; at += 256, midi.clear())
+            {
+                e.render (buffer, midi, 256);
+                high.processSamples (buffer.getWritePointer (0), 256);
+                low.processSamples (buffer.getWritePointer (0), 256);
+                for (int i = 0; i < 256; ++i)
+                    if (at + i >= from)
+                        sum += juce::square ((double) buffer.getSample (0, i));
+            }
+            return 10.0 * std::log10 (sum / (double) (total - from) + 1.0e-20);
+        };
+        const std::vector<std::pair<juce::String, std::vector<std::pair<const char*, int>>>> sounds {
+            { "noise", { { "osc1shape", 0 }, { "noise", 127 } } },
+            { "noise through the filter", { { "osc1shape", 0 }, { "noise", 127 }, { "cutoff", 116 }, { "reso", 64 } } },
+            { "saw", {} },
+            { "ringing filter", { { "osc1shape", 0 }, { "cutoff", 84 }, { "reso", 127 } } } };
+        for (auto& sound : sounds)
+        {
+            const double want = levelAt (48000.0, sound.second);
+            juce::String line;
+            bool ok = want > -80.0;
+            for (double rate : { 44100.0, 88200.0, 96000.0, 176400.0, 192000.0 })
+            {
+                const double off = levelAt (rate, sound.second) - want;
+                ok = ok && std::abs (off) < 0.35;
+                line << "  " << juce::String (rate / 1000.0, 1) << ": " << juce::String (off, 2);
+            }
+            std::cout << (ok ? "ok   " : "FAIL ") << sound.first << " at every rate, dB from 48 kHz:" << line << std::endl;
+            failures += ok ? 0 : 1;
+        }
+        // A patch loaded half a second after a note with a long filter release starts with the filter still
+        // open, until the voice's amp envelope is over (Trancetta, v0.6.51). Gives the level in dB above
+        // 2 kHz of the first 5 ms of a new patch's note, whose own filter envelope is slow, after a chord on the
+        // patch before.
+        const auto firstMoment = [] (int ampRelease, double wait)
+        {
+            const auto patch = [] (std::vector<std::pair<const char*, int>> settings)
+            {
+                auto d = Rev2Calibrator::plainProgram (juce::MemoryBlock ((size_t) Rev2Params::dataSize, true));
+                for (auto& s : settings)
+                    d[(size_t) Rev2Params::find (s.first)->offset] = (char) s.second;
+                return d;
+            };
+            const auto before = patch ({ { "cutoff", 20 }, { "fenvamt", 254 }, { "fenvsustain", 127 }, { "fenvrelease", 122 }, { "aenvrelease", ampRelease } });
+            auto after = patch ({ { "osc1shape", 0 }, { "noise", 127 }, { "cutoff", 20 }, { "fenvamt", 254 }, { "fenvattack", 60 }, { "fenvsustain", 127 }, { "fenvrelease", 122 } });
+            for (int i = 0; i < Rev2Params::nameLength; ++i)      // a new name: a few bytes alone would count as turned knobs
+                after[(size_t) (Rev2Params::nameOffset + i)] = 'x';
+            Rev2Engine e;
+            e.prepare (48000.0);
+            juce::AudioBuffer<float> buffer (2, 240);
+            juce::IIRFilter high;
+            high.setCoefficients (juce::IIRCoefficients::makeHighPass (48000.0, 2000.0));
+            const auto run = [&] (double seconds, int key, bool on)
+            {
+                juce::MidiBuffer midi;
+                if (key > 0)
+                    midi.addEvent (on ? juce::MidiMessage::noteOn (1, key, (juce::uint8) 100) : juce::MidiMessage::noteOff (1, key), 0);
+                double sum = 0.0;
+                for (int n = juce::roundToInt (seconds * 200.0); --n >= 0; midi.clear())
+                {
+                    e.render (buffer, midi, 240);
+                    high.processSamples (buffer.getWritePointer (0), 240);
+                    for (int i = 0; i < 240; ++i)
+                        sum += juce::square ((double) buffer.getSample (0, i));
+                }
+                return sum;
+            };
+            e.setProgram (static_cast<const juce::uint8*> (before.getData()), (int) before.getSize());
+            for (int key = 48; key < 56; ++key)       // all eight voices
+                run (0.05, key, true);
+            for (int key = 48; key < 56; ++key)
+                run (0.005, key, false);
+            run (wait, 0, false);
+            e.setProgram (static_cast<const juce::uint8*> (after.getData()), (int) after.getSize());
+            run (0.25, 0, false);
+            return 10.0 * std::log10 (run (0.005, 60, true) + 1.0e-20);
+        };
+        const double running = firstMoment (37, 0.5), over = firstMoment (0, 0.5);
+        const bool carries = running > over + 15.0;
+        std::cout << (carries ? "ok   " : "FAIL ") << "filter still open after a patch change: " << juce::String (running - over, 1)
+                  << " dB more at a note's start while the amp envelope runs than when it is over" << std::endl;
+        failures += carries ? 0 : 1;
+        // Key Step: every key moves every voice on one step, from its own place, and a new patch leaves them there.
+        {
+            juce::MemoryBlock d ((size_t) Rev2Params::dataSize, true);
+            d[139] = 0;  d[138] = 4;  d[1024 + 139] = 1;                 // layer A gated in Key Step, B Poly
+            d[111] = 1;                                                  // track 1 to osc 1
+            for (int step = 0; step < 16; ++step)
+                d[(size_t) (140 + step)] = (char) (2 * step);
+            Rev2Engine e;
+            e.prepare (48000.0);
+            juce::AudioBuffer<float> buffer (2, 256);
+            const auto load = [&] (char name)
+            {
+                for (int i = 0; i < Rev2Params::nameLength; ++i)
+                    d[(size_t) (Rev2Params::nameOffset + i)] = name;
+                e.setProgram (static_cast<const juce::uint8*> (d.getData()), (int) d.getSize());
+            };
+            load ('a');
+            int from[8];
+            bool apart = false;
+            for (int slot = 0; slot < 8; ++slot)
+            {
+                from[slot] = e.stepPlace (slot, 0);
+                apart = apart || from[slot] != from[0];
+            }
+            for (int k = 0; k < 5; ++k)
+            {
+                if (k == 3)
+                    load ('b');
+                juce::MidiBuffer midi;
+                midi.addEvent (juce::MidiMessage::noteOn (1, 60 + k, (juce::uint8) 100), 0);
+                e.render (buffer, midi, 256);
+            }
+            bool ok = apart;
+            for (int slot = 0; slot < 8; ++slot)
+                ok = ok && e.stepPlace (slot, 0) == ((from[slot] + 5) & 15);
+            std::cout << (ok ? "ok   " : "FAIL ") << "Key Step: eight voices with places of their own, five keys on across a patch change" << std::endl;
+            failures += ok ? 0 : 1;
+        }
+        std::cout << (failures == 0 ? "ALL PASS voices" : "FAILED voices") << std::endl;
+        return failures == 0 ? 0 : 1;
+    }
     if (argc > 1 && juce::String (argv[1]) == "seqtest")
     {
         // Arpeggiator and sequencer checks on the engine alone: which notes start, and when.
         struct Event { juce::int64 t; int note; bool on; };
-        auto base = [] { juce::MemoryBlock d ((size_t) Rev2Params::dataSize, true); return d; };
+        auto base = [] { juce::MemoryBlock d ((size_t) Rev2Params::dataSize, true); d[139] = d[1024 + 139] = 1; return d; };   // sequencer type Poly, not playing
         auto set = [] (juce::MemoryBlock& d, int offset, int value) { d[(size_t) offset] = (char) value; };
         auto run = [] (const juce::MemoryBlock& program, bool seqPlay, std::vector<int> keys, int block, double seconds)
         {
@@ -402,10 +615,15 @@ int main (int argc, char** argv)
             failures += ok ? 0 : 1;
         }
         {
-            auto plain = gated;
-            set (plain, 111, 0);     // no destination: the key just plays
-            const auto n = ons (run (plain, false, { 60 }, 256, 1.0));
-            const bool once = n.size() == 1;
+            // It gates the keys even with no destination on any track. Set to Poly and not playing,
+            // it leaves them alone.
+            auto bare = gated;
+            set (bare, 111, 0);
+            const bool gates = ons (run (bare, false, { 60 }, 256, 1.0)).size() >= 5;
+            std::cout << (gates ? "ok   " : "FAIL ") << "gated seq runs with no destination" << std::endl;
+            failures += gates ? 0 : 1;
+            set (bare, 139, 1);
+            const bool once = ons (run (bare, false, { 60 }, 256, 1.0)).size() == 1;
             std::cout << (once ? "ok   " : "FAIL ") << "key plays once when nothing is running" << std::endl;
             failures += once ? 0 : 1;
         }
@@ -429,6 +647,69 @@ int main (int argc, char** argv)
             const bool ok = on >= 0 && off >= 0 && std::abs ((off - on) - 9000) <= 32;
             std::cout << (ok ? "ok   " : "FAIL ") << "poly seq tie holds the note (" << (off - on) << " samples)" << std::endl;
             failures += ok ? 0 : 1;
+        }
+        // In a playing song the song position is the sequencer's clock, 48 ticks to the beat. Keys a
+        // little before, on or after a beat; block sizes that don't divide the beat; a song that starts
+        // part way through; one that loops; one that speeds up.
+        {
+            auto inSong = [&] (double startBeat, double keyBeat, int block, double bpm, double bpmAfter, double loopEnd)
+            {
+                Rev2Engine e;
+                std::vector<double> beats;                          // of every step, counted without the loop
+                std::vector<std::pair<juce::int64, double>> at;     // block starts and their beats
+                e.noteLog = [&] (juce::int64 t, int, int, bool on)
+                {
+                    if (! on) return;
+                    size_t i = at.size() - 1;
+                    while (i > 0 && at[i].first > t) --i;
+                    beats.push_back (at[i].second + (double) (t - at[i].first) * bpm / 60.0 / 48000.0);
+                };
+                e.prepare (48000.0);
+                auto d = gated;
+                set (d, 142, 24);                                   // no rest: three steps, then round again
+                e.setProgram (static_cast<const juce::uint8*> (d.getData()), (int) d.getSize());
+                juce::AudioBuffer<float> buffer (2, block);
+                double beat = startBeat, song = startBeat;
+                bool sent = false;
+                const double wasBpm = bpm;
+                for (juce::int64 done = 0; beat < keyBeat + 3.0; done += block)
+                {
+                    bpm = beat < keyBeat + 1.1 ? wasBpm : bpmAfter;
+                    const double length = block * bpm / 60.0 / 48000.0;
+                    at.push_back ({ done, beat });
+                    e.setTempo (bpm, song);
+                    juce::MidiBuffer midi;
+                    if (! sent && beat + length > keyBeat)
+                    {
+                        midi.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100), juce::jlimit (0, block - 1, (int) std::lround ((keyBeat - beat) / length * block)));
+                        sent = true;
+                    }
+                    e.render (buffer, midi, block);
+                    beat += length;  song += length;
+                    if (song >= loopEnd) song -= 4.0;
+                }
+                return beats;
+            };
+            auto checkSong = [&] (const char* name, const std::vector<double>& got, double first, double grid)
+            {
+                // Within 1 ms of where they should be, at 120 beats a minute.
+                bool ok = got.size() >= 11 && std::abs (got[0] - first) < 0.002;
+                double worst = 0.0;
+                for (size_t i = 1; i < got.size(); ++i)
+                    worst = juce::jmax (worst, std::abs (got[i] - (grid + 0.25 * (double) i)));
+                ok = ok && worst < 0.002;
+                std::cout << (ok ? "ok   " : "FAIL ") << name << ": first step at beat " << juce::String (got.empty() ? -1.0 : got[0], 4) << ", the others within " << juce::String (worst * 500.0, 2) << " ms" << std::endl;
+                failures += ok ? 0 : 1;
+            };
+            for (int block : { 64, 441, 1024 })
+            {
+                checkSong ("song: key on the beat",          inSong (6.37, 8.0,    block, 120, 120, 1e9), 8.0,   8.0);
+                checkSong ("song: key 4 ms early",           inSong (6.37, 7.992,  block, 120, 120, 1e9), 8.0,   8.0);
+                checkSong ("song: key 2 ms late",            inSong (6.37, 8.004,  block, 120, 120, 1e9), 8.004, 8.0);
+                checkSong ("song: key 6 ms late, next tick", inSong (6.37, 8.012,  block, 120, 120, 1e9), 8.0 + 1.0 / 48.0, 8.0 + 1.0 / 48.0);
+                checkSong ("song: loops under the key",      inSong (6.37, 8.0,    block, 120, 120, 9.0), 8.0,   8.0);
+                checkSong ("song: speeds up",                inSong (6.37, 8.0,    block, 120, 150, 1e9), 8.0,   8.0);
+            }
         }
         // Unison key priority (Key Mode): which key sounds as keys go down and come up.
         {
@@ -949,12 +1230,44 @@ int main (int argc, char** argv)
         return 0;
     }
 
+    if (argc > 4 && juce::String (argv[2]) == "extraplan")
+    {
+        // Rev2Shot x extraplan <folder> <a bank run's manifest.json>: writes what EXTRA TESTS would
+        // play into the folder, with its patches taken from that run. calrender then plays it.
+        const juce::File from (argv[4]);
+        std::vector<std::pair<juce::String, juce::MemoryBlock>> patches;
+        const auto manifest = juce::JSON::parse (from);
+        if (auto* list = manifest["steps"].getArray())
+            for (auto& name : Rev2Calibrator::extraPatchNames())
+                for (auto& st : *list)
+                    if (st["patchName"].toString().trim().equalsIgnoreCase (name))
+                    {
+                        juce::MemoryBlock syx;
+                        from.getSiblingFile (st["patchFile"].toString()).loadFileAsData (syx);
+                        if (syx.getSize() > 5)
+                            patches.emplace_back (name, Rev2Patch::unpack (static_cast<const juce::uint8*> (syx.getData()) + 4, (int) syx.getSize() - 5));
+                        break;
+                    }
+        std::cout << patches.size() << " of " << Rev2Calibrator::extraPatchNames().size() << " patches found" << std::endl;
+        Rev2Calibrator::writeExtraPlan (juce::File (argv[3]), std::move (patches), 48000.0);
+        return 0;
+    }
     if (argc > 2 && juce::String (argv[2]) == "extrasteps")
     {
         std::cout << Rev2Calibrator::describeExtraSteps() << std::endl;
         return 0;
     }
     std::cout << "calibration: " << Rev2Calibrator::estimateMinutes() << " minutes, top-up " << Rev2Calibrator::topUpMinutes() << " minutes, extra " << Rev2Calibrator::extraMinutes() << " minutes" << std::endl;
+    if (argc > 3 && juce::String (argv[2]) == "patch")     // the panel with a program dump loaded
+    {
+        juce::MemoryBlock syx;
+        juce::File::getCurrentWorkingDirectory().getChildFile (argv[3]).loadFileAsData (syx);
+        if (syx.getSize() > 5)
+        {
+            const auto d = Rev2Patch::unpack (static_cast<const juce::uint8*> (syx.getData()) + 4, (int) syx.getSize() - 5);
+            proc.loadEditBufferDump (Rev2Patch::makeEditBufferDump (static_cast<const juce::uint8*> (d.getData()), (int) d.getSize()));
+        }
+    }
     Rev2Panel panel (proc);
     if (argc > 2 && juce::String (argv[2]) == "setup")
         panel.showSetupForScreenshot();

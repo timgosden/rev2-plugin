@@ -14,13 +14,13 @@ public:
     ~Rev2Calibrator() override;
 
     // Message thread. base = the program currently on the synth (it is restored at the end).
-    // extra: the short follow-up run (audio-rate mods, chorus, stacked layers, unison, and the
-    // grabbed patch itself) instead of the full test list.
+    // extra: the follow-up run, aimed at what the recordings so far can't answer, instead of
+    // the full test list.
     enum class Run { full, extra, bank };
     juce::String start (const juce::MemoryBlock& baseProgram, double sampleRate, int midiChannel, Run run = Run::full);
     bool isExtraRun() const { return runKind == Run::extra; }
     bool isBankRun() const { return runKind == Run::bank; }
-    // The patches a bank run plays (name and unpacked program), set before start (Run::bank).
+    // The patches a bank run or EXTRA TESTS plays (name and unpacked program), set before start.
     void setBank (std::vector<std::pair<juce::String, juce::MemoryBlock>> patches) { bank = std::move (patches); }
     static double bankMinutes (int patches);
     void stop (const juce::String& reason = "Calibration stopped");
@@ -34,6 +34,11 @@ public:
     static double extraMinutes();
     // The EXTRA TESTS list as text, one step a line, with any setting name the synth doesn't have marked (for checking a new round).
     static juce::String describeExtraSteps();
+    // The factory patches EXTRA TESTS plays, by name; hand the ones found to setBank before start.
+    static const juce::StringArray& extraPatchNames();
+    // Writes EXTRA TESTS' manifest and patches as a run would, with no recording: what the soft
+    // synth plays from it shows whether each step tests what it should before the Rev2 is needed.
+    static void writeExtraPlan (const juce::File& folder, std::vector<std::pair<juce::String, juce::MemoryBlock>> patches, double sampleRate);
 
     // Audio thread: the Rev2's audio for this block.
     void process (const float* left, const float* right, int numSamples);
@@ -69,6 +74,9 @@ private:
     void openSection (const juce::String& section);
     void closeWriter();
     void writeManifest (bool complete);
+    void writePatches() const;
+    juce::String fileFor (int step) const;
+    juce::var describeStep (int step, juce::int64 on, juce::int64 off, juce::int64 end) const;
     juce::MemoryBlock programFor (const Step&) const;
     void sendProgram (const juce::MemoryBlock& program);
 

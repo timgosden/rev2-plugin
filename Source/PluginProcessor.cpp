@@ -103,6 +103,7 @@ void Rev2LinkProcessor::prepareToPlay (double sr, int)
     }
     sampleRate = sr;
     engine.prepare (sr);
+    engine.seedRandom (juce::Random::getSystemRandom().nextInt64());   // two instances must not hiss and drift in step
     engineDelay.setSize (2, (int) (sr * 0.25) + 1);
     engineDelay.clear();
     engineDelayPos = 0;
@@ -141,7 +142,10 @@ void Rev2LinkProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         engine.setProgram (engineProgram, Rev2Params::dataSize);
         if (auto* ph = getPlayHead())
             if (const auto pos = ph->getPosition())
-                engine.setTempo (pos->getBpm().orFallback (0.0));
+            {
+                const auto beats = pos->getPpqPosition();
+                engine.setTempo (pos->getBpm().orFallback (0.0), pos->getIsPlaying() && beats ? std::optional<double> (*beats) : std::nullopt);
+            }
         engine.setSequencerPlaying (seqPlay.load());
         engine.setNoiseFloor (noiseParam->get() <= -39.9f ? 0.0f : juce::Decibels::decibelsToGain (noiseParam->get()));
         engine.render (buffer, midi, n);
@@ -413,6 +417,8 @@ void Rev2LinkProcessor::handleAsyncUpdate()
                 if (midiCcFor (i | (layer << 12)) == cc)
                     status = midiTargetName (i | (layer << 12)) + " is mapped to CC " + juce::String (cc);
     }
+    if (sendWholePatch.exchange (false))
+        sendPatch();
     if (const int v = volumeCc.exchange (-1); v >= 0)
         volumeParam->setValueNotifyingHost ((float) v / 127.0f);
     if (const int v = noiseCc.exchange (-1); v >= 0)
@@ -528,14 +534,15 @@ void Rev2LinkProcessor::toggleCalibration (bool extra, bool bank)
     }
     else if (extra)
     {
-        // EXTRA TESTS plays one patch from the preset list by name, when it is there.
+        // EXTRA TESTS plays some factory patches from the preset list by name, those that are there.
         ensurePresets();
-        for (auto& p : presets)
-            if (p.data.getSize() > 0 && p.name.trim().equalsIgnoreCase ("BoiteMusique"))
-            {
-                list.emplace_back (p.name.trim(), p.data);
-                break;
-            }
+        for (auto& name : Rev2Calibrator::extraPatchNames())
+            for (auto& p : presets)
+                if (p.data.getSize() > 0 && p.name.trim().equalsIgnoreCase (name))
+                {
+                    list.emplace_back (p.name.trim(), p.data);
+                    break;
+                }
     }
     link.followHardware = false; // the test patches shouldn't be grabbed back
     calibrating = true;
@@ -887,7 +894,7 @@ void Rev2LinkProcessor::hardwareParamMoved (int nrpn, int value)
     const int base = layerB ? nrpn - Rev2Params::layerBNrpn : nrpn;
     for (auto& def : Rev2Params::all())
     {
-        if (def.nrpn != base || (layerB && def.global))
+        if (def.nrpn < 0 || def.nrpn != base || (layerB && def.global))
             continue;
         const int offset = def.offset + (layerB ? Rev2Params::layerBOffset : 0);
         {
@@ -909,6 +916,12 @@ void Rev2LinkProcessor::setValue (const Rev2Params::Def& def, int layer, int val
         const juce::ScopedLock sl (stateLock);
         if (program.getSize() >= (size_t) Rev2Params::dataSize)
             program[def.offset + (b ? Rev2Params::layerBOffset : 0)] = (char) value;
+    }
+
+    if (def.nrpn < 0)
+    {
+        sendPatch();
+        return;
     }
 
     // NRPN: 99/98 select the parameter, 6/38 carry the 14-bit value.
@@ -1179,6 +1192,9 @@ juce::MemoryBlock Rev2LinkProcessor::initProgram()
             data[(size_t) (Rev2Params::nameOffset + layer * Rev2Params::layerBOffset + i)] = name[i];
         if (auto* d = Rev2Params::find ("seqmode"))
             data[(size_t) (d->offset + layer * Rev2Params::layerBOffset)] = (char) d->min;
+        // Poly, which waits for Play: a Gated sequencer gates every held note, set up or not.
+        if (auto* d = Rev2Params::find ("seqtype"))
+            data[(size_t) (d->offset + layer * Rev2Params::layerBOffset)] = 1;
     }
     return data;
 }
@@ -1748,11 +1764,16 @@ void Rev2LinkProcessor::applyMappedControllers (juce::MidiBuffer& midi)
                     numPendingBytes = juce::jmax (numPendingBytes, slot + 1);
                 }
 
-                const int nrpn = def.nrpn + (b ? Rev2Params::layerBNrpn : 0);
-                link.sendNow (juce::MidiMessage::controllerEvent (ch, 99, (nrpn >> 7) & 0x7F));
-                link.sendNow (juce::MidiMessage::controllerEvent (ch, 98, nrpn & 0x7F));
-                link.sendNow (juce::MidiMessage::controllerEvent (ch, 6, (value >> 7) & 0x7F));
-                link.sendNow (juce::MidiMessage::controllerEvent (ch, 38, value & 0x7F));
+                if (def.nrpn < 0)
+                    pendingWholePatch = true;    // goes with the whole patch, once the byte below is in it
+                else
+                {
+                    const int nrpn = def.nrpn + (b ? Rev2Params::layerBNrpn : 0);
+                    link.sendNow (juce::MidiMessage::controllerEvent (ch, 99, (nrpn >> 7) & 0x7F));
+                    link.sendNow (juce::MidiMessage::controllerEvent (ch, 98, nrpn & 0x7F));
+                    link.sendNow (juce::MidiMessage::controllerEvent (ch, 6, (value >> 7) & 0x7F));
+                    link.sendNow (juce::MidiMessage::controllerEvent (ch, 38, value & 0x7F));
+                }
             }
         }
         if (removed)
@@ -1771,6 +1792,12 @@ void Rev2LinkProcessor::applyMappedControllers (juce::MidiBuffer& midi)
                         program[pendingBytes[(size_t) i].offset] = (char) pendingBytes[(size_t) i].value;
             numPendingBytes = 0;
             ++midiMoves;   // the window redraws its knobs when it sees this change
+            if (pendingWholePatch)
+            {
+                pendingWholePatch = false;
+                sendWholePatch = true;
+                tellMessageThread = true;
+            }
         }
     }
     if (tellMessageThread)

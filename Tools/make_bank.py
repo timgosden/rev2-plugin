@@ -60,7 +60,8 @@ def base_program(factory):
     d = unpack(raw[a + 6:raw.find(b"\xf7", a)])
     assert len(d) == SIZE
     plain = dict(osc1freq=36, osc2freq=36, osc1fine=50, osc2fine=50, osc1shape=SAW, osc1key=1, osc2key=1, mix=64,
-                 bendrange=2, cutoff=164, poles=1, volume=127, aenvamt=127, aenvsustain=127, bpm=120, panmode=0)
+                 bendrange=2, cutoff=164, poles=1, volume=127, aenvamt=127, aenvsustain=127, bpm=120, panmode=0,
+                 seqtype=1)      # Poly, which waits for Play: a Gated sequencer gates every held note, set up or not
     for layer in (0, LAYER_B):
         for name, off in O.items():
             d[layer + off] = 127 if name in BIPOLAR else plain.get(name, 0)

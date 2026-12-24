@@ -18,7 +18,7 @@ namespace Rev2Params
     {
         juce::String id;
         const char* label;
-        int nrpn;       // layer A
+        int nrpn;       // layer A (-1: not known, the whole patch is sent instead)
         int offset;     // layer A
         int min, max;
         Display display;

@@ -13,7 +13,7 @@ static const juce::StringArray arpModes { "Up", "Down", "Up/Down", "Random", "As
 static const juce::StringArray arpRanges { "1 Oct", "2 Oct", "3 Oct" };
 static const juce::StringArray arpRepeats { "None", "1", "2", "3" };
 static const juce::StringArray clockDivides { "1/2", "1/4", "1/8", "1/8 half swing", "1/8 full swing", "1/8 triplet",
-                                              "1/16", "1/16 half swing", "1/16 full swing", "1/16 triplet", "1/32", "1/32 triplet", "1/64" };
+                                              "1/16", "1/16 half swing", "1/16 full swing", "1/16 triplet", "1/32", "1/32 triplet", "1/64 triplet" };
 static const juce::StringArray layerModes { "Normal", "Stack", "Split" };
 static const juce::StringArray panModes { "Alternate", "Fixed" };
 static const juce::StringArray seqTypes { "Gated", "Poly" };
@@ -22,6 +22,7 @@ static const juce::StringArray unisonModes { "1 Voice", "2 Voices", "3 Voices", 
                                              "9 Voices", "10 Voices", "11 Voices", "12 Voices", "13 Voices", "14 Voices", "15 Voices", "16 Voices", "Chord" };
 static const juce::StringArray fxTypes { "Off", "Delay Mono", "DDL Stereo", "BBD Delay", "Chorus", "Phaser High", "Phaser Low",
                                           "Phaser Mst", "Flanger 1", "Flanger 2", "Reverb", "Ring Mod", "Distortion", "HP Filter" };
+static const juce::StringArray fxDivides { "1/16", "1/16 dot", "1/8 triplet", "1/8", "1/8 dot", "1/4 triplet", "1/4", "1/4 dot", "1/2", "1/2 dot", "1/1" };
 static const juce::StringArray modSources { "Off", "Seq 1", "Seq 2", "Seq 3", "Seq 4", "LFO 1", "LFO 2", "LFO 3", "LFO 4",
                                             "Filter Env", "Amp Env", "Env 3", "Pitch Bend", "Mod Wheel", "Pressure", "Breath",
                                             "Foot", "Expression", "Velocity", "Note Number", "Noise", "DC", "Audio Out" };
@@ -171,6 +172,13 @@ static std::vector<Def> build()
         for (int s = 0; s < 16; ++s)
             v.push_back ({ "seq" + n + "step" + juce::String (s + 1), "Step", 192 + 16 * t + s, 140 + 16 * t + s, 0, 127, D::Number });
     }
+
+    // The note value of a synced delay has its own byte and leaves Param 1 alone. Found from the
+    // recordings: they held 3 here and gave an 8th note wherever Param 1 stood, and the factory
+    // patches with Clk Sync on hold 0 to 7, 4 (dotted 8th) the most after 3. The order is the
+    // guide's, from the short end. Its NRPN isn't known, so it goes to the Rev2 with the whole patch.
+    // (Kept last: MIDI maps store a parameter's place in this list.)
+    v.push_back ({ "fxdiv", "Time", -1, 121, 0, 10, D::Choice, &fxDivides });
     return v;
 }
 
