@@ -123,9 +123,10 @@ private:
         bool active = false, held = false, sustained = false;
         bool played = false;                   // has sounded since the last reset: it can drone (see startDrones)
         float auHeld = 0.0f, auDc = 0.0f, leak = 0.013f;
-        juce::int64 silentSince = 0;
+        juce::int64 silentSince = 0, idleFrom = 0;      // since when it is silent, and up to when its oscillators have run on since
+        int settle = 0;                                 // samples its filter still runs on in silence after a new patch (see setProgram)
+        float cutoffMod = 0.0f;                         // modulation of the cutoff as it reaches the filter, semitones
         bool warm = false;   // its filter holds a live signal (see startVoice)
-        bool hush = false;   // silenced while a retriggered unison note waits to start (see voiceOn)
         int layer = 0, note = 60, index = 0, chordOffset = 0;
         float oscNote[2] = { 60.0f, 60.0f };   // the note each oscillator plays (see holdNote)
         float velocity = 1.0f, detuneCents = 0.0f, pan = 0.0f;   // pan: dB, right over left, at full Pan Spread
@@ -189,11 +190,12 @@ private:
     double untilPattern (int layer) const;
     double stepLength (int layer) const;
     double stepSamples (int layer, int stepIndex) const;
+    void runSilentOscillators (Voice&);
     void startVoice (Voice&, int layer, int note, float velocity, float detune, int index);
     Voice* findVoice (int layer);
     void startDrones();
     void runLfos (Voice&, float dt);
-    void updateVoice (Voice&);                     // control rate
+    void updateVoice (Voice&, bool silent = false, bool starting = false);                   // control rate
     void renderVoice (Voice&, float* left, float* right, int n, int untilTick);
 
     double sr = 44100.0, osr = 88200.0, hostBpm = 0.0;
@@ -239,12 +241,19 @@ private:
         for (int o = 0; o < 2; ++o)
             v.oscNote[o] = layers[v.layer].oscKey[o] ? (float) note : 12.0f;
     }
+    void setLastPitch (int layer, int note)
+    {
+        lastPitch[layer] = (float) note;
+        for (int o = 0; o < 2; ++o)
+            lastOscPitch[layer][o] = layers[layer].oscKey[o] ? (float) note : 12.0f;
+    }
     Voice voices[maxVoices];
     float subHang[maxVoices] {};                    // the last program's sub level still fading on each voice, as a share of the knob
     juce::uint32 clock = 0;
     float bend = 0.0f, modWheel = 0.0f, pressure = 0.0f;
     bool sustainPedal = false;
     float lastPitch[2] = { 60.0f, 60.0f };
+    float lastOscPitch[2][2] = { { 60.0f, 60.0f }, { 60.0f, 60.0f } };   // the same for each oscillator (see holdNote)
     // Unison: the keys held on each layer in the order they went down, and the one sounding.
     struct MonoKey { int note; float velocity; };
     MonoKey monoKeys[2][16] {};
@@ -252,7 +261,6 @@ private:
     double monoWait[2] = { 0.0, 0.0 };       // samples until a retriggered unison note starts
     MonoKey monoWaitNote[2] {};
     bool stepping = false, monoWaitStep[2] = {};   // the note being started is a later step of a gated sequence, not a key
-    float monoWaitFrom[2] = { 60.0f, 60.0f };
     bool monoForget (int layer, int note);
     int monoWinner (int layer) const;
     void monoMove (int layer, int note, bool ringing = false);
