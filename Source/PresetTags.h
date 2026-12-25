@@ -85,12 +85,20 @@ namespace PresetTags
         void load (const juce::File& presetFolder)
         {
             file = presetFolder.isDirectory() ? presetFolder.getChildFile ("Preset Tags.json") : juce::File();
+            read();
+        }
+
+    private:
+        void read()
+        {
             types.clear();
             favourites.clear();
             hidden.clear();
+            damaged = false;
             if (! file.existsAsFile())
                 return;
             const auto json = juce::JSON::parse (file);
+            damaged = json.getDynamicObject() == nullptr;
             if (auto* obj = json.getDynamicObject())
                 for (auto& prop : obj->getProperties())
                 {
@@ -107,6 +115,7 @@ namespace PresetTags
                 }
         }
 
+    public:
         // -1 if Tim hasn't set one
         int typeFor (const juce::String& key) const
         {
@@ -118,16 +127,21 @@ namespace PresetTags
         bool isHidden (const juce::String& key) const { return hidden.count (key) > 0; }
         int hiddenCount() const { return (int) hidden.size(); }
 
-        void setType (const juce::String& key, int type) { if (type < 0) types.erase (key); else types[key] = type; save(); }
-        void setFavourite (const juce::String& key, bool on) { if (on) favourites.insert (key); else favourites.erase (key); save(); }
-        void setHidden (const juce::String& key, bool on) { if (on) hidden.insert (key); else hidden.erase (key); save(); }
-        void forget (const juce::String& key) { types.erase (key); favourites.erase (key); hidden.erase (key); save(); }
+        // Each change starts from the file as it is now: the plugin on another track may have added to it.
+        void setType (const juce::String& key, int type) { read(); if (type < 0) types.erase (key); else types[key] = type; save(); }
+        void setFavourite (const juce::String& key, bool on) { read(); if (on) favourites.insert (key); else favourites.erase (key); save(); }
+        void setHidden (const juce::String& key, bool on) { read(); if (on) hidden.insert (key); else hidden.erase (key); save(); }
+        void forget (const juce::String& key) { read(); types.erase (key); favourites.erase (key); hidden.erase (key); save(); }
 
     private:
         void save()
         {
             if (file == juce::File())
                 return;
+            // A file that can't be read is kept, not written over: it may hold every favourite there is.
+            if (damaged && ! file.copyFileTo (file.getNonexistentSibling()))
+                return;
+            damaged = false;
             auto* root = new juce::DynamicObject();
             std::set<juce::String> keys (favourites);
             keys.insert (hidden.begin(), hidden.end());
@@ -150,6 +164,7 @@ namespace PresetTags
         juce::File file;
         std::map<juce::String, int> types;
         std::set<juce::String> favourites, hidden;
+        bool damaged = false;
     };
 
     //==========================================================================
@@ -416,6 +431,7 @@ namespace PresetTags
         std::function<void (const juce::String&)> onError;
         // The plugin's own jobs for the MENU (choose folder, copy from synth...)
         std::vector<std::pair<juce::String, std::function<void()>>> menuItems;
+        std::function<void()> beforeMenu;   // a chance to bring menuItems up to date
         juce::String title { "PRESETS" };
 
         // Optional extras, set by plugins that have them.
@@ -821,6 +837,15 @@ namespace PresetTags
             {
                 proc.setFavourite (index, ! proc.isFavourite (index));
                 rebuild();
+                return;
+            }
+            // Selecting a row plays it, but the preset that was current when the browser opened is selected
+            // already. Clicking it brings it back as it was saved, without the knobs turned since.
+            if (index == proc.getCurrentPreset() && index != auditioned)
+            {
+                auditioned = index;
+                proc.loadPreset (index);
+                loaded();
             }
         }
 
@@ -828,7 +853,8 @@ namespace PresetTags
         {
             if (ignoreSelection || ! juce::isPositiveAndBelow (row, (int) rows.size()) || rows[(size_t) row] == proc.getCurrentPreset())
                 return;
-            proc.loadPreset (rows[(size_t) row]);
+            auditioned = rows[(size_t) row];
+            proc.loadPreset (auditioned);
             loaded();
         }
 
@@ -925,6 +951,8 @@ namespace PresetTags
 
         void showMenu()
         {
+            if (beforeMenu)
+                beforeMenu();
             juce::PopupMenu menu;
             menu.addItem (1, "Save as...");
             menu.addItem (2, "Rescan the preset folder");
@@ -974,5 +1002,6 @@ namespace PresetTags
         juce::Rectangle<int> titleArea, headerArea, footer;
         juce::String folderText;
         bool saving = false, ignoreSelection = false;
+        int auditioned = -1;            // the last preset played from here
     };
 }

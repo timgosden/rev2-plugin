@@ -582,7 +582,7 @@ void Rev2Engine::reset()
         v = Voice();
     for (auto& p : players)
         p = Player();
-    bend = modWheel = pressure = 0.0f;
+    bend = modWheel = pressure = breath = foot = expression = 0.0f;
     std::memset (auRing, 0, sizeof (auRing));
     std::memset (auAcc, 0, sizeof (auAcc));
     std::memset (dcState, 0, sizeof (dcState));
@@ -661,6 +661,9 @@ void Rev2Engine::decodeLayer (Layer& l, const juce::uint8* data, int base) const
     l.wheel = { 13, get (wheelamt) - 127, get (wheeldest) };
     l.pressure = { 14, get (pressamt) - 127, get (pressdest) };
     l.velocity = { 18, get (velamt) - 127, get (veldest) };
+    // Breath and Foot have an amount and a destination of their own like these, but no panel controls.
+    l.breath = { 15, (int) data[base + 105] - 127, data[base + 106] };
+    l.foot = { 16, (int) data[base + 109] - 127, data[base + 110] };
 
     int i = numIds;
     for (auto& lfo : l.lfo)
@@ -1371,7 +1374,17 @@ void Rev2Engine::voiceOff (int layer, int note)
     note = juce::jlimit (0, 127, note);
     if (noteLog) noteLog (sampleTime, layer, note, false);
     bool wholeLayer = false;
-    if (layers[layer].unison && monoForget (layer, note))
+    const bool remembered = monoForget (layer, note);
+    if (remembered && ! layers[layer].unison)
+    {
+        // The patch changed to one without unison while the key was down.
+        if (monoCount[layer] == 0)
+        {
+            monoNote[layer] = -1;
+            monoWait[layer] = 0.0;
+        }
+    }
+    else if (remembered)
     {
         if (note != monoNote[layer])
             return;                                           // a key that was not sounding
@@ -1515,6 +1528,23 @@ void Rev2Engine::stopPlayer (int layer)
     auto& p = players[layer];
     releaseSounding (layer, true);
     p.running = false;
+}
+
+// The arpeggiator or a sequencer was switched on or off: whatever is held under the old way of playing ends.
+void Rev2Engine::changeMode (int layer, Player::Mode mode)
+{
+    auto& p = players[layer];
+    stopPlayer (layer);
+    if (p.mode == Player::direct || p.mode == Player::gatedSeq)
+        for (int i = 0; i < p.numKeys; ++i)
+            voiceOff (layer, p.keyNote[i]);
+    p.mode = mode;
+    p.numKeys = 0;
+    for (int t = 0; t < 4; ++t)
+        p.tracks.value[t] = p.tracks.target[t] = 0.0f;
+    for (auto& v : voices)
+        if (v.layer == layer)
+            v.ownTracks = false;
 }
 
 // Moves a layer's four gated tracks on one step.
@@ -1702,18 +1732,7 @@ void Rev2Engine::advancePlayers (int samples)
         const auto mode = modeFor (layer);
         if (mode != p.mode)
         {
-            // The arpeggiator or sequencer was switched while keys are down: hand the keys over.
-            stopPlayer (layer);
-            if (p.mode == Player::direct || (p.mode == Player::gatedSeq && layers[layer].seqMode >= 2))
-                for (int i = 0; i < p.numKeys; ++i)
-                    voiceOff (layer, p.keyNote[i]);
-            p.mode = mode;
-            p.numKeys = 0;
-            for (int t = 0; t < 4; ++t)
-                p.tracks.value[t] = p.tracks.target[t] = 0.0f;
-            for (auto& v : voices)
-                if (v.layer == layer)
-                    v.ownTracks = false;
+            changeMode (layer, mode);
             continue;
         }
 
@@ -1784,7 +1803,13 @@ void Rev2Engine::keyDown (int note, float velocity)
             continue;
         auto& p = players[layer];
         const auto& l = layers[layer];
-        p.mode = modeFor (layer);
+        // A patch that arrives together with a key: the keys already down are let go first.
+        if (const auto mode = modeFor (layer); mode != p.mode)
+        {
+            if (p.numKeys > 0 || p.gateOpen)
+                changeMode (layer, mode);
+            p.mode = mode;
+        }
 
         // Remember the key (newest last); a key already in the list moves to the end.
         for (int i = 0; i < p.numKeys; ++i)
@@ -1854,7 +1879,13 @@ void Rev2Engine::keyUp (int note)
                 break;
             }
         if (! found)
+        {
+            // Only the newest 16 keys are kept: an older one is up all the same.
+            monoForget (layer, note);
+            if (p.numKeys == 0)
+                nothingHeld (layer);
             continue;
+        }
 
         const bool gated = p.mode == Player::gatedSeq;
         if (p.mode == Player::direct || (gated && layers[layer].seqMode >= 2))
@@ -1877,7 +1908,30 @@ void Rev2Engine::keyUp (int note)
             if (winner != (int) lastPitch[layer])
                 monoMove (layer, winner, true);
         }
+
+        if (p.numKeys == 0)
+            nothingHeld (layer);
     }
+}
+
+// With every key of the layer up nothing may stay held. A voice could: a patch that lets the keys play
+// straight (Key Step), changed under a held key for one whose sequencer does the gating. So could a key in
+// unison's list, which then kept other keys from sounding, or a unison note still waiting to start.
+void Rev2Engine::nothingHeld (int layer)
+{
+    for (auto& v : voices)
+        if (v.active && v.held && v.layer == layer)
+        {
+            v.held = false;
+            v.sustained = sustainPedal;
+            if (! sustainPedal)
+            {
+                v.fenv.noteOff();  v.aenv.noteOff();  v.env3.noteOff();
+            }
+        }
+    monoCount[layer] = 0;
+    monoNote[layer] = -1;
+    monoWait[layer] = 0.0;
 }
 
 void Rev2Engine::handleMidi (const juce::MidiMessage& m)
@@ -1901,10 +1955,17 @@ void Rev2Engine::handleMidi (const juce::MidiMessage& m)
             p.gateOpen = false;
             p.running = false;
         }
+        // The keys unison remembers are up too. Left in the list, a low one kept every higher note of a
+        // Low Note patch from sounding.
         monoWait[0] = monoWait[1] = 0.0;
+        monoCount[0] = monoCount[1] = 0;
+        monoNote[0] = monoNote[1] = -1;
     }
     else if (m.isController())
     {
+        if (m.getControllerNumber() == 2)       breath = (float) m.getControllerValue() / 127.0f;
+        else if (m.getControllerNumber() == 4)  foot = (float) m.getControllerValue() / 127.0f;
+        else if (m.getControllerNumber() == 11) expression = (float) m.getControllerValue() / 127.0f;
         if (m.getControllerNumber() == 1)
             modWheel = (float) m.getControllerValue() / 127.0f;
         else if (m.getControllerNumber() == 64)
@@ -2141,6 +2202,9 @@ void Rev2Engine::updateVoice (Voice& v, bool silent, bool starting)
             case 12: return bend;
             case 13: return modWheel * per128;
             case 14: return pressure * per128;
+            case 15: return breath * per128;
+            case 16: return foot * per128;
+            case 17: return expression * per128;
             case 18: return v.velocity * per128;
             // Note Number runs from 0 at the bottom of the MIDI range to 1 at the top. Measured
             // on the 300-patch play-through: a factory patch that sends it to the cutoff of a
@@ -2195,7 +2259,7 @@ void Rev2Engine::updateVoice (Voice& v, bool silent, bool starting)
             if (m.dest == 10)               v.fmDepth[src * 3 + 2] += x * cutoffReach * cs;
         }
     }
-    for (const auto* m : { &l.wheel, &l.pressure, &l.velocity })
+    for (const auto* m : { &l.wheel, &l.pressure, &l.velocity, &l.breath, &l.foot })
         if (m->dest != 0 && m->amount != 0)
         {
             const float x = source (m->source), depth = (float) m->amount / 127.0f;

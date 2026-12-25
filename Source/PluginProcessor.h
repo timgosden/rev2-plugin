@@ -26,6 +26,8 @@ public:
     bool isBusesLayoutSupported (const BusesLayout&) const override;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
     using AudioProcessor::processBlock;
+    void processBlockBypassed (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    using AudioProcessor::processBlockBypassed;
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
@@ -34,7 +36,9 @@ public:
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return 0.0; }
+    // Long releases, delays and the reverb ring on after the last note. How long depends on the
+    // patch, so this is a generous fixed answer: with 0 a host may cut them off.
+    double getTailLengthSeconds() const override { return 10.0; }
 
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
@@ -51,7 +55,10 @@ public:
     int getValue (const Rev2Params::Def&, int layer) const;
     void setValue (const Rev2Params::Def&, int layer, int value); // also sends the NRPN
     void grab()            { link.requestEditBuffer(); }
-    void sendPatch();
+    void sendPatch (bool announce = false);   // announce: say so in the display (the SEND button)
+    // True while the patch is only the plain one the soft synth starts from when there is no Rev2
+    // to grab from. It is never sent to the Rev2 by itself.
+    bool isStandInPatch() const { return standIn.load(); }
 
     void loadEditBufferDump (const juce::MemoryBlock& dumpNoFraming);
     juce::MemoryBlock getProgram() const;                   // unpacked program data
@@ -209,6 +216,15 @@ private:
     bool pendingWholePatch = false;                  // audio thread: a mapped knob without an NRPN moved
     std::atomic<bool> sendWholePatch { false };      // and the message thread sends the patch for it
     juce::MidiBuffer midiScratch;
+    // Audio thread: the channel each key is held on at the Rev2 (0 = up), so every note that went
+    // out is ended, also when the sound moves to the soft synth or the channel changes.
+    std::array<juce::uint8, 128> heldOnRev2 {};
+    int numHeldOnRev2 = 0, pedalOnRev2 = 0;       // the pedal: its channel, or 0 when it is up
+    juce::MidiBuffer rev2Out;
+    void addForRev2 (juce::MidiMessage, int samplePosition, int channel);
+    void releaseRev2Notes();
+    std::atomic<bool> standIn { false };
+    void patchEdited();                            // message thread
 
     void updateFollow() { link.followHardware = follow.load(); if (editorOpen) activeInstance = this; }
     // The Rev2 Link that last had its window open or played the Rev2 is the one that follows
@@ -252,6 +268,10 @@ private:
     void programArrived (const juce::MemoryBlock&);
     std::vector<Preset> presets;
     int currentPreset = -1;
+    // A preset's place among those of the same bank and name, so it is found again after a rescan.
+    int sameKeyBefore (int index) const;
+    int findPreset (const juce::String& key, int sameKeyBefore) const;
+    int rememberedPlace = 0;
     PresetTags::Store tags;
     PresetTags::Filter browseFilter;
     juce::MemoryBlock rememberedProgram;

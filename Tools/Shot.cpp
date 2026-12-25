@@ -1,9 +1,12 @@
 // Renders the panel to a PNG with a made-up patch, so the look can be checked without a host.
 int runFxTests();   // Tools/FxTest.cpp
+int runLinkTests();                                  // Tools/BugTest.cpp
 #include "../Source/Rev2Variations.h"
 #include "../Source/PluginEditor.h"
 #include "../Source/Rev2Patch.h"
 #include "../Source/Rev2Engine.h"
+
+int runStressTest (const juce::File& banks, int seed, int rounds);   // Tools/BugTest.cpp
 
 int main (int argc, char** argv)
 {
@@ -212,6 +215,11 @@ int main (int argc, char** argv)
 
     if (argc > 1 && juce::String (argv[1]) == "fxtest")
         return runFxTests();
+    if (argc > 1 && juce::String (argv[1]) == "linktest")
+        return runLinkTests();
+    if (argc > 2 && juce::String (argv[1]) == "stresstest")
+        return runStressTest (juce::File (argv[2]), argc > 3 ? juce::String (argv[3]).getIntValue() : 1,
+                              argc > 4 ? juce::String (argv[4]).getIntValue() : 300);
 
     if (argc > 1 && juce::String (argv[1]) == "followtest")
     {

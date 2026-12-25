@@ -12,6 +12,18 @@ juce::String Rev2Link::findRev2 (const juce::Array<juce::MidiDeviceInfo>& device
     return {};
 }
 
+// Puts new ports in place and hands the old ones back, once nobody is sending on them.
+void Rev2Link::swapPorts (std::unique_ptr<juce::MidiOutput>& out, std::unique_ptr<juce::MidiInput>& in)
+{
+    portsChanging = true;
+    while (portUsers.load() > 0)
+        juce::Thread::yield();
+    std::swap (output, out);
+    std::swap (input, in);
+    online = output != nullptr;
+    portsChanging = false;
+}
+
 void Rev2Link::openPorts (const juce::String& wantedOut, const juce::String& wantedIn)
 {
     closePorts();
@@ -44,15 +56,11 @@ void Rev2Link::openPorts (const juce::String& wantedOut, const juce::String& wan
     if (newIn != nullptr)
         newIn->start();
 
-    {
-        const juce::SpinLock::ScopedLockType sl (portLock);
-        output = std::move (newOut);
-        input = std::move (newIn);
-        outputId = output != nullptr ? outId : wantedOut;
-        inputId = input != nullptr ? inId : wantedIn;
-        outputName = output != nullptr ? output->getName() : juce::String();
-        online = output != nullptr;
-    }
+    swapPorts (newOut, newIn);
+    outputId = output != nullptr ? outId : wantedOut;
+    inputId = input != nullptr ? inId : wantedIn;
+    outputName = output != nullptr ? output->getName() : juce::String();
+    inputTried = input == nullptr ? inId : juce::String();
 
     if (output != nullptr)
     {
@@ -86,47 +94,49 @@ void Rev2Link::closePorts()
 {
     std::unique_ptr<juce::MidiOutput> oldOut;
     std::unique_ptr<juce::MidiInput> oldIn;
-    {
-        const juce::SpinLock::ScopedLockType sl (portLock);
-        oldOut = std::move (output);
-        oldIn = std::move (input);
-        online = false;
-    }
+    swapPorts (oldOut, oldIn);
     if (oldIn != nullptr)
         oldIn->stop();
     if (oldOut != nullptr)
         oldOut->stopBackgroundThread();
 }
 
-bool Rev2Link::isOutputOpen() const { return output != nullptr; }
-bool Rev2Link::isInputOpen() const  { return input != nullptr; }
+bool Rev2Link::isOutputOpen() const { return output != nullptr || pretendOutput; }
+bool Rev2Link::isInputOpen() const  { return input != nullptr || pretendOutput; }
 
 void Rev2Link::requestEditBuffer()
 {
-    if (output == nullptr) { status ("Can't grab: Rev2 isn't connected."); return; }
-    if (input == nullptr)  { status ("Can't grab: no MIDI coming back from the Rev2."); return; }
+    if (! isOutputOpen()) { status ("Can't grab: Rev2 isn't connected."); return; }
+    if (! isInputOpen())  { status ("Can't grab: no MIDI coming back from the Rev2."); return; }
 
     awaitingDump = true;
+    askAgain = false;
+    patchesAtRequest = patchesSent.load();
+    paramsAtRequest = paramsSent.load();
     lastRequestMs = juce::Time::getMillisecondCounter();
     const auto req = Rev2Patch::editBufferRequest();
-    output->sendMessageNow (juce::MidiMessage::createSysExMessage (req.getData(), (int) req.getSize()));
+    sendNow (juce::MidiMessage::createSysExMessage (req.getData(), (int) req.getSize()));
 }
 
-void Rev2Link::sendEditBuffer (const juce::MemoryBlock& dump)
+void Rev2Link::sendEditBuffer (const juce::MemoryBlock& dump, bool announce)
 {
-    if (output == nullptr) { status ("Can't send: Rev2 isn't connected."); return; }
-    if (dump.isEmpty())    { status ("No patch stored yet. Press Grab first."); return; }
+    const auto say = [this, announce] (const char* text) { if (announce) status (text); };
+    if (! isOutputOpen()) { say ("Can't send: Rev2 isn't connected."); return; }
+    if (dump.isEmpty())   { say ("No patch stored yet. Press Grab first."); return; }
 
-    output->sendMessageNow (juce::MidiMessage::createSysExMessage (dump.getData(), (int) dump.getSize()));
-    status ("Patch sent to the Rev2");
+    ++patchesSent;
+    sendNow (juce::MidiMessage::createSysExMessage (dump.getData(), (int) dump.getSize()));
+    say ("Patch sent to the Rev2");
 }
 
 void Rev2Link::sendSysEx (const juce::MemoryBlock& bytes)
 {
-    if (output != nullptr && ! bytes.isEmpty())
+    if (isOutputOpen() && ! bytes.isEmpty())
     {
         quietUntilMs = juce::Time::getMillisecondCounter() + 600;
-        output->sendMessageNow (juce::MidiMessage::createSysExMessage (bytes.getData(), (int) bytes.getSize()));
+        if (bytes.getSize() > 100 && bytes[2] == (char) Rev2Patch::editBufferDump)
+            ++patchesSent;
+        sendNow (juce::MidiMessage::createSysExMessage (bytes.getData(), (int) bytes.getSize()));
     }
 }
 
@@ -174,16 +184,43 @@ void Rev2Link::sendBlock (const juce::MidiBuffer& buffer, double sampleRate)
     if (buffer.isEmpty())
         return;
 
-    const juce::SpinLock::ScopedTryLockType sl (portLock);
-    if (sl.isLocked() && output != nullptr)
+    const PortUse use (*this);
+    if (! use.ok)
+        return;
+    if (output != nullptr)
         output->sendBlockOfMessages (buffer, juce::Time::getMillisecondCounterHiRes(), sampleRate);
+    else if (pretendOutput)
+        for (const auto meta : buffer)
+            pretendOutput (meta.getMessage());
 }
 
 void Rev2Link::sendNow (const juce::MidiMessage& m)
 {
-    const juce::SpinLock::ScopedTryLockType sl (portLock);
-    if (sl.isLocked() && output != nullptr)
+    const PortUse use (*this);
+    if (! use.ok)
+        return;
+    if (output != nullptr)
         output->sendMessageNow (m);
+    else if (pretendOutput)
+        pretendOutput (m);
+}
+
+// NRPN: 99/98 select the parameter, 6/38 carry the 14-bit value. Two of these mixed up, or one
+// with a message missing, would set some other parameter on the synth.
+bool Rev2Link::sendNrpn (int channel, int nrpn, int value, bool mayWait)
+{
+    if (mayWait)
+        nrpnLock.enter();
+    else if (! nrpnLock.tryEnter())
+        return false;
+    ++paramsSent;
+    lastParamMs = juce::Time::getMillisecondCounter();
+    sendNow (juce::MidiMessage::controllerEvent (channel, 99, (nrpn >> 7) & 0x7F));
+    sendNow (juce::MidiMessage::controllerEvent (channel, 98, nrpn & 0x7F));
+    sendNow (juce::MidiMessage::controllerEvent (channel, 6, (value >> 7) & 0x7F));
+    sendNow (juce::MidiMessage::controllerEvent (channel, 38, value & 0x7F));
+    nrpnLock.exit();
+    return true;
 }
 
 void Rev2Link::requestProgram (int bank, int program)
@@ -233,8 +270,18 @@ void Rev2Link::handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMess
         juce::MessageManager::callAsync ([weak = juce::WeakReference<Rev2Link> (this), dump]
         {
             if (auto* self = weak.get())
+            {
+                // Something newer went out while this was on its way (see patchesSent).
+                if (self->patchesSent.load() != self->patchesAtRequest.load())
+                    return;
+                if (self->paramsSent.load() != self->paramsAtRequest.load())
+                {
+                    self->askAgain = true;
+                    return;
+                }
                 if (self->onPatchReceived)
                     self->onPatchReceived (dump);
+            }
         });
         return;
     }
@@ -291,6 +338,19 @@ void Rev2Link::handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMess
         noteReceived (5, m.getNoteNumber(), 0, 0);
 }
 
+// A MIDI in to use that is there now and hasn't already refused to open.
+juce::String Rev2Link::inputToOpen()
+{
+    const auto ins = juce::MidiInput::getAvailableDevices();
+    auto id = findRev2 (ins);
+    for (auto& d : ins)
+        if (d.identifier == inputId)
+            id = inputId;
+    if (id.isEmpty())
+        inputTried.clear();
+    return id == inputTried ? juce::String() : id;
+}
+
 // Notices the Rev2 being switched on, plugged in or unplugged, so the plugin moves between
 // the hardware and the soft synth by itself.
 void Rev2Link::watchForDevice()
@@ -310,6 +370,11 @@ void Rev2Link::watchForDevice()
             if (output != nullptr && onConnected)
                 onConnected();
         }
+    }
+    else if (input == nullptr && inputToOpen().isNotEmpty())
+    {
+        // Its MIDI in can turn up a moment after its MIDI out.
+        openPorts (outputId, inputId);
     }
     else
     {
@@ -343,9 +408,11 @@ void Rev2Link::timerCallback()
     else if (lastHardwareMs != 0 && now - lastHardwareMs > 300)
     {
         lastHardwareMs = 0;
-        if (following() && output != nullptr && input != nullptr && ! awaitingDump)
+        if (following() && isOutputOpen() && isInputOpen() && ! awaitingDump)
             requestEditBuffer();
     }
+    if (askAgain && ! awaitingDump && now - lastParamMs.load() > 300 && isOutputOpen() && isInputOpen())
+        requestEditBuffer();
 
     if (awaitingDump && now - lastRequestMs.load() > 2000)
     {

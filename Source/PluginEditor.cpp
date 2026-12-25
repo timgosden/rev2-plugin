@@ -28,7 +28,9 @@ public:
     PanelControl (Rev2Panel& p, const juce::String& idToUse)
         : panel (p), idTemplate (idToUse)
     {
-        auto* d = def();
+        // The kind of control comes from the parameter it is named for. The effect's first knob can stand
+        // for a synced delay's note value, a list, but it is a knob all the same.
+        auto* d = Rev2Params::find (panel.resolve (idTemplate));
         jassert (d != nullptr);
         label = d->label;
 
@@ -308,9 +310,13 @@ public:
         browser.setBounds (box.reduced (16, 14));
         browser.onClose = [this] { panel.closeOverlays(); };
         browser.onError = [this] (const juce::String& message) { panel.showValue ("Save", message); };
+        browser.beforeMenu = [this]
+        {
+            browser.menuItems[1].first = panel.processor.isCopyingFromSynth() ? "Stop copying from the Rev2" : "Copy every program from the Rev2";
+        };
         browser.menuItems = {
             { "Choose the preset folder...", [this] { chooseFolder(); } },
-            { panel.processor.isCopyingFromSynth() ? "Stop copying from the Rev2" : "Copy every program from the Rev2", [this] { panel.processor.toggleCopyFromSynth(); } },
+            { "Copy every program from the Rev2", [this] { panel.processor.toggleCopyFromSynth(); } },
             { "Send my favourites to the Rev2...", [this] { askSendFavourites(); } },
             { "Put a backup back on the Rev2...", [this] { askRestore(); } },
             { "Show the Rev2 backups in Finder", [this] { auto f = panel.processor.getBackupFolder(); f.createDirectory(); f.revealToUser(); } },
@@ -868,7 +874,7 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
     channelBox.onChange = [this] { processor.midiChannel = channelBox.getSelectedId(); };
 
     grabButton.onClick = [this] { processor.grab(); };
-    sendButton.onClick = [this] { processor.sendPatch(); };
+    sendButton.onClick = [this] { processor.sendPatch (true); };
     prevButton.onClick = [this] { processor.stepPreset (-1); };
     nextButton.onClick = [this] { processor.stepPreset (1); };
     measureButton.onClick = [this] { processor.startLatencyMeasure(); };
@@ -972,7 +978,7 @@ Rev2Panel::Rev2Panel (Rev2LinkProcessor& p) : processor (p)
     processor.setEditorOpen (true);
     startTimerHz (30);
 
-    if (! processor.hasPatch())
+    if ((! processor.hasPatch() || processor.isStandInPatch()) && processor.getLink().isOutputOpen())
         processor.grab();
 }
 

@@ -29,6 +29,7 @@ public:
     void setNoiseFloor (float gain) { noiseFloorGain = juce::jmax (0.0f, gain); }
     int soundingNote (int layer) const;                              // tests: the key a layer's first held voice is on, or -1
     std::vector<int> heldNotes (int layer) const;                    // tests: the keys a layer's voices are holding, lowest first
+    int rememberedKeys (int layer) const { return monoCount[layer]; }   // tests: the keys unison thinks are down
     int stepPlace (int slot, int track) const { return voices[slot].tracks.step[track]; }   // tests: see stepVoices
     // Tests: the same draws for a patch whatever was played before it, and with scatterLfos the same
     // places in the LFOs' cycles too.
@@ -72,7 +73,7 @@ private:
         int bendRange, bpm;
         Lfo lfo[4];
         Slot mod[8];
-        Slot wheel, pressure, velocity;
+        Slot wheel, pressure, velocity, breath, foot;
 
         bool drones;                          // something other than an envelope can hold the VCA open (see startDrones)
         bool arpOn; int arpMode, arpRange, arpRepeats, clockDiv;
@@ -188,6 +189,8 @@ private:
     void leaveTracksToRinging (int layer);
     void releaseSounding (int layer, bool all);
     void stopPlayer (int layer);
+    void changeMode (int layer, Player::Mode);
+    void nothingHeld (int layer);
     double layerBpm (int layer) const;
     double clockTick (int layer) const;
     double untilPattern (int layer) const;
@@ -255,6 +258,7 @@ private:
     float subHang[maxVoices] {};                    // the last program's sub level still fading on each voice, as a share of the knob
     juce::uint32 clock = 0;
     float bend = 0.0f, modWheel = 0.0f, pressure = 0.0f;
+    float breath = 0.0f, foot = 0.0f, expression = 0.0f;   // CC 2, 4 and 11
     bool sustainPedal = false;
     float lastPitch[2] = { 60.0f, 60.0f };
     float lastOscPitch[2][2] = { { 60.0f, 60.0f }, { 60.0f, 60.0f } };   // the same for each oscillator (see holdNote)
