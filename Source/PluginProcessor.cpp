@@ -353,7 +353,7 @@ void Rev2LinkProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     if (measure == Measure::armed)
     {
         link.sendNow (juce::MidiMessage::noteOn (ch, 60, (juce::uint8) 110));
-        measureCount = 0;
+        measureCount = n;   // this block's input was in before the note left: the answer starts with the next one
         measure = Measure::waiting;
     }
     else if (measure == Measure::waiting)

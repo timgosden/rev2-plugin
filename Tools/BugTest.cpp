@@ -105,6 +105,57 @@ int runLinkTests()
         check (proc.getStatus() == "Loaded One", "the display says \"" + proc.getStatus() + "\" after loading a patch");
         check (proc.getTailLengthSeconds() > 1.0, "no tail is reported");
     }
+    // MEASURE has to find the delay a track hears. A note leaves while block k is worked on, and
+    // the sound that answers it can only arrive in block k + 1, so the buffer counts too.
+    for (const int block : { 64, 256, 1024 })
+    {
+        const int synthDelay = 300;     // samples from the note going out to its sound coming in
+        juce::int64 clock = 0, soundsAt = -1;
+        Rev2LinkProcessor proc;
+        proc.setPlayConfigDetails (2, 2, 48000.0, block);
+        proc.soundMode = 1;
+        proc.getLink().pretendOutput = [&] (const M& m) { if (m.isNoteOn()) soundsAt = clock + block + synthDelay; };
+        proc.prepareToPlay (48000.0, block);
+        juce::AudioBuffer<float> buffer (2, block);
+        const auto run = [&] (const juce::MidiBuffer& events)       // true when the sound starts in this block
+        {
+            buffer.clear();
+            const bool starts = soundsAt >= clock && soundsAt < clock + block;
+            if (soundsAt >= 0)
+                for (int i = 0; i < block; ++i)
+                    if (clock + i >= soundsAt)
+                    {
+                        buffer.setSample (0, i, 0.5f);
+                        buffer.setSample (1, i, 0.5f);
+                    }
+            auto midi = events;
+            proc.processBlock (buffer, midi);
+            clock += block;
+            return starts;
+        };
+        run ({});
+        pump (50);
+
+        // What a track hears: a note at the start of a block, and where its sound lands.
+        juce::MidiBuffer note;
+        note.addEvent (M::noteOn (1, 60, (juce::uint8) 100), 0);
+        const auto played = clock;
+        run (note);
+        for (int b = 0; b < 40; ++b)
+            run ({});
+        const auto heard = soundsAt - played;
+        note.clear();
+        note.addEvent (M::noteOff (1, 60), 0);
+        run (note);
+        soundsAt = -1;
+
+        proc.startLatencyMeasure();
+        for (int b = 0; b < 40; ++b)
+            run ({});
+        pump (100);
+        check (std::abs (proc.getLatencySamples() - (int) heard) <= 1,
+               "MEASURE at a buffer of " + juce::String (block) + " says " + juce::String (proc.getLatencySamples()) + " samples, a track hears " + juce::String (heard) + " (" + proc.getStatus() + ")");
+    }
     {
         // Notes held on the Rev2 are always ended.
         PretendRev2 synth;      // outlives the plugin, which ends its notes as it goes
