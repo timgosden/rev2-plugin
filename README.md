@@ -13,7 +13,7 @@ An AU instrument (and VST3) that makes a Sequential Prophet Rev2 behave like a p
 
 ## Checks
 
-`Tools/Shot.cpp` builds a small tool on Linux (`cmake -DREV2_BUILD_SHOT=ON`): `selftest` (SysEx packing), `seqtest` (arpeggiator and sequencer notes and timing), `bank <folder>` (plays every program in a folder of `.syx` files through the soft synth), and panel screenshots.
+`Tools/Shot.cpp` builds a small tool on Linux (`cmake -DREV2_BUILD_SHOT=ON`): `selftest` (SysEx packing), `seqtest` (arpeggiator and sequencer notes and timing), `linktest` (what goes to and comes from a stand-in Rev2, saved state, favourites), `stresstest <folder> [seed] [rounds]` (random patches, keys and controllers: nothing may hang), `bank <folder>` (plays every program in a folder of `.syx` files through the soft synth), and panel screenshots.
 
 ## Using it in Logic
 

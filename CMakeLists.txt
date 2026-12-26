@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(Rev2Link VERSION 0.6.52)   # keep in step with Source/Version.h
+project(Rev2Link VERSION 0.6.54)   # keep in step with Source/Version.h
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -72,10 +72,10 @@ target_link_libraries(Rev2Link
 option(REV2_BUILD_SHOT "Build the panel screenshot tool" OFF)
 if(REV2_BUILD_SHOT)
     juce_add_console_app(Rev2Shot PRODUCT_NAME "Rev2Shot")
-    target_sources(Rev2Shot PRIVATE Tools/Shot.cpp Tools/FxTest.cpp Source/BuildStamp.cpp
+    target_sources(Rev2Shot PRIVATE Tools/Shot.cpp Tools/FxTest.cpp Tools/BugTest.cpp Source/BuildStamp.cpp
         Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/Rev2Link.cpp Source/Rev2AudioIn.cpp Source/Rev2Calibrator.cpp Source/Rev2Engine.cpp Source/Rev2Effects.cpp
         Source/Rev2Patch.cpp Source/Rev2Params.cpp Source/Rev2Variations.cpp Source/Rev2SlotJob.cpp)
-    target_compile_definitions(Rev2Shot PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_FLAC=1)
+    target_compile_definitions(Rev2Shot PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_FLAC=1)
     target_link_libraries(Rev2Shot PRIVATE juce::juce_audio_utils juce::juce_dsp juce::juce_audio_devices
         juce::juce_recommended_config_flags)
 endif()
